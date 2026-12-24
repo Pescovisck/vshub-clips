@@ -197,7 +197,12 @@ pub struct Session {
 }
 
 /// Bump whenever recompute logic changes in a way saved games should get.
-pub const LOGIC_VERSION: u32 = 19;
+pub const LOGIC_VERSION: u32 = 20;
+
+/// Modes with one side against the other. Event modes are told by the red of
+/// their opponents (`lobby::rebuild`). Ranked and Cashout finals have two
+/// teams as well, but named ones.
+const TWO_SIDED_MODES: [&str; 5] = ["Point Break", "Power Shift", "Team Deathmatch", "Terminal Attack", "Head 2 Head"];
 
 /// Merge round `m` (later) into `prev`: one round covering both.
 fn absorb_round(prev: &mut Match, m: Match) {
@@ -354,6 +359,7 @@ impl Session {
             }
             calibrate::recalibrate(m);
             lobby::rebuild(m, &self.player_name);
+            m.lobby.two_sides |= self.mode.as_deref().is_some_and(|x| TWO_SIDED_MODES.contains(&x));
             reconcile_with_killfeed(m, &mut self.next_event_id, &self.player_name);
             // The lobby pass can drop misreads (a revive read as an elim):
             // count again without them.
@@ -1949,7 +1955,7 @@ mod tests {
     fn a_team_of_one_is_not_a_team() {
         use crate::lobby::{Lobby, LobbyTeam};
         let team = |slot: &str, n: usize| LobbyTeam { slot: slot.into(), players: (0..n).map(|i| format!("{slot}{i}")).collect(), ..Default::default() };
-        let lobby = |teams| Lobby { players: Vec::new(), teams, events: Vec::new(), team_count: 0 };
+        let lobby = |teams| Lobby { players: Vec::new(), teams, events: Vec::new(), team_count: 0, two_sides: false };
         assert_eq!(real_team_count(&lobby(vec![team("blue", 6), team("pink", 7), team("orange", 1)])), 2);
         assert_eq!(real_team_count(&lobby(vec![team("blue", 3), team("pink", 3), team("orange", 2)])), 3);
     }

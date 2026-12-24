@@ -18,6 +18,10 @@ from Finals Replay 0.5.0.
   still being built.
 - The scoreboard looks like the game's own. Clicking a player or a team still
   filters the replay.
+- The scoreboard lists everyone who played, including people who left before it
+  was read, and a club tag no longer stands in for a player's name.
+- Point Break, Power Shift, Team Deathmatch and other two-team modes show blue
+  against red instead of team names, with no made-up third team.
 - Includes fixes made on top of Finals Replay 0.5.0: footage no longer goes
   missing when another program holds the recordings index; Point Break games
   start on time; event modes get their right name; a teammate can be the one who

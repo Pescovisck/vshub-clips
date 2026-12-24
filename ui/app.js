@@ -1057,7 +1057,7 @@ async function renderReport(id) {
   const slow = setTimeout(() => setPage(`<div class="page"><div class="empty">Loading report…</div></div>`), 400);
   let view;
   if (!state.mapArt) { try { state.mapArt = (await invoke("map_art")) || {}; } catch { state.mapArt = {}; } }
-  try { view = await invoke("get_session", { id }); }
+  try { view = blueVsRed(await invoke("get_session", { id })); }
   catch (e) { clearTimeout(slow); setPage(`<div class="page"><div class="empty">Couldn't load this game: ${esc(e)}</div></div>`); return; }
   clearTimeout(slow);
   const prev = state.report && state.report.view.session.id === id ? state.report : null;
@@ -1092,7 +1092,7 @@ function reportRange() {
 
 // Team colours are fixed in THE FINALS (your team is always blue), so the
 // palette is too; a colour measured off the screen can be thrown by lighting.
-const DEFAULT_TEAM = { blue: [26, 140, 185], orange: [211, 116, 28], pink: [208, 58, 150], purple: [140, 82, 214] };
+const DEFAULT_TEAM = { blue: [26, 140, 185], orange: [211, 116, 28], pink: [208, 58, 150], purple: [140, 82, 214], red: [214, 48, 74] };
 function teamRgbArr(slot) { return DEFAULT_TEAM[slot] || null; }
 function teamRgb(slot) { const c = teamRgbArr(slot); return c ? `rgb(${c[0]},${c[1]},${c[2]})` : "#9a96a1"; }
 // Lighter variant for text on the dark background.
@@ -1101,8 +1101,22 @@ function teamText(slot) {
   const m = (v) => Math.round(v + (255 - v) * 0.28);
   return `rgb(${m(c[0])},${m(c[1])},${m(c[2])})`;
 }
+// One side against the other (Point Break, Power Shift, Team Deathmatch) is
+// blue against red: the team names say nothing there, and any other colour
+// is the same opponents misread.
+function blueVsRed(view) {
+  const side = (slot) => (slot && slot !== "blue" ? "red" : slot);
+  for (const m of view?.session?.matches || []) {
+    if (!m.lobby?.two_sides) continue;
+    for (const t of m.lobby.teams) { t.slot = side(t.slot); t.name = null; }
+    for (const x of [...m.lobby.players, ...m.lobby.events, ...m.events]) x.team = side(x.team);
+    for (const e of m.lobby.events) e.by_team = side(e.by_team);
+    for (const k of m.kills || []) { k.killer_team = side(k.killer_team); k.victim_team = side(k.victim_team); }
+  }
+  return view;
+}
 // The in-game scoreboard's own shades: team block, player rows, place column.
-const BOARD = { blue: ["#1191CB", "#14506F", "#17384A"], orange: ["#FF7A00", "#7A4010", "#3B2310"], pink: ["#FF2FA8", "#74215A", "#3E1733"], purple: ["#9B45EE", "#4B2B75", "#2B1B41"] };
+const BOARD = { blue: ["#1191CB", "#14506F", "#17384A"], orange: ["#FF7A00", "#7A4010", "#3B2310"], pink: ["#FF2FA8", "#74215A", "#3E1733"], purple: ["#9B45EE", "#4B2B75", "#2B1B41"], red: ["#D0213F", "#7A1C30", "#3E131C"] };
 // A round's scoreboard, laid out like the game's: your team, VS, the rest by
 // cash. `on` adds what the replay page needs (classes, handles, versus counts).
 function boardHtml(s, m, on = {}) {
@@ -1740,7 +1754,7 @@ function drawReplay(keep = null, hint = null) {
         const act = ev.target.closest("[data-act]");
         if (act) {
           ev.stopPropagation();
-          try { r.view = await invoke("update_event", { sessionId: s.id, eventId: Number(row.dataset.id), action: act.dataset.act }); }
+          try { r.view = blueVsRed(await invoke("update_event", { sessionId: s.id, eventId: Number(row.dataset.id), action: act.dataset.act })); }
           catch (err) { toast(esc(err)); return; }
           const t = footage?.abs(); if (!drawReport("edit") && t) footage.seek(t, false);
           return;
@@ -1781,7 +1795,7 @@ function drawReplay(keep = null, hint = null) {
       const b = ev.target.closest("[data-n], [data-auto]"); if (!b) return;
       const name = b.dataset.auto ? null : b.dataset.n;
       closeWho();
-      try { r.view = await invoke("set_event_who", { sessionId: s.id, eventId: e.id, who: name }); }
+      try { r.view = blueVsRed(await invoke("set_event_who", { sessionId: s.id, eventId: e.id, who: name })); }
       catch (err) { toast(esc(err)); return; }
       const t = footage?.abs(); const playing = footage && !footage.v.paused;
       if (!drawReport("edit") && t != null) footage.seek(t, playing);
@@ -1926,7 +1940,7 @@ function drawReplay(keep = null, hint = null) {
   $("#b-clip").onclick = () => clipTool.toggle();
   const addAt = async (kind) => {
     const t = footage.abs(); if (t == null) { toast("Start playback first, then add at the playhead."); return; }
-    try { r.view = await invoke("add_event", { sessionId: s.id, tMs: Math.round(t), kind }); } catch (err) { toast(esc(err)); return; }
+    try { r.view = blueVsRed(await invoke("add_event", { sessionId: s.id, tMs: Math.round(t), kind })); } catch (err) { toast(esc(err)); return; }
     if (!drawReport("edit")) footage.seek(t, false);
   };
   $("#b-add").onclick = (ev) => { ev.stopPropagation(); $("#speed-menu").hidden = true; $("#add-menu").hidden = !$("#add-menu").hidden; };
@@ -2562,7 +2576,7 @@ async function boot() {
     refreshLists();
     const r = state.report;
     if (r && r.view.session.id === id && location.hash.includes(encodeURIComponent(id))) {
-      let v; try { v = await invoke("get_session", { id }); } catch { return; }
+      let v; try { v = blueVsRed(await invoke("get_session", { id })); } catch { return; }
       const t = footage?.abs(); const playing = footage && !footage.v.paused;
       r.view = v;
       if (!drawReport("edit") && t != null) footage.seek(t, playing);
@@ -2748,7 +2762,7 @@ function wireRsEditor(s) {
   $("#rs-save").onclick = async () => {
     const before = num("#rs-b"), after = num("#rs-a");
     if ([before, after].some((v) => v != null && (isNaN(v) || v < 0 || v > 200000))) { toast("RS must be a number from 0 to 200,000."); return; }
-    try { state.report.view = await invoke("set_ranked_rs", { sessionId: s.id, before, after }); } catch (err) { toast(esc(err)); return; }
+    try { state.report.view = blueVsRed(await invoke("set_ranked_rs", { sessionId: s.id, before, after })); } catch (err) { toast(esc(err)); return; }
     state.ranked = null;
     const t = footage?.abs?.();
     if (!drawReport("edit") && t != null) footage?.seek(t, false);
