@@ -28,6 +28,8 @@ pub struct ChunkHealth {
     pub audio_s: Option<f64>,
     /// Audio end minus video end, in ms (positive: audio runs longer).
     pub av_drift_ms: Option<f64>,
+    /// Audio start minus video start, in ms (positive: it opens silent).
+    pub av_start_ms: Option<f64>,
     /// Samples whose time is below an earlier sample's (decode order). Non-zero
     /// means B-frames (reordering) or a broken writer.
     pub out_of_order: usize,
@@ -174,6 +176,7 @@ fn analyse(h: &mut ChunkHealth, video: &[Sample], audio: Option<&[Sample]>) {
         let a_start = a.iter().map(|s| s.ts).min().unwrap_or(0);
         let a_end = a.iter().map(|s| s.ts + s.dur).max().unwrap_or(0);
         h.audio_s = Some((a_end - a_start) as f64 / 1e7);
+        h.av_start_ms = Some((a_start - v_start) as f64 / 10_000.0);
         h.av_drift_ms = Some((a_end - v_end) as f64 / 10_000.0);
     }
 }

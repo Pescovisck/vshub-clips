@@ -153,6 +153,12 @@ impl Store {
     pub fn chunk_path(&self, file: &str) -> PathBuf {
         self.chunks_dir().join(file)
     }
+    /// A game's footage still on disk, in order, with its start and end.
+    pub fn footage(&self, s: &Session) -> Vec<(PathBuf, (i64, i64))> {
+        let mut v: Vec<_> = s.chunks.iter().map(|c| (self.chunk_path(&c.file), (c.start_ms, c.end_ms))).filter(|(p, _)| p.exists()).collect();
+        v.sort_by_key(|(_, t)| t.0);
+        v
+    }
     /// Loading-screen stills, one folder per map (kept when footage goes).
     pub fn maps_dir(&self) -> PathBuf {
         self.root.join("maps")

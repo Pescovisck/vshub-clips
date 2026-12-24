@@ -1038,8 +1038,22 @@ fn main() -> Result<()> {
             println!("{} chunks -> {} in {:.1}s", chunks.len(), out.display(), t.elapsed().as_secs_f32());
             Ok(())
         }
+        // clip <root> <id> <from s> <to s> <out.mp4>: part of a game, timed
+        // from its start.
+        Some("clip") => {
+            let [root, id, from, to, out] = args.get(2..7).context("clip <root> <id> <from s> <to s> <out.mp4>")? else { unreachable!() };
+            let store = finals_core::store::Store::new(Path::new(root))?;
+            let s = store.load_session(id)?;
+            let at = |t: &str| Ok::<_, anyhow::Error>(s.started_ms + (t.parse::<f64>()? * 1000.0) as i64);
+            let parts = finals_core::export::clip_parts(&store.footage(&s), at(from)?, at(to)?);
+            let t = Instant::now();
+            finals_core::export::write_parts(&parts, Path::new(out), &mut |_| {}, &|| false)?;
+            println!("{} parts -> {out} in {:.2}s", parts.len(), t.elapsed().as_secs_f32());
+            println!("{:#?}", finals_core::health::check_file(Path::new(out)));
+            Ok(())
+        }
         _ => {
-            eprintln!("usage: hud-replay ocr <image> [--player NAME] | replay <diag_dir> [--player NAME] [--reocr] | vod <video> --player NAME [--from T] [--to T] [--hud-scale X] [--out DIR] | capture-test <exe> <secs> <out_dir> [--engine standard|hardware] | health <chunks_dir|file> | layouts <frames_dir>... [--n N] [--hud-sized] | results <root> <id> | export <root> <id> [out.mp4]");
+            eprintln!("usage: hud-replay ocr <image> [--player NAME] | replay <diag_dir> [--player NAME] [--reocr] | vod <video> --player NAME [--from T] [--to T] [--hud-scale X] [--out DIR] | capture-test <exe> <secs> <out_dir> [--engine standard|hardware] | health <chunks_dir|file> | layouts <frames_dir>... [--n N] [--hud-sized] | results <root> <id> | export <root> <id> [out.mp4] | clip <root> <id> <from s> <to s> <out.mp4>");
             Ok(())
         }
     }
