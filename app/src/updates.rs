@@ -64,8 +64,8 @@ mod tests {
 
     #[test]
     fn release_links_only_for_versions() {
-        assert_eq!(release_url("0.3.0").as_deref(), Some("https://github.com/QuentinSoftpaw/finals-replay/releases/tag/v0.3.0"));
-        assert_eq!(release_url("v1.0.0-beta.2").as_deref(), Some("https://github.com/QuentinSoftpaw/finals-replay/releases/tag/v1.0.0-beta.2"));
+        assert_eq!(release_url("0.3.0").as_deref(), Some("https://github.com/Pescovisck/vshub-clips/releases/tag/v0.3.0"));
+        assert_eq!(release_url("v1.0.0-beta.2").as_deref(), Some("https://github.com/Pescovisck/vshub-clips/releases/tag/v1.0.0-beta.2"));
         for bad in ["", "latest", "1.0/../x", "1.0 & calc", "0.3.0?x=1"] {
             assert_eq!(release_url(bad), None, "{bad}");
         }
