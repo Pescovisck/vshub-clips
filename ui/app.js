@@ -425,7 +425,7 @@ function setPage(html) {
 function renderPill() {
   const p = $("#status-pill"); const s = state.status;
   let cls = "pill-idle", label = "Waiting for THE FINALS";
-  if (!state.records) { cls = state.recorder ? "pill-ready" : "pill-off"; label = state.recorder ? "Finals Replay is on" : "Finals Replay is off"; p.title = state.recorder ? "Finals Replay does the recording for now" : "Your matches aren't being recorded. Open Finals Replay to record them."; }
+  if (!state.records) { cls = state.recorder ? "pill-ready" : "pill-off"; label = state.recorder ? "Finals Replay is on" : "Finals Replay is off"; p.title = state.recorder ? "Finals Replay is recording your matches" : "Your matches aren't being recorded"; }
   else if (s) {
     if (!s.game_running) { cls = "pill-idle"; label = "Waiting for THE FINALS"; }
     else if (s.recording) { cls = "pill-rec"; label = s.phase === "in_match" ? "Recording · in match" : s.live ? "Recording · between rounds" : "Recording"; }
@@ -533,7 +533,7 @@ function paintTonight() {
   const key = JSON.stringify([done, Object.keys(state.mapArt || {}), state.ranked?.length]);
   if (el._key === key) return; el._key = key;
   if (!done.length) {
-    el.innerHTML = `<div class="empty"><h2>No matches yet</h2>Play THE FINALS with ${state.records ? "this app" : "Finals Replay"} running and your matches show up here.</div>`;
+    el.innerHTML = `<div class="empty"><h2>No matches yet</h2>Play THE FINALS with VSHUB Clips running and your matches show up here.</div>`;
     return;
   }
   const g = playSessions(done)[0], t = sumUp(g), name = sessionName(g), last = g[0], look = mapLook(last.map, last.id);
@@ -660,11 +660,12 @@ function updateDashboardLive() {
   if (!$("#dash-status")) return;
   const s = state.status;
   const banner = [];
-  if (!state.records && state.recorder === false) banner.push(`<div class="banner err"><div><b>Finals Replay isn't running, so your matches aren't being recorded.</b> <span class="sub">Open it before you play. VSHUB Clips will record by itself in a later version.</span></div></div>`);
+  if (!state.records && state.recorder === false) banner.push(`<div class="banner err"><div><b>Finals Replay was closed, so your matches aren't being recorded.</b> <span class="sub">VSHUB Clips can take over. It restarts to do that.</span></div><span class="spacer"></span><button class="btn primary" id="take-over">Record with VSHUB Clips</button></div>`);
   if (s?.player_name_missing) banner.push(`<div class="banner"><div><b>Set your in-game name.</b></div><span class="spacer"></span><a class="btn primary" href="#/settings">Open settings</a></div>`);
   if (s && !s.ocr_ok) banner.push(`<div class="banner err"><div><b>Text recognition unavailable.</b> <span class="sub">Install the English language pack in Windows.</span></div></div>`);
   if (s?.profile_warning) banner.push(`<div class="banner err"><div>${esc(s.profile_warning)}</div></div>`);
   $("#dash-banner").innerHTML = banner.join("");
+  if ($("#take-over")) $("#take-over").onclick = () => invoke("restart_app").catch((e) => toast(esc(e)));
 
   // Laid out like the Storage card beside it: heading, the state in big type,
   // a three-step track where the meter is, and one plain-language line.
@@ -2252,7 +2253,7 @@ async function renderSettings() {
   ];
   setPage(`<div class="page sc"><div class="sc-head"><h1>Settings</h1></div>
     <nav class="sidx" aria-label="Settings sections"><div class="sidx-in" id="sidx">${[["rec", "Recording"], ["audio", "Audio"], ["storage", "Storage"], ["reports", "Reports"], ["app", "App"], ["adv", "Advanced"]].map(([id, l], i) => `<a href="#s-${id}" class="${i ? "" : "on"}">${l}</a>`).join("")}<span class="ind" id="sidx-ind"></span></div><span class="saved-tag" id="saved" role="status"></span></nav>
-    ${state.records ? "" : `<div class="banner"><div><b>Finals Replay still does the recording.</b> <span class="sub">VSHUB Clips reads its games and leaves its settings alone. What you change here applies once VSHUB Clips records by itself.</span></div></div>`}
+    ${state.records ? "" : `<div class="banner"><div><b>Finals Replay is running, so it does the recording.</b> <span class="sub">VSHUB Clips shows its games and leaves its settings alone. To record with VSHUB Clips and the settings here, close Finals Replay and open VSHUB Clips again.</span></div></div>`}
     ${sections.join("")}</div>`);
 
   // Saving: the whole form, whenever anything is committed.
@@ -2512,7 +2513,7 @@ function showSetup() {
 
 // ------------------------------------------------------------- boot
 
-// Is Finals Replay, which does the recording for now, running?
+// Finals Replay was running when this app started, so it records: is it still?
 async function checkRecorder() {
   if (state.records) return;
   let on = null; try { on = await invoke("recorder_running"); } catch {}

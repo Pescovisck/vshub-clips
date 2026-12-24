@@ -6,7 +6,10 @@ from Finals Replay 0.5.0.
 ## 0.1.0 (in development)
 
 - Its own app: name, icon, settings and installer, so it sits next to Finals
-  Replay. It shows the games Finals Replay recorded and doesn't record itself.
+  Replay and opens the same recordings.
+- Records your matches itself. If Finals Replay is already running, that one
+  keeps recording and VSHUB Clips offers to take over once it's closed, so a
+  match is never recorded twice.
 - Clips: pick a start and an end on the replay, preview it, name it and save it
   as a video. Press C to start one, I and O to set its ends. Clips are saved in
   the `clips` folder inside the recordings folder, in the original quality.
@@ -15,7 +18,6 @@ from Finals Replay 0.5.0.
   still being built.
 - The scoreboard looks like the game's own. Clicking a player or a team still
   filters the replay.
-- A warning when Finals Replay isn't running, since it does the recording.
 - Includes fixes made on top of Finals Replay 0.5.0: footage no longer goes
   missing when another program holds the recordings index; Point Break games
   start on time; event modes get their right name; a teammate can be the one who

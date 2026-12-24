@@ -123,11 +123,36 @@ impl CaptureRun {
     }
 }
 
-/// Whether this app records games itself. Off while VSHUB Clips is built next
-/// to Finals Replay: Finals Replay keeps recording, writing reports and
-/// tidying the recordings folder, and two apps doing that in one folder would
-/// record twice and mistake each other's game in progress for a crash.
-pub const RECORDS: bool = false;
+static RECORDS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Whether this run of the app records games. Finals Replay writes to the same
+/// folder, and two apps recording there would record twice and mistake each
+/// other's game in progress for a crash, so only one of them does. Settled
+/// once at startup (see `claim_recording`); false until then.
+pub fn records() -> bool {
+    RECORDS.get().copied().unwrap_or(false)
+}
+
+/// Become the recorder, unless Finals Replay is already running. Takes the
+/// lock Finals Replay uses to run only once, for as long as this app runs, so
+/// it can't start recording next to us either.
+pub fn claim_recording() -> bool {
+    *RECORDS.get_or_init(|| claim(windows::core::w!("Local\\FinalsReplaySingleInstance")))
+}
+
+fn claim(name: windows::core::PCWSTR) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
+    use windows::Win32::System::Threading::CreateMutexW;
+    unsafe {
+        let Ok(h) = CreateMutexW(None, true, name) else { return false };
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = CloseHandle(h);
+            return false;
+        }
+        // The handle stays open: held for the life of the process.
+        true
+    }
+}
 
 /// An engine that takes commands and does nothing with them.
 pub fn idle() -> EngineHandle {
@@ -1070,3 +1095,15 @@ fn spawn_ocr_thread(
 
 /// How long after a game its post-match screens can still be opened.
 const LATE_FINAL_MS: i64 = 20 * 60_000;
+
+#[cfg(test)]
+mod claim_tests {
+    use super::*;
+
+    #[test]
+    fn only_one_app_claims_the_recording() {
+        let name = windows::core::w!("Local\\VshubClipsClaimTest");
+        assert!(claim(name));
+        assert!(!claim(name));
+    }
+}

@@ -141,7 +141,7 @@ struct SessionView {
 /// A game still being played: ours, or one Finals Replay is recording (its
 /// report has no end yet).
 fn is_live(s: &Session, live_id: Option<&str>) -> bool {
-    live_id == Some(s.id.as_str()) || (!engine::RECORDS && s.ended_ms.is_none())
+    live_id == Some(s.id.as_str()) || (!engine::records() && s.ended_ms.is_none())
 }
 
 fn session_view(store: &Store, s: Session, live_id: Option<&str>) -> SessionView {
@@ -169,10 +169,19 @@ fn get_status(state: State<AppState>) -> Option<Status> {
 /// Whether this app records, or shows what Finals Replay recorded.
 #[tauri::command]
 fn records() -> bool {
-    engine::RECORDS
+    engine::records()
 }
 
-/// Finals Replay does the recording for now: is it running?
+/// Start over, to become the recorder once Finals Replay is closed.
+#[tauri::command]
+fn restart_app(app: AppHandle, state: State<AppState>) {
+    stop_engine(&state);
+    // Safe: only read by the process started here, which waits for this one.
+    unsafe { std::env::set_var(RESTARTED, "1") };
+    app.restart();
+}
+
+/// While Finals Replay does the recording: is it still running?
 #[tauri::command]
 fn recorder_running() -> bool {
     finals_core::game::find_process("finals-replay.exe").is_some()
@@ -220,7 +229,7 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
     let s = settings.sanitized();
     std::fs::create_dir_all(&s.recordings_dir).map_err(|e| format!("Recordings folder: {e}"))?;
     s.save().map_err(|e| e.to_string())?;
-    if let Err(e) = finals_core::autostart::apply(engine::RECORDS && s.start_with_windows) {
+    if let Err(e) = finals_core::autostart::apply(engine::records() && s.start_with_windows) {
         log::warn!("start with Windows: {e}");
     }
     let _ = app.asset_protocol_scope().allow_directory(&s.recordings_dir, true);
@@ -334,7 +343,7 @@ fn take_open_game(state: State<AppState>) -> Option<String> {
 /// Stops the engine, with a moment to finalise the running chunk and report.
 fn stop_engine(state: &AppState) {
     let _ = state.engine.tx.send(Command::Shutdown);
-    if engine::RECORDS {
+    if engine::records() {
         std::thread::sleep(std::time::Duration::from_millis(2500));
     }
 }
@@ -342,7 +351,7 @@ fn stop_engine(state: &AppState) {
 /// The title bar's close button: hide to the tray, or quit if that setting is off.
 #[tauri::command]
 fn close_window(app: AppHandle, window: tauri::WebviewWindow, state: State<AppState>) {
-    if engine::RECORDS && state.settings.lock().close_to_tray {
+    if engine::records() && state.settings.lock().close_to_tray {
         let _ = window.hide();
     } else {
         stop_engine(&state);
@@ -373,7 +382,7 @@ fn get_session(state: State<AppState>, id: String) -> Result<SessionView, String
 /// report if event times changed.
 #[tauri::command]
 async fn align_session(state: State<'_, AppState>, id: String) -> Result<Option<SessionView>, String> {
-    if !engine::RECORDS {
+    if !engine::records() {
         return Ok(None); // Finals Replay does it
     }
     let live = live_id(&state);
@@ -405,7 +414,7 @@ fn delete_session(state: State<AppState>, id: String) -> Result<(), String> {
     if live_id(&state).as_deref() == Some(id.as_str()) {
         return Err("This game is still in progress.".into());
     }
-    if !engine::RECORDS {
+    if !engine::records() {
         return Err("Delete games in Finals Replay for now: it looks after the recordings.".into());
     }
     state.store()?.delete_session(&id).map_err(|e| e.to_string())
@@ -693,18 +702,21 @@ fn open_release_notes(version: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Set for the new process when the app restarts itself.
+const RESTARTED: &str = "VSHUB_CLIPS_RESTARTED";
+
 fn single_instance() -> bool {
-    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::core::w;
     unsafe {
-        let h = CreateMutexW(None, true, w!("Local\\VshubClipsSingleInstance"));
-        if h.is_err() {
-            return true;
+        let Ok(h) = CreateMutexW(None, true, w!("Local\\VshubClipsSingleInstance")) else { return true };
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = CloseHandle(h);
+            return false;
         }
-        // Leak the handle: held for the life of the process.
-        std::mem::forget(h);
-        GetLastError() != ERROR_ALREADY_EXISTS
+        // The handle stays open: held for the life of the process.
+        true
     }
 }
 
@@ -761,7 +773,15 @@ fn main() {
     std::panic::set_hook(Box::new(|info| {
         log::error!("panic: {info}");
     }));
-    if !single_instance() {
+    // Restarting: the process this replaces may still be closing.
+    let mut tries = if std::env::var_os(RESTARTED).is_some() { 50 } else { 0 };
+    let mut first = single_instance();
+    while !first && tries > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        tries -= 1;
+        first = single_instance();
+    }
+    if !first {
         log::warn!("another instance is already running");
         if !finals_core::autostart::started_in_tray(std::env::args()) {
             signal_running_instance();
@@ -769,13 +789,18 @@ fn main() {
         return;
     }
     log::info!("VSHUB Clips {} starting", env!("CARGO_PKG_VERSION"));
+    if engine::claim_recording() {
+        log::info!("recording is on");
+    } else {
+        log::info!("Finals Replay is running: it records, this app only shows the games");
+    }
 
     let settings = Settings::load();
     if !Settings::path().exists() {
         let _ = settings.save();
     }
     // Keeps the Run entry pointing at this executable (or removes it).
-    if let Err(e) = finals_core::autostart::apply(engine::RECORDS && settings.start_with_windows) {
+    if let Err(e) = finals_core::autostart::apply(engine::records() && settings.start_with_windows) {
         log::warn!("start with Windows: {e}");
     }
     // From the Run entry: stay in the tray (setup still shows on a first run).
@@ -846,7 +871,7 @@ fn main() {
                     let _ = h2.emit("game-detected", ());
                 }
             });
-            let eng = if engine::RECORDS { engine::start(settings.clone(), on_event) } else { engine::idle() };
+            let eng = if engine::records() { engine::start(settings.clone(), on_event) } else { engine::idle() };
             // `--overhead-test`: run the overhead test as soon as the game is up.
             if std::env::args().any(|a| a == "--overhead-test") {
                 let _ = eng.tx.send(Command::OverheadTest);
@@ -896,7 +921,7 @@ fn main() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let st = window.state::<AppState>();
-                if engine::RECORDS && st.settings.lock().close_to_tray {
+                if engine::records() && st.settings.lock().close_to_tray {
                     api.prevent_close();
                     let _ = window.hide();
                 } else {
@@ -908,6 +933,7 @@ fn main() {
             get_status,
             records,
             recorder_running,
+            restart_app,
             take_open_game,
             export_game,
             export_clip,
