@@ -197,7 +197,7 @@ pub struct Session {
 }
 
 /// Bump whenever recompute logic changes in a way saved games should get.
-pub const LOGIC_VERSION: u32 = 20;
+pub const LOGIC_VERSION: u32 = 21;
 
 /// Modes with one side against the other. Event modes are told by the red of
 /// their opponents (`lobby::rebuild`). Ranked and Cashout finals have two
@@ -357,6 +357,7 @@ impl Session {
                     e.detail = e.raw_detail.clone();
                 }
             }
+            lobby::repair_sides_columns(m);
             calibrate::recalibrate(m);
             lobby::rebuild(m, &self.player_name);
             m.lobby.two_sides |= self.mode.as_deref().is_some_and(|x| TWO_SIDED_MODES.contains(&x));

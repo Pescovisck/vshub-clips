@@ -22,6 +22,10 @@ from Finals Replay 0.5.0.
   was read, and a club tag no longer stands in for a player's name.
 - Point Break, Power Shift, Team Deathmatch and other two-team modes show blue
   against red instead of team names, with no made-up third team.
+- Point Break scoreboards are read row by row like the other modes, with deaths
+  and revives in the right columns. Saved games get their deaths back; the
+  revives there were never read and show as a dash.
+- A pinned contract no longer hides the top rows of the scoreboard.
 - Includes fixes made on top of Finals Replay 0.5.0: footage no longer goes
   missing when another program holds the recordings index; Point Break games
   start on time; event modes get their right name; a teammate can be the one who

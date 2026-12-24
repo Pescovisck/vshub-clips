@@ -504,6 +504,53 @@ fn unspill(raw: &str, player: &str) -> String {
     toks.join(" ")
 }
 
+/// Up to logic 20 the reader looked for a two-sided board's revives where its
+/// deaths are: the rows it saved have the deaths as revives, with deaths
+/// empty or the same number. Their revives were never read.
+pub fn repair_sides_columns(m: &mut Match) {
+    if !plays_red(m) {
+        return;
+    }
+    let wrong = |s: &ScoreRow| s.revives.is_some() && s.deaths.is_none_or(|d| Some(d) == s.revives);
+    let rows = || m.roster_reads.iter().flat_map(|r| r.rows.iter()).filter(|r| !r.cells && r.stats.revives.is_some());
+    let (n, bad) = rows().fold((0, 0), |(n, b), r| (n + 1, b + wrong(&r.stats) as usize));
+    if n < 6 || bad * 10 < n * 9 {
+        return;
+    }
+    let fix = |s: &mut ScoreRow| {
+        if wrong(s) {
+            s.deaths = s.revives.take();
+        }
+    };
+    m.roster_reads.iter_mut().flat_map(|r| r.rows.iter_mut()).filter(|r| !r.cells).for_each(|r| fix(&mut r.stats));
+    m.scoreboards.iter_mut().filter(|s| !s.final_screen).for_each(|s| fix(&mut s.row));
+}
+
+/// Words the board's rows never hold as a name, though the reader finds them
+/// around a two-sided one ("MODE 3/3", "READY!").
+fn board_text(name: &str) -> bool {
+    let u = name.trim().to_uppercase();
+    matches!(norm_alnum(&u).as_str(), "READY" | "GAME" | "CASH" | "MODE") || u.starts_with("MODE ") || u.starts_with("MODE:")
+}
+
+/// The weather and time line at a round's start ("SANDSTORM", "11:30AM"),
+/// read as a killfeed row.
+fn time_text(s: &str) -> bool {
+    let u = norm_alnum(s).to_uppercase();
+    u.strip_suffix("AM").or_else(|| u.strip_suffix("PM")).is_some_and(|d| (3..=4).contains(&d.len()) && d.chars().all(|c| c.is_ascii_digit() || matches!(c, 'O' | 'I' | 'L')))
+}
+
+/// `name` is a piece of `whole`, give or take a misread letter ("nsioso" and
+/// "ichine" of longer names).
+fn piece_of(name: &str, whole: &str) -> bool {
+    let (p, w): (Vec<char>, Vec<char>) = (norm_alnum(name).to_lowercase().chars().collect(), norm_alnum(whole).to_lowercase().chars().collect());
+    if p.len() < 2 || p.len() >= w.len() {
+        return false;
+    }
+    let slack = if p.len() >= 5 { 1 } else { 0 };
+    w.windows(p.len()).any(|x| x.iter().zip(&p).filter(|(a, b)| a != b).count() <= slack)
+}
+
 /// Rebuild `m.lobby` and the resolved fields of kills/events from raw reads.
 pub fn rebuild(m: &mut Match, player_name: &str) {
     for k in m.kills.iter_mut() {
@@ -615,6 +662,25 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
                     row.name = n;
                 }
             }
+        }
+    }
+    // The tag box read together with the name ("(FIFISJ]JLESSE"): every
+    // comparison below is with the name alone.
+    for row in reads.iter_mut().flat_map(|r| r.rows.iter_mut()).filter(|r| !r.own) {
+        if let Some(i) = row.name.rfind([']', '}']) {
+            let rest = row.name[i + 1..].trim().to_string();
+            if rest.chars().filter(|c| c.is_alphanumeric()).count() >= 3 {
+                let tag = norm_alnum(&row.name[..i]).to_uppercase();
+                if row.tag.is_none() && (2..=5).contains(&tag.chars().count()) {
+                    row.tag = Some(tag);
+                }
+                row.name = rest;
+            }
+        }
+    }
+    if red {
+        for r in &mut reads {
+            r.rows.retain(|row| row.own || !board_text(&row.name));
         }
     }
     // Your own row is always you, however its name reads ("28,039.1_EL-CASCADE-RO").
@@ -876,16 +942,50 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
     }
     let mut players = b.players;
 
+    // Everyone found so far: name, team, and how surely they're on it (a
+    // board showed them, or the killfeed rows naming them in its colour).
+    let found: Vec<(String, Option<String>, usize)> = players
+        .iter()
+        .map(|p| {
+            let named = |raw: &str, rgb: Option<[u8; 3]>| rgb.and_then(slot_of) == p.team.as_deref() && name_similarity(&p.name, raw) >= 0.8;
+            let rows = m.kills.iter().filter(|k| named(&k.killer_raw, k.killer_rgb) || named(&k.victim_raw, k.victim_rgb)).count();
+            (p.name.clone(), p.team.clone(), if p.confirmed || p.is_player { usize::MAX } else { rows })
+        })
+        .collect();
+    // Club tags: from the board, and glued in front of a known name in the
+    // killfeed.
+    let mut worn: std::collections::BTreeSet<String> = reads.iter().flat_map(|r| r.rows.iter()).filter_map(|r| r.tag.clone()).collect();
+    for raw in m.kills.iter().flat_map(|k| [&k.killer_raw, &k.victim_raw]) {
+        let ws: Vec<&str> = raw.split_whitespace().collect();
+        if ws.len() == 2 && found.iter().any(|f| f.2 >= REGULAR_ROWS && name_similarity(&f.0, ws[1]) >= 0.85) {
+            worn.insert(norm_alnum(ws[0]).to_uppercase());
+        }
+    }
+    let is_tag = |w: &str| {
+        let n = norm_alnum(w).to_uppercase().chars().count();
+        worn.iter().any(|t| t.chars().count() >= 3 && t.chars().count().abs_diff(n) <= 1 && name_similarity(t, w) >= 0.75)
+    };
+    // A scrap of a teammate's name or tag, however often it was read.
+    let scrap = |p: &LobbyPlayer| {
+        let of_mate = |w: &str| found.iter().any(|f| f.1 == p.team && f.0 != p.name && f.2 >= REGULAR_ROWS && piece_of(w, &f.0));
+        let mut ws = p.name.split_whitespace().peekable();
+        ws.peek().is_some() && ws.all(|w| is_tag(w) || of_mate(w) || worn.iter().any(|t| piece_of(w, t)))
+    };
     // How often the killfeed named someone, a row read over and over once.
     let regular = |p: &LobbyPlayer| -> bool {
-        let n = norm_alnum(&p.name);
-        if n.chars().count() < 4 || is_team_name(&p.name).is_some() {
+        // Names have no spaces: with one it's text off the screen.
+        if norm_alnum(&p.name).chars().count() < 4 || p.name.trim().contains(' ') || is_team_name(&p.name).is_some() || time_text(&p.name) || scrap(p) {
+            return false;
+        }
+        // Named in two colours (one misread): they're on the surer team.
+        let sure = found.iter().find(|f| f.0 == p.name && f.1 == p.team).map_or(0, |f| f.2);
+        if found.iter().any(|f| f.1 != p.team && f.1.is_some() && name_similarity(&f.0, &p.name) >= 0.72 && (f.2, &p.team) > (sure, &f.1)) {
             return false;
         }
         let mut at: Vec<i64> = m
             .kills
             .iter()
-            .filter(|k| !k.team_wipe && [&k.killer_raw, &k.victim_raw].iter().any(|s| name_similarity(&p.name, s) >= 0.8))
+            .filter(|k| !k.team_wipe && !time_text(&k.killer_raw) && !time_text(&k.victim_raw) && [&k.killer_raw, &k.victim_raw].iter().any(|s| name_similarity(&p.name, s) >= 0.8))
             .map(|k| k.t_ms)
             .collect();
         at.sort();
@@ -1086,6 +1186,10 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
             ghosts.sort_by(|a, b| b.1.cmp(&a.1));
             let mut kept: Vec<usize> = Vec::new();
             for &(i, seen) in &ghosts {
+                if scrap(&players[i]) {
+                    drop[i] = true;
+                    continue;
+                }
                 let low = |s: &str| norm_alnum(s).to_lowercase();
                 let gi = low(&players[i].name);
                 let part_of = kept.iter().copied().find(|&k| {
@@ -2375,6 +2479,71 @@ mod tests {
         m.kills.push(kill(450_000, "WindMill", BLUE, "Lucky_7", RED));
         rebuild(&mut m, "El-Cascadero");
         assert!(m.lobby.players.iter().all(|p| p.left_ms.is_none()), "{:?}", m.lobby.events);
+    }
+
+    /// Text the killfeed keeps repeating that is nobody: a piece of a
+    /// teammate's name, a teammate's tag, the weather line, and one player
+    /// again in the other team's colour.
+    #[test]
+    fn repeated_scraps_are_nobody() {
+        let mut m = base();
+        for t in [300_000, 400_000, 500_000] {
+            let mut r = two_sides_read(t);
+            r.rows[1].tag = Some("OWLS".into());
+            m.roster_reads.push(r);
+        }
+        for t in [40_000, 70_000, 110_000, 160_000, 210_000] {
+            m.kills.push(kill(t, "Marble_Fox", BLUE, "Volcano", RED));
+            m.kills.push(kill(t + 1_000, "iusmarc", RED, "Goldfinch", BLUE));
+            m.kills.push(kill(t + 2_000, "0wls", BLUE, "Volcano", RED));
+            m.kills.push(kill(t + 3_000, "SANDSTORM", BLUE, "11:30AM", RED));
+        }
+        for t in [240_000, 260_000, 280_000, 310_000] {
+            m.kills.push(kill(t, "Marble_Fox", RED, "Snowplough", RED));
+        }
+        rebuild(&mut m, "El-Cascadero");
+        let (blue, red) = (names_of(&m, "blue"), names_of(&m, "pink"));
+        assert_eq!((blue.len(), red.len()), (9, 8), "{blue:?} {red:?}");
+        assert!(blue.contains(&"Marble_Fox"), "{blue:?}");
+    }
+
+    /// Real case (2026-12-23): the tag box read together with the name, on
+    /// every board. The name was compared with the box still on, so nobody
+    /// had seen them and they were folded into a teammate.
+    #[test]
+    fn a_tag_box_stuck_to_the_name_hides_nobody() {
+        let mut m = base();
+        for t in [30_000, 200_000, 400_000] {
+            let mut r = two_sides_read(t);
+            r.rows[3].name = "(FIFISJ]WINDMILL".into();
+            r.rows.insert(8, row("LAMPLIGHTER#1008", Some(BLUE), false));
+            m.roster_reads.push(r);
+        }
+        rebuild(&mut m, "El-Cascadero");
+        let blue = names_of(&m, "blue");
+        assert!(blue.len() == 9 && blue.contains(&"WINDMILL"), "{blue:?}");
+    }
+
+    /// Saved before logic 21: deaths in the revives column.
+    #[test]
+    fn saved_two_sided_rows_get_their_deaths_back() {
+        let mut m = base();
+        let mut r = two_sides_read(200_000);
+        for (i, x) in r.rows.iter_mut().enumerate() {
+            x.stats.revives = Some(i as i64);
+            x.stats.deaths = (i % 2 == 0).then_some(i as i64);
+        }
+        m.roster_reads.push(r);
+        repair_sides_columns(&mut m);
+        assert!(m.roster_reads[0].rows.iter().enumerate().all(|(i, x)| x.stats.deaths == Some(i as i64) && x.stats.revives.is_none()));
+        // Rows read in the right columns stay as they are.
+        for x in &mut m.roster_reads[0].rows {
+            x.stats.revives = Some(1);
+            x.stats.deaths = Some(4);
+        }
+        repair_sides_columns(&mut m);
+        assert!(m.roster_reads[0].rows.iter().all(|x| x.stats.revives == Some(1)));
+        assert_eq!(names_of(&m, "pink").len(), 0);
     }
 
     #[test]

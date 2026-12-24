@@ -345,7 +345,7 @@ pub fn recognize_region(ocr: &Ocr, prof: &crate::hud::HudProfile, name: &str, r:
         let cols = &prof.def.rules.scoreboard_columns;
         // Build letter column (L/M/H) first, then E/A/D/R.
         let xs: Vec<f32> = std::iter::once(board.left(SB_BUILD_X))
-            .chain(["elims", "assists", "deaths", "revives"].iter().filter_map(|k| cols.get(*k).map(|x| board.stat(*x))))
+            .chain(["elims", "assists", "deaths", "revives"].iter().filter_map(|k| cols.get(*k).map(|x| board.column(k, *x))))
             .collect();
         if xs.len() == 5 {
             // Wide enough that OCR keeps the strips apart; columns are 45 px
@@ -542,6 +542,18 @@ pub const SB_ROW_YS: [f32; 12] = {
     }
     v
 };
+/// The same for two sides of eight (Point Break): your team's rows, then the
+/// opponents', 44 px apart, on the board that starts higher.
+pub const SB_SIDES_ROW_YS: [f32; 16] = {
+    let mut v = [0.0f32; 16];
+    let mut k = 0;
+    while k < 8 {
+        v[k] = (192.0 + 44.0 * k as f32) / 1080.0;
+        v[8 + k] = (632.0 + 44.0 * k as f32) / 1080.0;
+        k += 1;
+    }
+    v
+};
 /// The same on the post-match scoreboard tab (drawn lower; the gap between
 /// your team and the rest is wider).
 pub const SB_POST_ROW_YS: [f32; 12] = {
@@ -596,7 +608,7 @@ fn sb_cells(board: crate::detector::BoardLayout, cols: &std::collections::BTreeM
         let Some(&rx) = cols.get(k) else { continue };
         let x = match SB_POST_CORE.iter().find(|(n, _)| *n == k).filter(|_| board.post) {
             Some((_, px)) => board.stat(*px),
-            None => board.stat(rx),
+            None => board.column(k, rx),
         };
         let hw = if matches!(k, "elims" | "assists" | "deaths" | "revives") { 0.0065 } else { 0.024 };
         cells.push(Cell { x0: x - hw, x1: x + hw, r0: rx - 0.004, r1: rx + 0.004, fixed: true });
@@ -635,8 +647,12 @@ pub fn recognize_rows(ocr: &Ocr, prof: &crate::hud::HudProfile, img: &Image, boa
     // Crops per row and cell.
     let mut rows: Vec<Vec<Image>> = Vec::new();
     let mut bgs: Vec<Option<[u8; 3]>> = Vec::new();
-    let ys = if board.post { SB_POST_ROW_YS } else { SB_ROW_YS };
-    for &y in &ys {
+    let (ys, out_ys): (&[f32], &[f32]) = match board {
+        b if b.sides => (&SB_SIDES_ROW_YS, &SB_SIDES_ROW_YS),
+        b if b.post => (&SB_POST_ROW_YS, &SB_ROW_YS),
+        _ => (&SB_ROW_YS, &SB_ROW_YS),
+    };
+    for &y in ys {
         let id = cells[0];
         let raw: Vec<Image> = cells.iter().map(|c| img.crop_scaled([c.x0, y - SB_ROW_HALF_H, c.x1 - c.x0, 2.0 * SB_ROW_HALF_H], SCALE)).collect();
         // Background: the most common darkest-channel level in the identity cell.
@@ -726,7 +742,7 @@ pub fn recognize_rows(ocr: &Ocr, prof: &crate::hud::HudProfile, img: &Image, boa
             let f1 = ((px1 - piece_x[a] as f32) / pw).clamp(0.0, 1.0);
             (c.r0 + f0 * (c.r1 - c.r0), (f1 - f0) * (c.r1 - c.r0))
         };
-        let y = SB_ROW_YS[ri];
+        let y = out_ys[ri];
         // A word inside a club tag box is marked as the tag.
         let mid = (px0 + px1) / 2.0 - piece_x[a] as f32;
         let text = if a == 0 && tag_boxes[ri].iter().any(|(l, r)| mid >= *l as f32 && mid < *r as f32) { format!("[{}]", w.text.trim_matches(|c: char| matches!(c, '[' | ']'))) } else { w.text };
@@ -744,7 +760,6 @@ pub fn recognize_rows(ocr: &Ocr, prof: &crate::hud::HudProfile, img: &Image, boa
         const UP: f32 = 1.0;
         const PAD: u32 = 30;
         let id0 = cells[0];
-        let ys = if board.post { SB_POST_ROW_YS } else { SB_ROW_YS };
         // From just after the club tag box, so the tag can't run into the name.
         let fw = img.width as f32;
         let start = |ri: usize| tag_boxes[ri].iter().min_by_key(|(l, _)| *l).map(|(_, r)| id0.x0 + (*r as f32 + 2.0) / SCALE / fw).unwrap_or(id0.x0);
@@ -784,7 +799,7 @@ pub fn recognize_rows(ocr: &Ocr, prof: &crate::hud::HudProfile, img: &Image, boa
             if per_row[ri].iter().any(|x| x.text == text) {
                 continue;
             }
-            per_row[ri].push(OcrWord { text, x: id.r0 + f0 * (id.r1 - id.r0), y: SB_ROW_YS[ri] - 0.007, w: (f1 - f0) * (id.r1 - id.r0), h: 0.014, rgb: bgs[ri] });
+            per_row[ri].push(OcrWord { text, x: id.r0 + f0 * (id.r1 - id.r0), y: out_ys[ri] - 0.007, w: (f1 - f0) * (id.r1 - id.r0), h: 0.014, rgb: bgs[ri] });
         }
     }
     ROWS_OK.with(|r| r.set(per_row.first().is_some_and(|w| w.first().is_some_and(|w| w.rgb == Some([255, 255, 255]))) && per_row.iter().filter(|r| !r.is_empty()).count() >= 3));

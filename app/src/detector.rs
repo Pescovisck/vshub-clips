@@ -1372,11 +1372,19 @@ pub struct BoardLayout {
     /// The post-match scoreboard tab: drawn lower, with no respawn column
     /// (E/A/D/R spread wider).
     pub post: bool,
+    /// Two sides of eight (Point Break): drawn higher, eight rows a team,
+    /// and no respawn column either.
+    pub sides: bool,
 }
 
 /// Headings lower than this are the post-match board's (live board ~0.165,
 /// post-match ~0.193).
 const POST_HEADER_Y: f32 = 0.178;
+/// Headings higher than this are a two-sided mode's (Point Break 0.137).
+const SIDES_HEADER_Y: f32 = 0.150;
+/// Two-sided E/A/D/R on the reference board, which has no respawn column
+/// (measured on two Point Break games, 2026-12-23 and 12-24).
+const SIDES_CORE: [(&str, f32); 4] = [("elims", 0.4632), ("assists", 0.5103), ("deaths", 0.5594), ("revives", 0.6078)];
 
 /// Centre of the team block (name and cash) on the full-width board.
 const REF_TEAM_CX: f32 = 0.1346;
@@ -1385,11 +1393,18 @@ const REF_TEAM_CX: f32 = 0.1346;
 const SHIFT_PER_SQUEEZE: f32 = 0.104;
 
 impl BoardLayout {
-    pub const REFERENCE: Self = Self { scale: 1.0, offset: 0.0, shift: 0.0, post: false };
+    pub const REFERENCE: Self = Self { scale: 1.0, offset: 0.0, shift: 0.0, post: false, sides: false };
 
     /// A stat column's x, from its x on the full-width board.
     pub fn stat(&self, x: f32) -> f32 {
         self.scale * x + self.offset
+    }
+
+    /// Where a stat's column is on this board, from its x on the full-width
+    /// one: boards without a respawn column space E/A/D/R wider.
+    pub fn column(&self, stat: &str, x: f32) -> f32 {
+        let wide = SIDES_CORE.iter().find(|(n, _)| self.sides && *n == stat);
+        self.stat(wide.map_or(x, |w| w.1))
     }
 
     /// A left-part x (team block, build letter, tag, name), from its x on the
@@ -1455,8 +1470,17 @@ impl BoardLayout {
             Some(c) => c - REF_TEAM_CX,
             None => (scale - 1.0) * SHIFT_PER_SQUEEZE,
         };
-        Some(Self { scale, offset, shift, post: header_y > POST_HEADER_Y })
+        Some(Self { scale, offset, shift, post: header_y > POST_HEADER_Y, sides: header_y < SIDES_HEADER_Y })
     }
+}
+
+/// The y of the heading row, from every heading word read. A pinned contract
+/// has the same words lower down ("Support", "Objective"): the row with the
+/// most of them, or the higher one.
+fn heading_row_y(ys: &[f32]) -> Option<f32> {
+    let near = |y: f32| ys.iter().filter(move |o| (**o - y).abs() < 0.015);
+    let at = *ys.iter().max_by(|a, b| near(**a).count().cmp(&near(**b).count()).then(b.partial_cmp(a).unwrap()))?;
+    Some(near(at).sum::<f32>() / near(at).count() as f32)
 }
 
 pub fn parse_roster(prof: &HudProfile, player: &str, lines: &[OcrLine]) -> Option<(Vec<crate::lobby::RosterRow>, Vec<crate::lobby::RosterTeam>)> {
@@ -1468,8 +1492,8 @@ pub fn parse_roster(prof: &HudProfile, player: &str, lines: &[OcrLine]) -> Optio
         return None;
     }
     let layout = BoardLayout::measure(rules, lines).unwrap_or(BoardLayout::REFERENCE);
-    let header_y = anchors.iter().map(|w| w.cy()).sum::<f32>() / anchors.len() as f32;
-    let cols: Vec<(String, f32)> = rules.scoreboard_columns.iter().map(|(k, x)| (k.clone(), layout.stat(*x))).collect();
+    let header_y = heading_row_y(&anchors.iter().map(|w| w.cy()).collect::<Vec<_>>())?;
+    let cols: Vec<(String, f32)> = rules.scoreboard_columns.iter().map(|(k, x)| (k.clone(), layout.column(k, *x))).collect();
     let first_col = cols.iter().map(|c| c.1).fold(f32::MAX, f32::min);
     // The team block ends and the player rows begin here.
     let rows_x = layout.left(0.17);
@@ -2119,10 +2143,8 @@ fn header_hits(prof: &HudProfile, lines: &[OcrLine]) -> Vec<HeaderHit> {
     // that row is other text ("Score 20 Eliminations..." in a pinned contract
     // level with your own row).
     let anchors = &prof.def.rules.scoreboard_anchors;
-    let mut row_ys: Vec<f32> = hits.iter().filter(|h| anchors.iter().any(|a| a.eq_ignore_ascii_case(&h.stat))).map(|h| h.cy).collect();
-    if row_ys.len() >= 2 {
-        row_ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        let row_y = row_ys[row_ys.len() / 2];
+    let row_ys: Vec<f32> = hits.iter().filter(|h| anchors.iter().any(|a| a.eq_ignore_ascii_case(&h.stat))).map(|h| h.cy).collect();
+    if let Some(row_y) = heading_row_y(&row_ys).filter(|_| row_ys.len() >= 2) {
         hits.retain(|h| (h.cy - row_y).abs() < 0.015);
     }
     // Single-letter headers (E/A/D/R) only count when several sit on one row,
@@ -2199,7 +2221,7 @@ pub fn parse_scoreboard(prof: &HudProfile, player: &str, lines: &[OcrLine]) -> O
         if anchors_seen >= 2 {
             let layout = BoardLayout::measure(&prof.def.rules, lines).unwrap_or(BoardLayout::REFERENCE);
             for (stat, x) in &prof.def.rules.scoreboard_columns {
-                cols.entry(stat.clone()).or_insert((layout.stat(*x), 0.0));
+                cols.entry(stat.clone()).or_insert((layout.column(stat, *x), 0.0));
             }
         }
         if cols.len() < prof.def.rules.scoreboard_min_headers {
@@ -3145,6 +3167,33 @@ mod tests {
         assert_eq!((row.combat, row.support, row.objective), (Some(6028), Some(1243), Some(1000)));
     }
 
+    /// Point Break's board (2026-12-24): higher, eight rows a team, E/A/D/R
+    /// spaced wider. Deaths were taken for revives, and a pinned contract's
+    /// "Support" and "Objective" hid the top rows.
+    #[test]
+    fn two_sided_board_reads_deaths_and_the_top_rows() {
+        let p = HudProfile::default_profile();
+        let c = |x: f32, wd: f32| x - wd / 2.0;
+        let mut v = vec![
+            line(vec![w("COMBAT", c(0.5346, 0.03), 0.130, 0.03), w("SUPPORT", c(0.5940, 0.033), 0.130, 0.033), w("OBJECTIVE", c(0.6529, 0.035), 0.130, 0.035)]),
+            line(vec![w("Support", 0.76, 0.368, 0.03)]),
+            line(vec![w("Objective", 0.76, 0.465, 0.03)]),
+        ];
+        for (name, y, e, d) in [("EL-CASCADERO#2196", 0.178, "5", "6"), ("WINDMILL#1001", 0.219, "3", "4"), ("GOLDFINCH#1004", 0.259, "2", "7"), ("VOLCANO#1006", 0.585, "9", "1")] {
+            let y = y - 0.007;
+            v.push(line(vec![w(name, 0.161, y, 0.08)]));
+            v.push(line(vec![w(e, c(0.4052, 0.005), y, 0.005), w("1", c(0.4328, 0.005), y, 0.005), w(d, c(0.4622, 0.005), y, 0.005), w("2", c(0.4909, 0.005), y, 0.005)]));
+        }
+        assert!(BoardLayout::measure(&p.def.rules, &v).is_some_and(|l| l.sides && !l.post));
+        let (rows, _) = parse_roster(&p, "El-Cascadero", &v).unwrap();
+        let got: Vec<_> = rows.iter().map(|r| (r.name.as_str(), r.stats.elims, r.stats.assists, r.stats.deaths, r.stats.revives)).collect();
+        assert_eq!(got[0], ("EL-CASCADERO", Some(5), Some(1), Some(6), Some(2)), "{got:?}");
+        assert_eq!(got[3], ("VOLCANO", Some(9), Some(1), Some(1), Some(2)), "{got:?}");
+        assert_eq!(got.len(), 4);
+        let me = parse_scoreboard(&p, "El-Cascadero", &v).unwrap();
+        assert_eq!((me.elims, me.deaths, me.revives), (Some(5), Some(6), Some(2)), "{me:?}");
+    }
+
     #[test]
     fn squeezed_scoreboard_lists_every_player() {
         let p = HudProfile::default_profile();
@@ -3198,7 +3247,9 @@ fn rs_prefix(s: &str) -> Option<(i32, String)> {
 
 /// Which scoreboard row a y belongs to.
 fn row_index(y: f32) -> Option<usize> {
-    crate::ocr::SB_ROW_YS.iter().position(|ry| (ry - y).abs() < 0.008)
+    // Two sides of eight have their own rows; either way yours is the first.
+    let at = |ys: &[f32]| ys.iter().position(|ry| (ry - y).abs() < 0.008);
+    at(&crate::ocr::SB_ROW_YS).or_else(|| at(&crate::ocr::SB_SIDES_ROW_YS))
 }
 
 /// Read the row-by-row scoreboard crop (`ocr::recognize_rows`): words sit on
