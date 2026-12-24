@@ -292,18 +292,11 @@ fn new_file(store: &Store, folder: &str, name: &str) -> Result<std::path::PathBu
     Ok(finals_core::export::unique_path(&dir, name))
 }
 
-/// A game's footage still on disk, in order.
-fn footage(store: &Store, s: &Session) -> Vec<(std::path::PathBuf, (i64, i64))> {
-    let mut v: Vec<_> = s.chunks.iter().map(|c| (store.chunk_path(&c.file), (c.start_ms, c.end_ms))).filter(|(p, _)| p.exists()).collect();
-    v.sort_by_key(|(_, t)| t.0);
-    v
-}
-
 /// Merges a game's footage into one MP4 in `<recordings>\exports`.
 #[tauri::command]
 fn export_game(app: AppHandle, state: State<AppState>, id: String) -> Result<(), String> {
     start_export(app, &state, id, false, |store, s| {
-        let parts: Vec<_> = footage(store, s).into_iter().map(|(path, _)| Part { path, from_ms: 0, to_ms: None }).collect();
+        let parts: Vec<_> = store.footage(s).into_iter().map(|(path, _)| Part { path, from_ms: 0, to_ms: None }).collect();
         if parts.is_empty() {
             return Err("This game has no footage.".into());
         }
@@ -314,21 +307,11 @@ fn export_game(app: AppHandle, state: State<AppState>, id: String) -> Result<(),
 /// Saves the footage between two moments of a game to `<recordings>\clips`.
 #[tauri::command]
 fn export_clip(app: AppHandle, state: State<AppState>, id: String, from_ms: i64, to_ms: i64, title: String) -> Result<(), String> {
-    use finals_core::clip::{MIN_CLIP_MS, pieces};
-    if to_ms - from_ms < MIN_CLIP_MS {
+    if to_ms - from_ms < finals_core::clip::MIN_CLIP_MS {
         return Err("That clip is too short.".into());
     }
     start_export(app, &state, id, true, |store, s| {
-        let footage = footage(store, s);
-        let spans: Vec<_> = footage.iter().map(|(_, t)| *t).collect();
-        let parts: Vec<_> = pieces(&spans, from_ms, to_ms)
-            .into_iter()
-            .map(|p| {
-                let (start, end) = spans[p.chunk];
-                // Up to a chunk's end: all of it, whatever its exact length.
-                Part { path: footage[p.chunk].0.clone(), from_ms: p.from_ms, to_ms: (p.to_ms < end - start).then_some(p.to_ms) }
-            })
-            .collect();
+        let parts = finals_core::export::clip_parts(&store.footage(s), from_ms, to_ms);
         if parts.is_empty() {
             return Err("There's no footage in that part of the game.".into());
         }

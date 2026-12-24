@@ -79,6 +79,20 @@ pub struct Part {
     pub to_ms: Option<i64>,
 }
 
+/// The parts of a game's `footage` (files with their start and end) between
+/// two moments.
+pub fn clip_parts(footage: &[(PathBuf, (i64, i64))], from_ms: i64, to_ms: i64) -> Vec<Part> {
+    let spans: Vec<_> = footage.iter().map(|(_, t)| *t).collect();
+    crate::clip::pieces(&spans, from_ms, to_ms)
+        .into_iter()
+        .map(|p| {
+            let (start, end) = spans[p.chunk];
+            // Up to a chunk's end: all of it, whatever its exact length.
+            Part { path: footage[p.chunk].0.clone(), from_ms: p.from_ms, to_ms: (p.to_ms < end - start).then_some(p.to_ms) }
+        })
+        .collect()
+}
+
 /// Merges whole `chunks` (in order) into `out`; see `write_parts`.
 pub fn merge_chunks(chunks: &[PathBuf], out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
     let parts: Vec<Part> = chunks.iter().map(|p| Part { path: p.clone(), from_ms: 0, to_ms: None }).collect();
