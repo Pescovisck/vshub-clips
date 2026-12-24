@@ -1125,9 +1125,9 @@ function boardHtml(s, m, on = {}) {
   const place = teams.every((t) => t.cash != null) ? (t) => 1 + teams.filter((x) => x.cash > t.cash).length : () => "";
   // Builds can't change mid-match in Ranked and World Tour, so they're worth showing there.
   const fixedBuilds = /rank|world tour|cashout/i.test(s.mode || "") && !/quick/i.test(s.mode || "");
-  // A column nobody has a number in was never read (revives in older Point Break games).
+  // A column nobody else has a number in was never read (revives in older Point Break games).
   const read = {};
-  for (const p of m.lobby.players) for (const k in p.stats || {}) if (p.stats[k] != null) read[k] = true;
+  for (const p of m.lobby.players) if (!p.is_player) for (const k in p.stats || {}) if (p.stats[k] != null) read[k] = true;
   const team = (t, ti) => {
     const [c, row, dark] = BOARD[t.slot] || ["#6B6B6B", "#3A3A3A", "#262626"];
     const name = t.name || teamLabel(m, t.slot);
@@ -1139,7 +1139,7 @@ function boardHtml(s, m, on = {}) {
       const flags = `${p.left_ms ? `<small>left ${clock(p.left_ms - m.started_ms)}</small>` : ""}${p.joined_ms ? `<small>joined ${clock(p.joined_ms - m.started_ms)}</small>` : ""}`;
       return `<div class="sb-row bp ${p.is_player ? "you" : ""} ${p.left_ms ? "gone" : ""} ${on.player?.(n) || ""}" data-fk="p:${esc(n)}" data-p="${esc(n)}" ${on.player ? `title="Click to step through everything involving ${esc(n)}. Right-click for only them"` : ""}>
         <span class="bld" ${fixedBuilds && p.build ? `title="${{ L: "Light", M: "Medium", H: "Heavy" }[p.build]}"` : ""}>${fixedBuilds && p.build ? p.build : ""}</span><span class="nm"><b>${esc(n)}</b>${flags}${p.is_player ? "" : on.versus?.(n) || ""}</span>
-        ${["elims", "assists", "deaths", "revives", "combat", "support", "objective"].map((k) => `<span>${read[k] ? v(st[k]) : "—"}</span>`).join("")}</div>`;
+        ${["elims", "assists", "deaths", "revives", "combat", "support", "objective"].map((k) => `<span>${read[k] || st[k] != null ? v(st[k]) : "—"}</span>`).join("")}</div>`;
     }).join("");
     return `<div class="sb-team" data-fk="t:${esc(t.name || t.slot)}" style="--c:${c};--row:${row};--dark:${dark}"><div class="bt ${on.team?.(t) || ""}" data-ti="${ti}" title="${esc(name)}${on.team ? ". Click to step through everything involving this team, right-click for only this team" : ""}"><span class="sb-pos">${place(t)}</span><span class="sb-name"><b>${esc(name)}</b>${t.cash != null ? `<i>${money(t.cash)}</i>` : ""}</span></div><div class="sb-rows">${rows}</div></div>`;
   };

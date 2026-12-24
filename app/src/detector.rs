@@ -1611,7 +1611,10 @@ fn cut_misread_tag(s: &str) -> String {
     }
     let mut end = chars.len();
     for i in 1..chars.len() {
-        if chars[i].is_lowercase() && chars[..i].iter().filter(|c| c.is_alphabetic()).all(|c| c.is_uppercase()) && chars[i..].iter().any(|c| c.is_ascii_digit()) {
+        if chars[i].is_lowercase() && chars[..i].iter().filter(|c| c.is_alphabetic()).all(|c| c.is_uppercase() || *c == 'l') && chars[i..].iter().any(|c| c.is_ascii_digit())
+            // A capital I read as l inside the name ("CHESSKlNG928") isn't the tag.
+            && chars[i..].iter().filter(|c| c.is_uppercase()).count() < 2
+        {
             end = i;
             break;
         }
@@ -3165,6 +3168,13 @@ mod tests {
         let row = parse_scoreboard(&p, "El-Cascadero", &squeezed_board(true)).unwrap();
         assert_eq!((row.elims, row.assists, row.deaths, row.revives), (Some(5), Some(6), Some(4), Some(4)), "{row:?}");
         assert_eq!((row.combat, row.support, row.objective), (Some(6028), Some(1243), Some(1000)));
+    }
+
+    #[test]
+    fn a_misread_capital_does_not_cut_the_name() {
+        assert_eq!(cut_misread_tag("EL-CASCADEROt*21"), "EL-CASCADERO");
+        assert_eq!(cut_misread_tag("CHESTNUTlNG92"), "CHESTNUTlNG92");
+        assert_eq!(cut_misread_tag("CHESTNUTlNG92t*21"), "CHESTNUTlNG92");
     }
 
     /// Point Break's board (2026-12-24): higher, eight rows a team, E/A/D/R

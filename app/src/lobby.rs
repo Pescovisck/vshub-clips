@@ -955,10 +955,17 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
     // Club tags: from the board, and glued in front of a known name in the
     // killfeed.
     let mut worn: std::collections::BTreeSet<String> = reads.iter().flat_map(|r| r.rows.iter()).filter_map(|r| r.tag.clone()).collect();
-    for raw in m.kills.iter().flat_map(|k| [&k.killer_raw, &k.victim_raw]) {
+    // Two names run together look the same ("bdo Shadow"): a tag is short,
+    // and no known player's name or a piece of one.
+    let known = |f: &&(String, Option<String>, usize)| f.2 >= REGULAR_ROWS;
+    for raw in m.kills.iter().flat_map(|k| [&k.killer_raw, &k.victim_raw]).chain(m.chat.iter().map(|c| &c.name_raw)) {
         let ws: Vec<&str> = raw.split_whitespace().collect();
-        if ws.len() == 2 && found.iter().any(|f| f.2 >= REGULAR_ROWS && name_similarity(&f.0, ws[1]) >= 0.85) {
-            worn.insert(norm_alnum(ws[0]).to_uppercase());
+        let [tag, name] = ws[..] else { continue };
+        if (3..=6).contains(&norm_alnum(tag).chars().count())
+            && found.iter().filter(known).any(|f| name_similarity(&f.0, name) >= 0.85)
+            && !found.iter().filter(known).any(|f| name_similarity(&f.0, tag) >= 0.72 || piece_of(tag, &f.0))
+        {
+            worn.insert(norm_alnum(tag).to_uppercase());
         }
     }
     let is_tag = |w: &str| {
@@ -1164,7 +1171,8 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
         players.retain(|p| p.confirmed || p.is_player || p.team.as_ref().is_some_and(|t| !full.contains(t) || regular(p)));
         // A team the board never showed in full (OCR keeps missing one row):
         // its open places go to killfeed names, but a team has `team_size`
-        // players. Fragments of one name are that name ("my_mar" in
+        // players. (Of eight, too many places stay open: there only the
+        // killfeed's regulars get one.) Fragments of one name are that name ("my_mar" in
         // "Thats_my_man"), and a name read only once is a misread, not a
         // player; its rows are left for the scoreboard to sort out.
         let sightings = |p: &LobbyPlayer| {
@@ -1205,7 +1213,7 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
                     let al = players[i].aliases.clone();
                     players[k].aliases.extend(al);
                     drop[i] = true;
-                } else if (seen >= 2 && confirmed + kept.len() < team_size) || regular(&players[i]) {
+                } else if regular(&players[i]) || (!red && seen >= 2 && confirmed + kept.len() < team_size) {
                     kept.push(i);
                 } else {
                     drop[i] = true;
@@ -2544,6 +2552,31 @@ mod tests {
         repair_sides_columns(&mut m);
         assert!(m.roster_reads[0].rows.iter().all(|x| x.stats.revives == Some(1)));
         assert_eq!(names_of(&m, "pink").len(), 0);
+    }
+
+    /// Real case (2026-12-23): two names run together in one killfeed read
+    /// made the first a "tag", and everyone it named a scrap of it.
+    #[test]
+    fn names_run_together_make_no_tag() {
+        let mut m = base();
+        for t in [300_000, 400_000, 500_000] {
+            let mut r = two_sides_read(t);
+            r.rows.retain(|x| !x.name.starts_with("PAPERBOAT"));
+            m.roster_reads.push(r);
+        }
+        for t in [40_000, 70_000, 110_000, 160_000, 210_000] {
+            m.kills.push(kill(t, "PaperBoat", BLUE, "Volcano", RED));
+            m.kills.push(kill(t + 2_000, "Moth5", BLUE, "Snowplough", RED));
+        }
+        m.kills.push(kill(250_000, "PaperBoat WindMill", BLUE, "Volcano", RED));
+        m.kills.push(kill(260_000, "Moth WindMill", BLUE, "Volcano", RED));
+        // Read twice, with places open: not enough on a team of eight.
+        for t in [120_000, 220_000] {
+            m.kills.push(kill(t, "Yxtr", BLUE, "Volcano", RED));
+        }
+        rebuild(&mut m, "El-Cascadero");
+        let blue = names_of(&m, "blue");
+        assert!(blue.contains(&"PaperBoat") && blue.contains(&"Moth5") && blue.len() == 9, "{blue:?}");
     }
 
     #[test]
