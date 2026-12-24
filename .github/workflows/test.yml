@@ -1,11 +1,11 @@
 # Runs the library unit tests (pure-logic modules in finals_core) on every
-# push and pull request. The crate links Windows APIs, so it needs a Windows
+# push to main and every pull request. The crate links Windows APIs, so it needs a Windows
 # runner even though the tests themselves don't touch the OS.
 name: Test
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
