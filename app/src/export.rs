@@ -161,11 +161,12 @@ fn copy_parts(parts: &[Part], tmp: &Path, progress: &mut dyn FnMut(f32), cancel:
             r.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
             r.SetStreamSelection(VIDEO, true)?;
             let has_audio = as_.is_some() && r.SetStreamSelection(AUDIO, true).is_ok();
-            if part.from_ms > 0 {
-                // Lands on the last keyframe at or before the time.
-                r.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(part.from_ms * TICKS_PER_MS)).context("seek in the footage")?;
+            let start = keyframe_before(&part.path, part.from_ms * TICKS_PER_MS)?;
+            if start > SOUND_LEAD {
+                // The picture then starts on an earlier keyframe; `cut` drops it.
+                seek(&r, start - SOUND_LEAD)?;
             }
-            let mut cut = Cutter::new(part.to_ms.map_or(i64::MAX, |t| t * TICKS_PER_MS), offset, has_audio);
+            let mut cut = Cutter::new(start, part.to_ms.map_or(i64::MAX, |t| t * TICKS_PER_MS), offset, has_audio);
             let mut held: Vec<(i64, i64, IMFSample)> = Vec::new();
             while !cut.done() {
                 if cancel() {
@@ -209,6 +210,40 @@ fn copy_parts(parts: &[Part], tmp: &Path, progress: &mut dyn FnMut(f32), cancel:
         w.Finalize().context("finish the output file")?;
     }
     Ok(())
+}
+
+/// After a seek the picture starts on the keyframe before, but the sound
+/// starts close to the time itself: seeking this much before a keyframe gets
+/// all of the sound that goes with it.
+const SOUND_LEAD: i64 = 200 * TICKS_PER_MS;
+
+unsafe fn seek(r: &IMFSourceReader, t: i64) -> Result<()> {
+    unsafe { r.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(t)).context("seek in the footage") }
+}
+
+/// The time of the last keyframe at or before `t`.
+fn keyframe_before(path: &Path, t: i64) -> Result<i64> {
+    if t <= 0 {
+        return Ok(0);
+    }
+    let r = open(path)?;
+    unsafe {
+        r.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+        r.SetStreamSelection(VIDEO, true)?;
+        seek(&r, t)?;
+        loop {
+            let mut flags = 0u32;
+            let mut ts = 0i64;
+            let mut sample: Option<IMFSample> = None;
+            r.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
+            if sample.is_some() {
+                return Ok(ts);
+            }
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                bail!("no picture at that point in {}", path.display());
+            }
+        }
+    }
 }
 
 /// Writes a sample read at `ts` to the output at `t`.
@@ -267,6 +302,7 @@ mod tests {
         let h = crate::health::check_file(&out);
         let _ = std::fs::remove_file(&out);
         assert!(h.ok(), "{name}: {h:?}");
+        assert!(h.av_start_ms.unwrap().abs() < 60.0, "{name}: {h:?}");
         h
     }
 

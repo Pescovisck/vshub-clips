@@ -45,9 +45,11 @@ pub enum Put {
 }
 
 /// Places one piece's samples in the output. Times are in 100 ns units;
-/// `to` is in the piece's own file, `offset` is what's already written.
+/// `start` (the keyframe to begin on) and `to` are in the piece's own file,
+/// `offset` is what's already written.
 #[derive(Debug)]
 pub struct Cutter {
+    start: i64,
     to: i64,
     offset: i64,
     base: Option<i64>,
@@ -57,8 +59,8 @@ pub struct Cutter {
 }
 
 impl Cutter {
-    pub fn new(to: i64, offset: i64, has_audio: bool) -> Self {
-        Self { to, offset, base: None, end: offset, video_done: false, audio_done: !has_audio }
+    pub fn new(start: i64, to: i64, offset: i64, has_audio: bool) -> Self {
+        Self { start, to, offset, base: None, end: offset, video_done: false, audio_done: !has_audio }
     }
 
     fn write(&mut self, base: i64, ts: i64, dur: i64) -> Put {
@@ -74,7 +76,7 @@ impl Cutter {
         if self.video_done {
             return Put::Skip;
         }
-        if self.base.is_none() && key {
+        if self.base.is_none() && key && ts >= self.start {
             self.base = Some(ts);
         }
         match self.base {
@@ -129,7 +131,7 @@ mod tests {
 
     #[test]
     fn a_piece_starts_on_a_keyframe_with_its_sound_in_step() {
-        let mut c = Cutter::new(100, 0, true);
+        let mut c = Cutter::new(0, 100, 0, true);
         assert_eq!(c.audio(38, 5), Put::Hold);
         assert_eq!(c.video(30, 10, false), Put::Skip);
         assert_eq!(c.video(40, 10, true), Put::Write(0));
@@ -139,9 +141,23 @@ mod tests {
         assert_eq!(c.end(), 20);
     }
 
+    /// Reading starts a little before the keyframe, so that all its sound is
+    /// there: the picture before it is left out, an earlier keyframe too.
+    #[test]
+    fn what_comes_before_the_starting_keyframe_is_left_out() {
+        let mut c = Cutter::new(40, 100, 0, true);
+        assert_eq!(c.video(20, 10, true), Put::Skip);
+        assert_eq!(c.audio(38, 4), Put::Hold);
+        assert_eq!(c.audio(42, 4), Put::Hold);
+        assert_eq!(c.video(30, 10, false), Put::Skip);
+        assert_eq!(c.video(40, 10, true), Put::Write(0));
+        assert_eq!(c.audio(38, 4), Put::Skip);
+        assert_eq!(c.audio(42, 4), Put::Write(2));
+    }
+
     #[test]
     fn a_piece_ends_once_both_streams_pass_its_end() {
-        let mut c = Cutter::new(60, 0, true);
+        let mut c = Cutter::new(0, 60, 0, true);
         c.video(40, 10, true);
         assert_eq!(c.video(60, 10, false), Put::Skip);
         // Reordered frames after the cut would lean on a dropped one.
@@ -151,14 +167,14 @@ mod tests {
         assert_eq!(c.audio(63, 5), Put::Skip);
         assert!(c.done());
         // Without sound, the picture alone decides.
-        let mut c = Cutter::new(60, 0, false);
+        let mut c = Cutter::new(0, 60, 0, false);
         c.video(60, 10, true);
         assert!(c.done());
     }
 
     #[test]
     fn the_next_piece_follows_on() {
-        let mut c = Cutter::new(i64::MAX, 120, true);
+        let mut c = Cutter::new(0, i64::MAX, 120, true);
         assert_eq!(c.video(7, 10, true), Put::Write(120));
         assert_eq!(c.audio(7, 12), Put::Write(120));
         assert_eq!(c.end(), 132);
