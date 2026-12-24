@@ -10,6 +10,12 @@ from Finals Replay 0.5.0.
 - Clips: pick a start and an end on the replay, preview it, name it and save it
   as a video. Press C to start one, I and O to set its ends. Clips are saved in
   the `clips` folder inside the recordings folder, in the original quality.
+- The Versus Hub look, with pages for tonight's matches, every match by session,
+  and your stats by rank, map and mode. Highlights and Community are marked as
+  still being built.
+- The scoreboard looks like the game's own. Clicking a player or a team still
+  filters the replay.
+- A warning when Finals Replay isn't running, since it does the recording.
 - Includes fixes made on top of Finals Replay 0.5.0: footage no longer goes
   missing when another program holds the recordings index; Point Break games
   start on time; event modes get their right name; a teammate can be the one who

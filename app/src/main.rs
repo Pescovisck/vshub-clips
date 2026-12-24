@@ -172,6 +172,12 @@ fn records() -> bool {
     engine::RECORDS
 }
 
+/// Finals Replay does the recording for now: is it running?
+#[tauri::command]
+fn recorder_running() -> bool {
+    finals_core::game::find_process("finals-replay.exe").is_some()
+}
+
 #[tauri::command]
 fn get_settings(state: State<AppState>) -> Settings {
     state.settings.lock().clone()
@@ -551,6 +557,16 @@ fn open_config_dir() -> Result<(), String> {
     open_path(config_dir().to_string_lossy().to_string())
 }
 
+const HUB_URL: &str = "https://vshub.io";
+
+/// Opens Versus Hub in the default browser (no URL comes from the UI).
+#[tauri::command]
+fn open_hub() -> Result<(), String> {
+    std::process::Command::new("explorer").arg(HUB_URL).spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// The author of Finals Replay, which this app is built on.
 const SUPPORT_URL: &str = "https://ko-fi.com/quentinsoftpaw";
 
 /// Opens the fixed Ko-fi page in the default browser (no URL comes from the UI).
@@ -891,6 +907,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_status,
             records,
+            recorder_running,
             take_open_game,
             export_game,
             export_clip,
@@ -917,6 +934,7 @@ fn main() {
             start_overhead_test,
             open_path,
             open_config_dir,
+            open_hub,
             open_support,
             reveal_file,
             app_version,

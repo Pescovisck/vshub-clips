@@ -204,7 +204,7 @@ WARRANTY; see [LICENSE](LICENSE) for the full terms.
 
 Not covered by that license:
 
-- The Saira fonts in `ui/fonts` are under the SIL Open Font License (see
+- The Gasoek One, Geist and Saira fonts in `ui/fonts` are under the SIL Open Font License (see
   `ui/fonts/OFL.txt`).
 - The rank icons in `ui/img/ranks` and other THE FINALS artwork belong to Embark
   Studios and are included only to match the game's look.
