@@ -961,7 +961,7 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
     for raw in m.kills.iter().flat_map(|k| [&k.killer_raw, &k.victim_raw]).chain(m.chat.iter().map(|c| &c.name_raw)) {
         let ws: Vec<&str> = raw.split_whitespace().collect();
         let [tag, name] = ws[..] else { continue };
-        if (3..=6).contains(&norm_alnum(tag).chars().count())
+        if (3..=7).contains(&norm_alnum(tag).chars().count())
             && found.iter().filter(known).any(|f| name_similarity(&f.0, name) >= 0.85)
             && !found.iter().filter(known).any(|f| name_similarity(&f.0, tag) >= 0.72 || piece_of(tag, &f.0))
         {
@@ -981,7 +981,8 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
     // How often the killfeed named someone, a row read over and over once.
     let regular = |p: &LobbyPlayer| -> bool {
         // Names have no spaces: with one it's text off the screen.
-        if norm_alnum(&p.name).chars().count() < 4 || p.name.trim().contains(' ') || is_team_name(&p.name).is_some() || time_text(&p.name) || scrap(p) {
+        let length = norm_alnum(&p.name).chars().count();
+        if length < 3 || p.name.trim().contains(' ') || is_team_name(&p.name).is_some() || time_text(&p.name) || scrap(p) {
             return false;
         }
         // Named in two colours (one misread): they're on the surer team.
@@ -999,7 +1000,8 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
         at.dedup_by(|b, a| *b - *a <= REVIVE_ROW_MS);
         // The chat naming them as they left is a second source.
         let chat = m.chat.iter().any(|c| name_similarity(&p.name, &c.name_raw) >= 0.8);
-        at.len() >= REGULAR_ROWS || (chat && !at.is_empty())
+        // Three letters are easily a scrap: those need twice the rows.
+        if length == 3 { at.len() >= 2 * REGULAR_ROWS } else { at.len() >= REGULAR_ROWS || (chat && !at.is_empty()) }
     };
     // A club tag read as the name on every board: a short name the killfeed
     // never has, though its row shows eliminations, on a team where the
@@ -2577,6 +2579,24 @@ mod tests {
         rebuild(&mut m, "El-Cascadero");
         let blue = names_of(&m, "blue");
         assert!(blue.contains(&"PaperBoat") && blue.contains(&"Moth5") && blue.len() == 9, "{blue:?}");
+    }
+
+    /// Real case (2026-12-23): a player called "You", in over a hundred
+    /// killfeed rows and never on a board read. Three letters read a few
+    /// times are a scrap.
+    #[test]
+    fn a_short_name_needs_more_rows() {
+        let mut m = base();
+        m.roster_reads.push(two_sides_read(500_000));
+        for i in 0..10 {
+            m.kills.push(kill(30_000 + i * 20_000, "Kip", BLUE, "Volcano", RED));
+        }
+        for i in 0..5 {
+            m.kills.push(kill(250_000 + i * 20_000, "uvu", BLUE, "Volcano", RED));
+        }
+        rebuild(&mut m, "El-Cascadero");
+        let blue = names_of(&m, "blue");
+        assert!(blue.contains(&"Kip") && blue.len() == 9, "{blue:?}");
     }
 
     #[test]
