@@ -1,31 +1,40 @@
-//! Export a game as one video file: the chunks' compressed H.264 and AAC
-//! samples are copied into a single MP4 (no re-encoding, so it's fast and
-//! lossless). Gaps between chunks (recording paused in menus) are closed up.
+//! Export a game, or a clip of it, as one video file: the chunks' compressed
+//! H.264 and AAC samples are copied into a single MP4 (no re-encoding, so
+//! it's fast and lossless). Gaps between chunks (recording paused in menus)
+//! are closed up. `clip` decides which samples go in and where.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use windows::Win32::Media::MediaFoundation::*;
-use windows::core::HSTRING;
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::core::{GUID, HSTRING};
 
+use crate::clip::{Cutter, Put, TICKS_PER_MS};
 use crate::session::Session;
 
-/// File name for an exported game: mode, map and start time, with anything
-/// Windows won't take in a file name replaced.
-pub fn export_name(s: &Session) -> String {
-    let when = chrono::DateTime::from_timestamp_millis(s.started_ms)
-        .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H-%M").to_string())
-        .unwrap_or_else(|| s.id.clone());
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(m) = s.mode.as_deref().filter(|m| !m.trim().is_empty()) {
-        parts.push(m.trim().to_string());
-    }
-    if let Some(m) = s.map.as_deref().filter(|m| !m.trim().is_empty()) {
-        parts.push(m.trim().to_string());
-    }
-    parts.push(when);
+/// The parts that aren't empty and a time, joined into an MP4 file name, with
+/// anything Windows won't take in a file name replaced.
+fn file_name(parts: &[Option<&str>], t_ms: i64, time_format: &str) -> String {
+    let when = chrono::DateTime::from_timestamp_millis(t_ms).map(|t| t.with_timezone(&chrono::Local).format(time_format).to_string()).unwrap_or_default();
+    let parts: Vec<&str> = parts.iter().copied().flatten().chain([when.as_str()]).map(str::trim).filter(|p| !p.is_empty()).collect();
     let name: String = parts.join(" - ").chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
     format!("{}.mp4", name.trim().trim_end_matches('.'))
+}
+
+/// File name for an exported game: mode, map and start time.
+pub fn export_name(s: &Session) -> String {
+    file_name(&[s.mode.as_deref(), s.map.as_deref()], s.started_ms, "%Y-%m-%d %H-%M")
+}
+
+/// The longest title kept in a clip's file name.
+const MAX_TITLE: usize = 60;
+
+/// File name for a clip: its title, the map and the moment it starts.
+pub fn clip_name(s: &Session, title: &str, from_ms: i64) -> String {
+    let title: String = title.trim().chars().take(MAX_TITLE).collect();
+    let title = if title.is_empty() { "Clip" } else { &title };
+    file_name(&[Some(title), s.map.as_deref()], from_ms, "%Y-%m-%d %H-%M-%S")
 }
 
 /// A path in `dir` for `name` that doesn't exist yet ("x.mp4", "x (2).mp4", ...).
@@ -36,12 +45,6 @@ pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
     }
     let (stem, ext) = name.rsplit_once('.').unwrap_or((name, "mp4"));
     (2..).map(|n| dir.join(format!("{stem} ({n}).{ext}"))).find(|p| !p.exists()).unwrap()
-}
-
-/// Where a sample lands in the merged file: its time within its chunk
-/// (from the chunk's first sample) plus everything written before it.
-pub fn shifted(ts: i64, chunk_base: i64, offset: i64) -> i64 {
-    (ts - chunk_base).max(0) + offset
 }
 
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
@@ -67,86 +70,31 @@ fn blob(t: &IMFMediaType, key: &windows::core::GUID) -> Vec<u8> {
     }
 }
 
-/// Merges `chunks` (in order) into `out`. `progress` gets 0..1 as input bytes
-/// are copied; `cancel` stops early (the partial file is removed).
+/// A stretch of one file to copy, in ms from the file's start.
+#[derive(Debug, Clone)]
+pub struct Part {
+    pub path: PathBuf,
+    pub from_ms: i64,
+    /// None copies to the end.
+    pub to_ms: Option<i64>,
+}
+
+/// Merges whole `chunks` (in order) into `out`; see `write_parts`.
 pub fn merge_chunks(chunks: &[PathBuf], out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
+    let parts: Vec<Part> = chunks.iter().map(|p| Part { path: p.clone(), from_ms: 0, to_ms: None }).collect();
+    write_parts(&parts, out, progress, cancel)
+}
+
+/// Copies `parts` one after the other into `out`. Each starts at the last
+/// keyframe at or before its `from_ms`. `progress` gets 0..1; `cancel` stops
+/// early (the partial file is removed).
+pub fn write_parts(parts: &[Part], out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
     crate::health::mf_start()?;
-    if chunks.is_empty() {
+    if parts.is_empty() {
         bail!("no footage to export");
     }
-    let total: u64 = chunks.iter().map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).sum::<u64>().max(1);
     let tmp = out.with_extension("mp4.part");
-    let res = (|| -> Result<()> {
-        unsafe {
-            let first = open(&chunks[0])?;
-            let vtype = first.GetNativeMediaType(VIDEO, 0).context("no video in the first chunk")?;
-            let atype = first.GetNativeMediaType(AUDIO, 0).ok();
-            let size = vtype.GetUINT64(&MF_MT_FRAME_SIZE).unwrap_or(0);
-            let header = blob(&vtype, &MF_MT_MPEG_SEQUENCE_HEADER);
-            drop(first);
-
-            let mut attrs: Option<IMFAttributes> = None;
-            MFCreateAttributes(&mut attrs, 2)?;
-            let attrs = attrs.ok_or_else(|| anyhow!("no attributes"))?;
-            attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
-            attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
-            let w = MFCreateSinkWriterFromURL(&HSTRING::from(tmp.as_os_str()), None, &attrs).context("create the output file")?;
-            let vs = w.AddStream(&vtype)?;
-            w.SetInputMediaType(vs, &vtype, None)?;
-            let as_ = match &atype {
-                Some(t) => {
-                    let i = w.AddStream(t)?;
-                    w.SetInputMediaType(i, t, None)?;
-                    Some(i)
-                }
-                None => None,
-            };
-            w.BeginWriting()?;
-
-            let mut offset = 0i64;
-            let mut done = 0u64;
-            for path in chunks {
-                let r = open(path)?;
-                let vt = r.GetNativeMediaType(VIDEO, 0).with_context(|| format!("no video in {}", path.display()))?;
-                if vt.GetUINT64(&MF_MT_FRAME_SIZE).unwrap_or(0) != size || blob(&vt, &MF_MT_MPEG_SEQUENCE_HEADER) != header {
-                    bail!("the footage changes size or quality partway through the game");
-                }
-                r.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
-                r.SetStreamSelection(VIDEO, true)?;
-                let has_audio = as_.is_some() && r.SetStreamSelection(AUDIO, true).is_ok();
-                let mut base: Option<i64> = None;
-                let mut end = 0i64;
-                loop {
-                    if cancel() {
-                        bail!("cancelled");
-                    }
-                    let mut stream = 0u32;
-                    let mut flags = 0u32;
-                    let mut ts = 0i64;
-                    let mut sample: Option<IMFSample> = None;
-                    r.ReadSample(MF_SOURCE_READER_ANY_STREAM.0 as u32, 0, Some(&mut stream), Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
-                    if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
-                        // ANY_STREAM reports end once every selected stream has ended.
-                        break;
-                    }
-                    let Some(s) = sample else { continue };
-                    let b = *base.get_or_insert(ts);
-                    let dur = s.GetSampleDuration().unwrap_or(0);
-                    let t = shifted(ts, b, offset);
-                    s.SetSampleTime(t)?;
-                    end = end.max(t + dur);
-                    done += s.GetTotalLength().unwrap_or(0) as u64;
-                    let is_video = r.GetCurrentMediaType(stream).ok().and_then(|m| m.GetGUID(&MF_MT_MAJOR_TYPE).ok()) == Some(MFMediaType_Video);
-                    let target = if is_video { vs } else if has_audio { as_.unwrap() } else { continue };
-                    w.WriteSample(target, &s)?;
-                    progress((done as f64 / total as f64).min(1.0) as f32);
-                }
-                offset = end.max(offset);
-            }
-            w.Finalize().context("finish the output file")?;
-        }
-        Ok(())
-    })();
+    let res = copy_parts(parts, &tmp, progress, cancel);
     match res {
         Ok(()) => {
             std::fs::rename(&tmp, out).with_context(|| format!("save {}", out.display()))?;
@@ -158,6 +106,108 @@ pub fn merge_chunks(chunks: &[PathBuf], out: &Path, progress: &mut dyn FnMut(f32
             Err(e)
         }
     }
+}
+
+fn copy_parts(parts: &[Part], tmp: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
+    let length_ms = |p: &Part| p.to_ms.or_else(|| crate::store::mp4_duration_ms(&p.path)).unwrap_or(0) - p.from_ms;
+    let total = parts.iter().map(length_ms).sum::<i64>().max(1) * TICKS_PER_MS;
+    unsafe {
+        let first = open(&parts[0].path)?;
+        let vtype = first.GetNativeMediaType(VIDEO, 0).context("no video in the first chunk")?;
+        let atype = first.GetNativeMediaType(AUDIO, 0).ok();
+        let size = vtype.GetUINT64(&MF_MT_FRAME_SIZE).unwrap_or(0);
+        let header = blob(&vtype, &MF_MT_MPEG_SEQUENCE_HEADER);
+        drop(first);
+
+        let mut attrs: Option<IMFAttributes> = None;
+        MFCreateAttributes(&mut attrs, 2)?;
+        let attrs = attrs.ok_or_else(|| anyhow!("no attributes"))?;
+        attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
+        attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
+        let w = MFCreateSinkWriterFromURL(&HSTRING::from(tmp.as_os_str()), None, &attrs).context("create the output file")?;
+        let vs = w.AddStream(&vtype)?;
+        w.SetInputMediaType(vs, &vtype, None)?;
+        let as_ = match &atype {
+            Some(t) => {
+                let i = w.AddStream(t)?;
+                w.SetInputMediaType(i, t, None)?;
+                Some(i)
+            }
+            None => None,
+        };
+        w.BeginWriting()?;
+
+        let mut offset = 0i64;
+        for part in parts {
+            let r = open(&part.path)?;
+            let vt = r.GetNativeMediaType(VIDEO, 0).with_context(|| format!("no video in {}", part.path.display()))?;
+            if vt.GetUINT64(&MF_MT_FRAME_SIZE).unwrap_or(0) != size || blob(&vt, &MF_MT_MPEG_SEQUENCE_HEADER) != header {
+                bail!("the footage changes size or quality partway through");
+            }
+            r.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+            r.SetStreamSelection(VIDEO, true)?;
+            let has_audio = as_.is_some() && r.SetStreamSelection(AUDIO, true).is_ok();
+            if part.from_ms > 0 {
+                // Lands on the last keyframe at or before the time.
+                r.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(part.from_ms * TICKS_PER_MS)).context("seek in the footage")?;
+            }
+            let mut cut = Cutter::new(part.to_ms.map_or(i64::MAX, |t| t * TICKS_PER_MS), offset, has_audio);
+            let mut held: Vec<(i64, i64, IMFSample)> = Vec::new();
+            while !cut.done() {
+                if cancel() {
+                    bail!("cancelled");
+                }
+                let mut stream = 0u32;
+                let mut flags = 0u32;
+                let mut ts = 0i64;
+                let mut sample: Option<IMFSample> = None;
+                r.ReadSample(MF_SOURCE_READER_ANY_STREAM.0 as u32, 0, Some(&mut stream), Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
+                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                    // ANY_STREAM reports end once every selected stream has ended.
+                    break;
+                }
+                let Some(s) = sample else { continue };
+                let dur = s.GetSampleDuration().unwrap_or(0);
+                let is_video = r.GetCurrentMediaType(stream).ok().and_then(|m| m.GetGUID(&MF_MT_MAJOR_TYPE).ok()) == Some(MFMediaType_Video);
+                if is_video {
+                    let key = s.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
+                    let Put::Write(t) = cut.video(ts, dur, key) else { continue };
+                    write_at(&w, vs, &s, ts, t)?;
+                    for (ts, dur, s) in held.drain(..) {
+                        if let (Put::Write(t), Some(a)) = (cut.audio(ts, dur), as_) {
+                            write_at(&w, a, &s, ts, t)?;
+                        }
+                    }
+                } else if let Some(a) = as_.filter(|_| has_audio) {
+                    match cut.audio(ts, dur) {
+                        Put::Write(t) => write_at(&w, a, &s, ts, t)?,
+                        Put::Hold => held.push((ts, dur, s)),
+                        Put::Skip => {}
+                    }
+                }
+                progress((cut.end() as f64 / total as f64).min(1.0) as f32);
+            }
+            offset = cut.end();
+        }
+        if offset == 0 {
+            bail!("no footage in that range");
+        }
+        w.Finalize().context("finish the output file")?;
+    }
+    Ok(())
+}
+
+/// Writes a sample read at `ts` to the output at `t`.
+unsafe fn write_at(w: &IMFSinkWriter, stream: u32, s: &IMFSample, ts: i64, t: i64) -> Result<()> {
+    unsafe {
+        s.SetSampleTime(t)?;
+        // Reordered frames carry their decode time too: it moves along.
+        if let Ok(d) = s.GetUINT64(&MFSampleExtension_DecodeTimestamp) {
+            s.SetUINT64(&MFSampleExtension_DecodeTimestamp, (d as i64 + t - ts) as u64)?;
+        }
+        w.WriteSample(stream, s)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -183,13 +233,49 @@ mod tests {
     }
 
     #[test]
-    fn chunks_play_back_to_back() {
-        // Chunk 1 ran 0..120 s from a base of 5 s; chunk 2's samples follow on.
-        let s = 10_000_000i64;
-        assert_eq!(shifted(5 * s, 5 * s, 0), 0);
-        assert_eq!(shifted(125 * s, 5 * s, 0), 120 * s);
-        assert_eq!(shifted(2 * s, 2 * s, 120 * s), 120 * s);
-        // A sample stamped before its chunk's first one never goes negative.
-        assert_eq!(shifted(s, 2 * s, 120 * s), 120 * s);
+    fn clip_names_have_the_title_and_map() {
+        let mut s = Session::new(0, "P");
+        s.map = Some("Seoul".into());
+        assert!(clip_name(&s, " Team wipe? ", 1_000).starts_with("Team wipe_ - Seoul - "));
+        assert!(clip_name(&s, "  ", 1_000).starts_with("Clip - Seoul - "));
+        assert!(clip_name(&s, &"x".repeat(500), 1_000).len() < 120);
+    }
+
+    /// Two 6 s chunks with sound, keyframes 2 s apart.
+    fn media(n: u32) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests-media/chunk{n}.mp4"))
+    }
+
+    fn cut(name: &str, parts: &[Part]) -> crate::health::ChunkHealth {
+        let out = std::env::temp_dir().join(format!("vshub-cut-{name}-{}.mp4", std::process::id()));
+        write_parts(parts, &out, &mut |_| {}, &|| false).unwrap();
+        assert!(!out.with_extension("mp4.part").exists());
+        let h = crate::health::check_file(&out);
+        let _ = std::fs::remove_file(&out);
+        assert!(h.ok(), "{name}: {h:?}");
+        h
+    }
+
+    #[test]
+    fn cuts_real_footage_from_the_keyframe_before() {
+        // 3.0..5.0 s: starts at the keyframe at 2 s, so 3 s long.
+        let h = cut("one", &[Part { path: media(1), from_ms: 3_000, to_ms: Some(5_000) }]);
+        assert!((h.video_s - 3.0).abs() < 0.1, "{h:?}");
+        assert_eq!(h.video_frames, 90);
+        assert_eq!(h.keyframes, 2);
+        assert!((h.audio_s.unwrap() - 3.0).abs() < 0.1, "{h:?}");
+    }
+
+    #[test]
+    fn cuts_across_two_chunks() {
+        // The last 2 s of one and the first 1.5 s of the next.
+        let h = cut("two", &[Part { path: media(1), from_ms: 4_500, to_ms: None }, Part { path: media(2), from_ms: 0, to_ms: Some(1_500) }]);
+        assert!((h.video_s - 3.5).abs() < 0.1, "{h:?}");
+    }
+
+    #[test]
+    fn whole_chunks_are_copied_in_full() {
+        let h = cut("all", &[1, 2].map(|n| Part { path: media(n), from_ms: 0, to_ms: None }));
+        assert_eq!(h.video_frames, 360);
     }
 }

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use finals_core::engine::{self, Command, EngineEvent, EngineHandle, Status};
+use finals_core::export::Part;
 use finals_core::session::{EventKind, EventStatus, Session};
 use finals_core::settings::{Settings, config_dir};
 use finals_core::store::{SessionSummary, Store};
@@ -224,73 +225,115 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
 
 #[derive(Clone, Serialize)]
 struct ExportEvent {
+    /// The game it's from.
     id: String,
+    /// A clip rather than the whole game.
+    clip: bool,
     progress: f32,
     path: Option<String>,
     error: Option<String>,
 }
 
-/// Merges a game's footage into one MP4 in `<recordings>\exports`, in the
-/// background. Progress, then the saved path or an error, arrive as
-/// "export" events.
-#[tauri::command]
-fn export_game(app: AppHandle, state: State<AppState>, id: String) -> Result<(), String> {
-    if live_id(&state).as_deref() == Some(id.as_str()) {
+/// Writes a video from a game's footage in the background, one at a time.
+/// `prep` picks the parts and the file to write. Progress, then the saved
+/// path or an error, arrive as "export" events.
+fn start_export(
+    app: AppHandle,
+    state: &AppState,
+    id: String,
+    clip: bool,
+    prep: impl FnOnce(&Store, &Session) -> Result<(Vec<Part>, std::path::PathBuf), String>,
+) -> Result<(), String> {
+    let store = state.store()?;
+    let s = store.load_session(&id).map_err(|e| e.to_string())?;
+    if is_live(&s, live_id(state).as_deref()) {
         return Err("This game is still recording.".into());
     }
+    let (parts, out) = prep(&store, &s)?;
     {
         let mut busy = state.exporting.lock();
         if busy.is_some() {
-            return Err("Another game is being exported.".into());
+            return Err("Another video is being saved.".into());
         }
         *busy = Some(id.clone());
     }
-    let store = state.store()?;
     let busy = state.exporting.clone();
-    let prep = (|| -> Result<(Vec<std::path::PathBuf>, std::path::PathBuf), String> {
-        let s = store.load_session(&id).map_err(|e| e.to_string())?;
-        if is_live(&s, None) {
-            return Err("This game is still recording.".into());
-        }
-        let chunks: Vec<_> = s.chunks.iter().map(|c| store.chunk_path(&c.file)).filter(|p| p.exists()).collect();
-        if chunks.is_empty() {
-            return Err("This game has no footage.".into());
-        }
-        let dir = store.root.join("exports");
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        Ok((chunks, finals_core::export::unique_path(&dir, &finals_core::export::export_name(&s))))
-    })();
-    let (chunks, out) = match prep {
-        Ok(v) => v,
-        Err(e) => {
-            *busy.lock() = None;
-            return Err(e);
-        }
-    };
     std::thread::spawn(move || {
+        let ev = |progress: f32, path: Option<String>, error: Option<String>| ExportEvent { id: id.clone(), clip, progress, path, error };
         let mut last = -1.0f32;
-        let res = finals_core::export::merge_chunks(
-            &chunks,
+        let res = finals_core::export::write_parts(
+            &parts,
             &out,
             &mut |p| {
                 if p - last >= 0.01 {
                     last = p;
-                    let _ = app.emit("export", ExportEvent { id: id.clone(), progress: p, path: None, error: None });
+                    let _ = app.emit("export", ev(p, None, None));
                 }
             },
             &|| false,
         );
         *busy.lock() = None;
-        let ev = match res {
-            Ok(()) => ExportEvent { id: id.clone(), progress: 1.0, path: Some(out.to_string_lossy().into_owned()), error: None },
+        let done = match res {
+            Ok(()) => ev(1.0, Some(out.to_string_lossy().into_owned()), None),
             Err(e) => {
                 log::warn!("export {id}: {e:#}");
-                ExportEvent { id: id.clone(), progress: 0.0, path: None, error: Some(format!("{e:#}")) }
+                ev(0.0, None, Some(format!("{e:#}")))
             }
         };
-        let _ = app.emit("export", ev);
+        let _ = app.emit("export", done);
     });
     Ok(())
+}
+
+/// A file to write in one of the recordings folder's subfolders.
+fn new_file(store: &Store, folder: &str, name: &str) -> Result<std::path::PathBuf, String> {
+    let dir = store.root.join(folder);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(finals_core::export::unique_path(&dir, name))
+}
+
+/// A game's footage still on disk, in order.
+fn footage(store: &Store, s: &Session) -> Vec<(std::path::PathBuf, (i64, i64))> {
+    let mut v: Vec<_> = s.chunks.iter().map(|c| (store.chunk_path(&c.file), (c.start_ms, c.end_ms))).filter(|(p, _)| p.exists()).collect();
+    v.sort_by_key(|(_, t)| t.0);
+    v
+}
+
+/// Merges a game's footage into one MP4 in `<recordings>\exports`.
+#[tauri::command]
+fn export_game(app: AppHandle, state: State<AppState>, id: String) -> Result<(), String> {
+    start_export(app, &state, id, false, |store, s| {
+        let parts: Vec<_> = footage(store, s).into_iter().map(|(path, _)| Part { path, from_ms: 0, to_ms: None }).collect();
+        if parts.is_empty() {
+            return Err("This game has no footage.".into());
+        }
+        Ok((parts, new_file(store, "exports", &finals_core::export::export_name(s))?))
+    })
+}
+
+/// Saves the footage between two moments of a game to `<recordings>\clips`.
+#[tauri::command]
+fn export_clip(app: AppHandle, state: State<AppState>, id: String, from_ms: i64, to_ms: i64, title: String) -> Result<(), String> {
+    use finals_core::clip::{MIN_CLIP_MS, pieces};
+    if to_ms - from_ms < MIN_CLIP_MS {
+        return Err("That clip is too short.".into());
+    }
+    start_export(app, &state, id, true, |store, s| {
+        let footage = footage(store, s);
+        let spans: Vec<_> = footage.iter().map(|(_, t)| *t).collect();
+        let parts: Vec<_> = pieces(&spans, from_ms, to_ms)
+            .into_iter()
+            .map(|p| {
+                let (start, end) = spans[p.chunk];
+                // Up to a chunk's end: all of it, whatever its exact length.
+                Part { path: footage[p.chunk].0.clone(), from_ms: p.from_ms, to_ms: (p.to_ms < end - start).then_some(p.to_ms) }
+            })
+            .collect();
+        if parts.is_empty() {
+            return Err("There's no footage in that part of the game.".into());
+        }
+        Ok((parts, new_file(store, "clips", &finals_core::export::clip_name(s, &title, from_ms))?))
+    })
 }
 
 /// The game the window should open on, if it was created to show one.
@@ -867,6 +910,7 @@ fn main() {
             records,
             take_open_game,
             export_game,
+            export_clip,
             get_settings,
             save_settings,
             list_mics,
