@@ -402,7 +402,7 @@ const Motion = (() => {
 function exportLabel(id) {
   const x = state.exporting;
   if (!x) return "Export video";
-  return x.id === id ? `Exporting ${Math.round(x.p * 100)}%` : "Export video";
+  return x.id === id && !x.clip ? `Exporting ${Math.round(x.p * 100)}%` : "Export video";
 }
 function toast(html, ms = 6000) {
   const t = $("#toast");
@@ -673,6 +673,7 @@ const ICON = {
   next: svg(`<rect x="13.8" y="4.5" width="2.2" height="11" rx="1" fill="currentColor"/><path d="M4 5.3v9.4a.7.7 0 0 0 1.1.6l6.5-4.7a.7.7 0 0 0 0-1.2L5.1 4.7a.7.7 0 0 0-1.1.6z" fill="currentColor"/>`),
   fs: svg(`<path d="M3.5 7.5v-4h4M12.5 3.5h4v4M16.5 12.5v4h-4M7.5 16.5h-4v-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`),
   fsExit: svg(`<path d="M7.5 3.5v4h-4M16.5 7.5h-4v-4M12.5 16.5v-4h4M3.5 12.5h4v4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`),
+  clip: svg(`<circle cx="5.5" cy="5.5" r="2.4" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="5.5" cy="14.5" r="2.4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M7.5 7l9 7.5M7.5 13l9-7.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>`),
   mark: svg(`<path d="M6 3.5h8a1 1 0 0 1 1 1v12l-5-3.2L5 16.5v-12a1 1 0 0 1 1-1z" fill="currentColor"/>`),
   pencil: svg(`<path d="M13.6 3.6a1.9 1.9 0 0 1 2.7 2.7l-8.6 8.6-3.6.9.9-3.6z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 5.2l2.8 2.8" stroke="currentColor" stroke-width="1.6"/>`),
   vol: (lvl) => svg(`<path d="M3 7.6h2.6L9.4 4.5a.5.5 0 0 1 .8.4v10.2a.5.5 0 0 1-.8.4L5.6 12.4H3a.6.6 0 0 1-.6-.6V8.2a.6.6 0 0 1 .6-.6z" fill="currentColor"/>${lvl === 0 ? `<path d="M13 7.5l5 5M18 7.5l-5 5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>` : `<path d="M12.6 7.4a3.6 3.6 0 0 1 0 5.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>${lvl > 1 ? `<path d="M14.9 5.1a6.8 6.8 0 0 1 0 9.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>` : ""}`}`),
@@ -741,7 +742,8 @@ class Footage {
     this.v.pause();
     this.v.removeAttribute("src"); this.v.load();
   }
-  abs() { return this.cur < 0 ? null : this.chunks[this.cur].start_ms + this.v.currentTime * 1000; }
+  // While another file loads, its video still says 0: the time it's going to.
+  abs() { return this.cur < 0 ? null : this.chunks[this.cur].start_ms + (this.pending ?? this.v.currentTime * 1000); }
   span() { return this.chunks.length ? [this.chunks[0].start_ms, this.chunks[this.chunks.length - 1].end_ms] : null; }
   // Moving to another file blanks a <video> until the new one decodes: a
   // still of the current frame covers it until then.
@@ -794,6 +796,145 @@ class Footage {
     if (this.cur + 1 < this.chunks.length) this.load(this.cur + 1, 0, true);
   }
   toggle() { if (this.cur < 0) return; this.v.paused ? this.v.play().catch(() => {}) : this.v.pause(); }
+}
+
+// ------------------------------------------------------------- clip tool
+// Picks a part of the game and saves it as its own video: a zoomed strip
+// under the timeline with a handle at each end. r.clip holds the choice, so
+// it survives the page being redrawn.
+const CLIP_MIN = 500, CLIP_BEFORE = 5000, CLIP_AFTER = 15000;
+// Footage between two moments, in ms: time spent in menus isn't recorded.
+const footageMs = (chunks, a, b) => chunks.reduce((n, c) => n + (c.exists ? Math.max(0, Math.min(b, c.end_ms) - Math.max(a, c.start_ms)) : 0), 0);
+const seconds = (ms) => (ms < 60000 ? `${(ms / 1000).toFixed(1)} s` : `${clock(ms)}`);
+// The strip shows the clip with room to grow on both sides.
+function clipWindow(c, [lo, hi]) {
+  const len = c.out - c.in, w = Math.min(hi - lo, Math.max(60000, len * 2)), mid = (c.in + c.out) / 2;
+  const from = Math.max(lo, Math.min(hi - w, mid - w / 2));
+  return [from, from + w];
+}
+function clipLabel() {
+  const x = state.exporting;
+  return x?.clip ? `Saving ${Math.round(x.p * 100)}%` : "Save clip";
+}
+function makeClipTool(r, { origin, pct, items }) {
+  const s = r.view.session, chunks = r.view.chunks.filter((c) => c.exists).sort((a, b) => a.start_ms - b.start_ms);
+  const span = chunks.length ? [chunks[0].start_ms, chunks[chunks.length - 1].end_ms] : null;
+  const box = () => $("#clip");
+  let win = null, preview = false;
+  const x = (t) => Math.max(0, Math.min(100, ((t - win[0]) / (win[1] - win[0])) * 100));
+  const clamp = (t) => Math.max(span[0], Math.min(span[1], t));
+  function band() {
+    const el = $("#clip-band"); if (!el) return;
+    el.hidden = !r.clip; if (!r.clip) return;
+    const a = pct(r.clip.in);
+    el.style.left = a + "%"; el.style.width = Math.max(0.2, pct(r.clip.out) - a) + "%";
+  }
+  // Moves what depends on the choice, without rebuilding the strip under a drag.
+  function place() {
+    const c = r.clip, el = box(); if (!c || !el || el.hidden) return;
+    $(".ct-sel", el).style.left = x(c.in) + "%"; $(".ct-sel", el).style.width = x(c.out) - x(c.in) + "%";
+    for (const end of ["in", "out"]) {
+      const h = $(`.ct-h[data-end="${end}"]`, el);
+      h.style.left = x(c[end]) + "%";
+      h.setAttribute("aria-valuenow", Math.round((c[end] - origin) / 1000)); h.setAttribute("aria-valuetext", clock(c[end] - origin));
+    }
+    $("#ct-from").textContent = clock(c.in - origin); $("#ct-to").textContent = clock(c.out - origin);
+    $("#ct-len").textContent = seconds(footageMs(chunks, c.in, c.out));
+    band();
+  }
+  function rewindow() { win = clipWindow(r.clip, span); marks(); place(); head(footage?.abs()); }
+  function marks() {
+    $(".ct-marks", box()).innerHTML = items().filter((e) => e.t_ms >= win[0] && e.t_ms <= win[1] && (e.kind === "elim" || e.kind === "death"))
+      .map((e) => `<span class="ti ${e.kind}" style="left:${x(e.t_ms)}%;color:${teamRgb(e.team)}" title="${clock(e.t_ms - origin)} ${e.kind}${e.detail ? " · " + esc(e.detail) : ""}"></span>`).join("");
+  }
+  function head(abs) {
+    const h = $(".ct-head", box()); if (!h || abs == null) return;
+    h.hidden = abs < win[0] || abs > win[1]; h.style.left = x(abs) + "%";
+  }
+  // Moves one end, keeping the clip long enough and inside the footage.
+  function move(end, t) {
+    const c = r.clip; t = clamp(t);
+    if (end === "in") c.in = Math.min(t, c.out - CLIP_MIN); else c.out = Math.max(t, c.in + CLIP_MIN);
+  }
+  // Set from the playhead: past the other end, the clip moves along with it.
+  function set(end) {
+    const t = footage.abs(), c = r.clip; if (t == null) return;
+    const len = c.out - c.in;
+    if (end === "in" && t > c.out - CLIP_MIN) c.out = clamp(t + len);
+    if (end === "out" && t < c.in + CLIP_MIN) c.in = clamp(t - len);
+    move(end, t); rewindow();
+  }
+  function draw() {
+    const el = box(), c = r.clip; if (!el) return;
+    el.hidden = !c; $("#b-clip").classList.toggle("on", !!c); band();
+    if (!c) { el.innerHTML = ""; return; }
+    el.innerHTML = `<div class="ct-strip">
+        <div class="ct-track"></div><div class="ct-sel"></div><div class="ct-marks"></div><div class="ct-head" hidden></div>
+        ${["in", "out"].map((e) => `<button class="ct-h" data-end="${e}" role="slider" aria-label="Clip ${e === "in" ? "start" : "end"}" aria-valuemin="0" aria-valuemax="${Math.round((span[1] - origin) / 1000)}"></button>`).join("")}
+      </div>
+      <div class="ct-row">
+        <button class="btn small" id="ct-in" title="Start the clip at the playhead (I)">Start here</button>
+        <button class="btn small" id="ct-out" title="End the clip at the playhead (O)">End here</button>
+        <button class="btn small" id="ct-play">Preview</button>
+        <span class="ct-time"><b id="ct-from"></b> to <b id="ct-to"></b> · <b id="ct-len"></b></span>
+        <span class="spacer"></span>
+        <input type="text" id="ct-title" maxlength="60" placeholder="Name this clip" aria-label="Clip name" value="${esc(c.title)}"/>
+        <button class="btn small ghost" id="ct-x">Cancel</button>
+        <button class="btn small primary" id="ct-save" ${state.exporting ? "disabled" : ""}>${clipLabel()}</button>
+      </div>
+      <div class="note">Saving copies the original quality. To do that quickly, a clip can start up to 2 seconds before the point you pick.</div>`;
+    const strip = $(".ct-strip", el);
+    const at = (ev) => { const b = strip.getBoundingClientRect(); return win[0] + ((ev.clientX - b.left) / b.width) * (win[1] - win[0]); };
+    strip.onclick = (ev) => { if (!ev.target.closest(".ct-h")) { preview = false; footage.seek(at(ev)); } };
+    $$(".ct-h", el).forEach((h) => {
+      const end = h.dataset.end;
+      h.onpointerdown = (ev) => { ev.preventDefault(); h.focus(); h.setPointerCapture(ev.pointerId); preview = false; footage.v.pause(); };
+      h.onpointermove = (ev) => {
+        if (!h.hasPointerCapture(ev.pointerId)) return;
+        move(end, at(ev)); place();
+        // One seek at a time: the picture follows the handle without piling up.
+        if (!footage.v.seeking) footage.seek(c[end], false);
+      };
+      h.onpointerup = () => { footage.seek(c[end], false); rewindow(); };
+      h.onkeydown = (ev) => {
+        const d = { ArrowLeft: -1, ArrowRight: 1 }[ev.key]; if (!d) return;
+        ev.preventDefault(); ev.stopPropagation();
+        move(end, c[end] + d * (ev.shiftKey ? 1000 : 100)); preview = false; footage.seek(c[end], false); rewindow();
+      };
+    });
+    $("#ct-in").onclick = () => set("in"); $("#ct-out").onclick = () => set("out");
+    $("#ct-play").onclick = () => { preview = true; footage.seek(c.in, true); };
+    $("#ct-title").oninput = (ev) => { c.title = ev.target.value; };
+    $("#ct-title").onkeydown = (ev) => { if (ev.key === "Enter") $("#ct-save").click(); };
+    $("#ct-x").onclick = close;
+    $("#ct-save").onclick = save;
+    rewindow();
+  }
+  async function save() {
+    if (state.exporting) return;
+    const c = r.clip, b = $("#ct-save");
+    state.exporting = { id: s.id, clip: true, p: 0 }; b.disabled = true; b.textContent = clipLabel();
+    try { await invoke("export_clip", { id: s.id, fromMs: Math.round(c.in), toMs: Math.round(c.out), title: c.title }); }
+    catch (e) { state.exporting = null; b.disabled = false; b.textContent = clipLabel(); toast(esc(e)); }
+  }
+  function toggle() {
+    if (r.clip) { close(); return; }
+    if (!span) return;
+    const t = clamp(footage.abs() ?? origin);
+    r.clip = { in: clamp(t - CLIP_BEFORE), out: clamp(t + CLIP_AFTER), title: "" };
+    if (r.clip.out - r.clip.in < CLIP_MIN) r.clip.in = clamp(r.clip.out - CLIP_MIN);
+    draw();
+  }
+  function close() { r.clip = null; preview = false; draw(); }
+  function onTime(abs) {
+    if (!r.clip || !win) return;
+    head(abs);
+    if (preview && !footage.v.seeking) {
+      if (abs >= r.clip.out) { preview = false; footage.v.pause(); footage.seek(r.clip.in, false); }
+      else if (abs < r.clip.in - 1000) preview = false;
+    }
+  }
+  return { toggle, close, set, draw, band, onTime };
 }
 
 async function renderReport(id) {
@@ -1186,6 +1327,7 @@ function drawReplay(keep = null, hint = null) {
         <button class="theatre-tab" id="b-theatre"></button></div>
       <div class="hud" id="hud">
       <div class="timeline" id="tl"></div>
+      <div class="cliptool" id="clip" hidden></div>
       <div class="legend" id="legend"></div>
       <div class="filters" id="filters" hidden></div>
       <div class="controls">
@@ -1194,6 +1336,7 @@ function drawReplay(keep = null, hint = null) {
         <button class="pc-btn ev-step" id="b-next" title="Next event (N)">${ICON.next}</button>
         <span class="pc-time" id="time"><b>--:--</b></span>
         <span class="spacer"></span>
+        <button class="btn small clip-btn" id="b-clip" title="Make a clip from here (C)" ${view.live || !view.chunks.some((c) => c.exists) ? "disabled" : ""}>${ICON.clip}Clip</button>
         <span class="menu-wrap"><button class="pc-btn" id="b-add" title="Add at the playhead" ${view.live ? "disabled" : ""}>${ICON.plus}</button>
           <div class="pc-menu pc-adds" id="add-menu" hidden>
             <button id="a-elim"><span class="ti elim" style="color:var(--elim)"></span>Add elim</button>
@@ -1323,7 +1466,8 @@ function drawReplay(keep = null, hint = null) {
     $("#b-prev").title = "Previous filtered event (P)"; $("#b-next").title = "Next filtered event (N)";
   }
   let nowAbs = keep ? keep.footage.abs() : null;
-  const onTime = (abs) => { nowAbs = abs; updatePlayhead(abs); };
+  const clipTool = makeClipTool(r, { origin, pct: (t) => pct(t), items: () => rangeItems("key").filter((e) => !gone(e) && e.status !== "inferred") });
+  const onTime = (abs) => { nowAbs = abs; updatePlayhead(abs); clipTool.onTime(abs); };
   const onGap = (msg) => { gap.hidden = !msg; gap.textContent = msg || ""; };
   if (keep) { footage = keep.footage; footage.onTime = onTime; footage.onGap = onGap; }
   else footage = new Footage(video, view.chunks, onTime, onGap);
@@ -1396,8 +1540,9 @@ function drawReplay(keep = null, hint = null) {
         else parts.push(`<div class="mk lobbydot" ${dp} style="left:${pct(le.t_ms)}%" data-t="${le.t_ms}" title="${clock(le.t_ms - origin)} ${esc(le.player || "")} ${le.kind}"></div>`);
       }
     }
-    parts.push(`<div class="head" id="head"></div><div class="hover" id="hov" hidden></div>`);
+    parts.push(`<div class="clip-band" id="clip-band" hidden></div><div class="head" id="head"></div><div class="hover" id="hov" hidden></div>`);
     tl.innerHTML = parts.join("");
+    clipTool.band();
     $("#legend").innerHTML = legendHtml(r.filter);
     const relegend = () => { const cap = Motion.capture("#events"); drawEvents(); drawTimeline(); applyFocus(); Motion.flip(cap); };
     $("#legend .lg-reset").onclick = () => { resetLegend(); relegend(); };
@@ -1533,6 +1678,7 @@ function drawReplay(keep = null, hint = null) {
   function closeWho() { closeWhoPop(); $$("#events .ev.editing").forEach((x) => x.classList.toggle("editing", false)); }
   drawEvents();
   drawTimeline();
+  clipTool.draw();
   drawBoard();
   markPinned(); drawFilters(); restoreSpot();
 
@@ -1670,6 +1816,7 @@ function drawReplay(keep = null, hint = null) {
     video.addEventListener("play", wake);
     video._off = () => { video.removeEventListener("pause", wake); video.removeEventListener("play", wake); clearTimeout(idleT); };
   }
+  $("#b-clip").onclick = () => clipTool.toggle();
   const addAt = async (kind) => {
     const t = footage.abs(); if (t == null) { toast("Start playback first, then add at the playhead."); return; }
     try { r.view = await invoke("add_event", { sessionId: s.id, tMs: Math.round(t), kind }); } catch (err) { toast(esc(err)); return; }
@@ -1698,6 +1845,10 @@ function drawReplay(keep = null, hint = null) {
       case "e": case "E": jumpEvent(1, "elim"); break;
       case "d": case "D": jumpEvent(1, "death"); break;
       case "f": case "F": toggleFullscreen(); break;
+      case "c": case "C": if (!e.ctrlKey && !$("#b-clip").disabled) clipTool.toggle(); break;
+      case "i": case "I": if (r.clip) clipTool.set("in"); break;
+      case "o": case "O": if (r.clip) clipTool.set("out"); break;
+      case "Escape": if (r.clip && !document.fullscreenElement) clipTool.close(); break;
       case "m": case "M": $("#b-mute").click(); break;
       case "]": case "[": {
         let i = speeds.indexOf(video.playbackRate); i = Math.max(0, Math.min(speeds.length - 1, i + (e.key === "]" ? 1 : -1)));
@@ -2293,12 +2444,13 @@ async function boot() {
   listen("export", (e) => {
     const ev = e.payload, btn = $("#export-btn");
     const done = ev.path != null || ev.error != null;
-    state.exporting = done ? null : { id: ev.id, p: ev.progress };
+    state.exporting = done ? null : { id: ev.id, clip: ev.clip, p: ev.progress };
     if (btn && btn.dataset.id === ev.id) { btn.textContent = exportLabel(ev.id); btn.disabled = !done; }
+    const cb = $("#ct-save"); if (cb) { cb.textContent = clipLabel(); cb.disabled = !done; }
     if (ev.path) {
-      toast(`Video saved. <button class="btn small primary" id="export-show">Show in folder</button>`, 15000);
+      toast(`${ev.clip ? "Clip" : "Video"} saved. <button class="btn small primary" id="export-show">Show in folder</button>`, 15000);
       const b = $("#export-show"); if (b) b.onclick = () => invoke("reveal_file", { path: ev.path });
-    } else if (ev.error) toast(`Couldn't export the video: ${esc(ev.error)}`, 10000);
+    } else if (ev.error) toast(`Couldn't save the ${ev.clip ? "clip" : "video"}: ${esc(ev.error)}`, 10000);
   });
   listen("session-saved", (e) => {
     const id = e.payload;
@@ -2376,13 +2528,15 @@ var MockBackend = (() => {
           await new Promise((done) => { const t = setInterval(() => { p = Math.min(1, p + 0.25); (mockListeners["update-progress"] || []).forEach((cb) => cb({ payload: p })); if (p >= 1) { clearInterval(t); done(); } }, 300); });
           return null;
         }
-        case "export_game": {
+        case "export_game": case "export_clip": {
+          window.__lastExport = args;
+          const clip = cmd === "export_clip";
           let p = 0;
           const emit = (payload) => (mockListeners.export || []).forEach((cb) => cb({ payload }));
           const t = setInterval(() => {
             p = Math.min(1, p + 0.2);
-            if (p < 1) emit({ id: args.id, progress: p, path: null, error: null });
-            else { clearInterval(t); emit({ id: args.id, progress: 1, path: `C:\\Users\\you\\Videos\\Finals Replay\\exports\\${args.id}.mp4`, error: null }); }
+            if (p < 1) emit({ id: args.id, clip, progress: p, path: null, error: null });
+            else { clearInterval(t); emit({ id: args.id, clip, progress: 1, path: `C:\\Users\\you\\Videos\\Finals Replay\\exports\\${args.id}.mp4`, error: null }); }
           }, 300);
           return null;
         }

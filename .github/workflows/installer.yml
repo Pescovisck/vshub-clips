@@ -1,0 +1,44 @@
+# Builds the Windows installer to try a change before it's released. Runs when
+# a pull request gets the "installer" label (take it off and put it back for a
+# new build), or by hand. The installer is attached to the run for two weeks.
+name: Installer
+
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'installer'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build installer
+        working-directory: app
+        run: npx --yes @tauri-apps/cli@^2 build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vshub-clips-installer
+          path: app/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 14

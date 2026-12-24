@@ -990,3 +990,23 @@ h2 { font-size: 17px; letter-spacing: .6px; }
 /* Export video, at the end of the game page's tab row. */
 .tabs .export-btn { margin-left: auto; align-self: center; margin-bottom: 6px; }
 .tabs .export-btn:disabled { opacity: .75; cursor: default; }
+
+/* Clip tool: a zoomed strip under the timeline with a handle at each end. */
+.clip-btn { display: inline-flex; align-items: center; gap: 6px; margin-right: 6px; }
+.clip-btn svg { width: 15px; height: 15px; }
+.clip-btn.on { background: #ffe600; border-color: #ffe600; color: #0d0d0d; }
+.timeline .clip-band { position: absolute; top: 38px; height: 14px; box-sizing: border-box; border: 2px solid #ffe600; background: rgba(255, 230, 0, .22); pointer-events: none; }
+.cliptool { margin: 4px 0 10px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line-2); border-radius: 2px; }
+.ct-strip { position: relative; height: 56px; margin: 0 8px; cursor: pointer; touch-action: none; }
+.ct-track { position: absolute; inset: 24px 0 auto; height: 8px; background: #3e3946; }
+.ct-sel { position: absolute; top: 4px; height: 48px; box-sizing: border-box; border: solid #ffe600; border-width: 2px 0; background: rgba(255, 230, 0, .16); pointer-events: none; }
+.ct-marks .ti { position: absolute; top: 18px; width: 20px; height: 20px; margin-left: -10px; }
+.ct-head { position: absolute; top: 0; height: 56px; width: 2px; margin-left: -1px; background: #fff; pointer-events: none; }
+.ct-h { position: absolute; top: 4px; width: 16px; height: 48px; padding: 0; border: 0; border-radius: 2px; background: #ffe600; cursor: ew-resize; touch-action: none; z-index: 1; }
+.ct-h[data-end="in"] { transform: translateX(-100%); }
+.ct-h::after { content: ""; position: absolute; left: 7px; top: 15px; width: 2px; height: 18px; background: #0d0d0d; }
+.ct-h:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+.ct-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 6px; }
+.ct-time { margin-left: 6px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ct-time b { color: var(--text); }
+.ct-row input { flex: 0 1 220px; min-width: 120px; padding: 5px 9px; background: var(--panel-2); color: var(--text); border: 1px solid var(--line-2); border-radius: 2px; font: inherit; }

@@ -7,6 +7,9 @@ from Finals Replay 0.5.0.
 
 - Its own app: name, icon, settings and installer, so it sits next to Finals
   Replay. It shows the games Finals Replay recorded and doesn't record itself.
+- Clips: pick a start and an end on the replay, preview it, name it and save it
+  as a video. Press C to start one, I and O to set its ends. Clips are saved in
+  the `clips` folder inside the recordings folder, in the original quality.
 - Includes fixes made on top of Finals Replay 0.5.0: footage no longer goes
   missing when another program holds the recordings index; Point Break games
   start on time; event modes get their right name; a teammate can be the one who
