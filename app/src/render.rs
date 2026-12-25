@@ -580,9 +580,9 @@ impl Output {
             out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main.0 as u32)?;
             let gop = (fps * 2.0).round().max(1.0) as u32;
             out.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, gop)?;
-            // What players assume of a video this size.
-            let matrix = if scene.width.max(scene.height) >= 1280 || scene.height >= 720 { MFVideoTransferMatrix_BT709 } else { MFVideoTransferMatrix_BT601 };
-            out.SetUINT32(&MF_MT_YUV_MATRIX, matrix.0 as u32)?;
+            // HD colours. Windows converts to these whatever is asked for, so
+            // anything else here gives the wrong colours.
+            out.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
             out.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
             let video = w.AddStream(&out).context("no video encoder")?;
             let input = picture_type(&MFVideoFormat_ARGB32, scene, rate)?;
@@ -867,37 +867,38 @@ mod tests {
     #[test]
     fn draws_the_layers_where_they_belong() {
         // Vertical: the picture on top, the recording whole below it, and its
-        // right half again, twice the size, at the bottom.
+        // right half again, twice the size, under that.
         let red = Image { width: 2, height: 2, bgra: [0, 0, 255, 255].repeat(4) };
+        let px = |x: f32, y: f32, w: f32, h: f32| Rect { x: x / 720.0, y: y / 1280.0, w: w / 720.0, h: h / 1280.0 };
         let scene = Scene {
-            width: 320,
-            height: 640,
+            width: 720,
+            height: 1280,
             background: [0, 0, 255],
             layers: vec![
-                Layer::Video { crop: Rect::FULL, place: Rect { x: 0.0, y: 100.0 / 640.0, w: 1.0, h: 180.0 / 640.0 } },
-                Layer::Video { crop: Rect { x: 0.5, y: 0.0, w: 0.5, h: 0.5 }, place: Rect { x: 0.0, y: 300.0 / 640.0, w: 1.0, h: 180.0 / 640.0 } },
-                Layer::Picture { index: 0, place: Rect { x: 0.0, y: 0.0, w: 0.5, h: 80.0 / 640.0 }, opacity: 1.0 },
-                Layer::Picture { index: 0, place: Rect { x: 0.5, y: 0.0, w: 0.5, h: 80.0 / 640.0 }, opacity: 0.5 },
+                Layer::Video { crop: Rect::FULL, place: px(0.0, 100.0, 320.0, 180.0) },
+                Layer::Video { crop: Rect { x: 0.5, y: 0.0, w: 0.5, h: 0.5 }, place: px(0.0, 300.0, 320.0, 180.0) },
+                Layer::Picture { index: 0, place: px(0.0, 0.0, 360.0, 80.0), opacity: 1.0 },
+                Layer::Picture { index: 0, place: px(360.0, 0.0, 360.0, 80.0), opacity: 0.5 },
             ],
         };
         let out = soft("layers", &[part(1, 1_000, Some(1_500))], &scene, &[red]);
         let (got, src) = (frame(&out, 0), frame(&media(1), 1_000));
-        assert_eq!((got.width, got.height), (320, 640));
+        assert_eq!((got.width, got.height), (720, 1280));
         let at = |x: u32, y: u32| {
             let o = ((y * got.width + x) * 4) as usize;
             [got.bgra[o + 2], got.bgra[o + 1], got.bgra[o]]
         };
         let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) <= 12);
-        assert!(near(at(80, 40), [255, 0, 0]), "picture: {:?}", at(80, 40));
-        assert!(near(at(240, 40), [128, 0, 128]), "half see-through: {:?}", at(240, 40));
-        assert!(near(at(160, 600), [0, 0, 255]), "background: {:?}", at(160, 600));
+        assert!(near(at(180, 40), [255, 0, 0]), "picture: {:?}", at(180, 40));
+        assert!(near(at(540, 40), [128, 0, 128]), "half see-through: {:?}", at(540, 40));
+        assert!(near(at(600, 1200), [0, 0, 255]), "background: {:?}", at(600, 1200));
         let whole = difference(&got, (0, 100), &src, (0, 0), (320, 180));
         assert!(whole < 6.0, "the recording is {whole:.1} off");
         // Every second pixel of the enlarged piece against the source.
         let mut half = Image { width: 160, height: 90, bgra: Vec::new() };
         for y in 0..90u32 {
             for x in 0..160u32 {
-                let o = (((300 + y * 2) * 320 + x * 2) * 4) as usize;
+                let o = (((300 + y * 2) * got.width + x * 2) * 4) as usize;
                 half.bgra.extend_from_slice(&got.bgra[o..o + 4]);
             }
         }
