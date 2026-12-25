@@ -14,6 +14,11 @@ pub fn command_line(exe: &Path) -> String {
     format!("\"{}\" {TRAY_ARG}", exe.display())
 }
 
+/// Whether this launch is Windows starting the app, to stay in the tray.
+pub fn tray_launch() -> bool {
+    started_in_tray(std::env::args()) || crate::package::started_by_windows()
+}
+
 /// Whether the launch arguments ask for a tray-only start.
 pub fn started_in_tray<I: IntoIterator<Item = S>, S: AsRef<str>>(args: I) -> bool {
     args.into_iter().any(|a| a.as_ref() == TRAY_ARG)
@@ -23,8 +28,13 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Adds (pointing at the running executable) or removes the Run entry.
+/// Adds (pointing at the running executable) or removes the Run entry. From
+/// the Store package that's its startup task: Windows never sees a Run entry
+/// a packaged app writes.
 pub fn apply(enabled: bool) -> anyhow::Result<()> {
+    if crate::package::installed() {
+        return crate::package::start_with_windows(enabled);
+    }
     use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW};
     use windows::core::PCWSTR;
     let key_name = wide(RUN_KEY);

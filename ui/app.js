@@ -2544,6 +2544,12 @@ async function renderSettings() {
 
   $("#kofi-full").onclick = () => invoke("open_support").catch(() => {});
   invoke("app_version").then((v) => { if (v && $("#f-version")) $("#f-version").textContent = `Version ${v}`; }).catch(() => {});
+  invoke("from_store").then((yes) => {
+    if (yes !== true || !$("#check-update")) return;
+    $("#check-update").hidden = true;
+    $("#f-updates").closest("label").hidden = true;
+    $("#check-update").insertAdjacentHTML("afterend", `<span class="unit">From the Microsoft Store</span>`);
+  }).catch(() => {});
   $("#check-update").onclick = async (e) => {
     const b = e.currentTarget; b.disabled = true;
     try { const u = await invoke("check_update"); setUpdate(u); if (u) showUpdate(); else toast("VSHUB Clips is up to date."); }
@@ -2768,6 +2774,7 @@ var MockBackend = (() => {
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
         case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;
+        case "from_store": return new URLSearchParams(location.search).has("store"); // Dev hook: ?store = installed from the Microsoft Store
         case "app_version": return "0.2.0";
         case "mic_test_start": mockMic = { volume: args.volume, t0: performance.now() }; return null;
         case "mic_test_stop": mockMic = null; return null;

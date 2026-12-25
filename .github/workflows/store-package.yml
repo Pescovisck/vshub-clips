@@ -1,0 +1,94 @@
+# Builds the Microsoft Store package and tries it on a clean Windows. Runs
+# when a pull request gets the "store package" label (take it off and put it
+# back for a new build), or by hand. Nothing is sent to the Store.
+name: Store package
+
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: store-package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'store package'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build the app
+        working-directory: app
+        run: npx --yes @tauri-apps/cli@^2 build --no-bundle
+
+      - name: Pack
+        shell: pwsh
+        run: msix/pack.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vshub-clips-store-package
+          path: msix/out/*.msix
+          if-no-files-found: error
+          retention-days: 14
+
+  try:
+    needs: build
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [install, certification]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: vshub-clips-store-package
+          path: package
+
+      - name: Install, record, uninstall
+        if: matrix.check == 'install'
+        shell: pwsh
+        run: devtest/test_msix.ps1 (Get-ChildItem package/*.msix).FullName out
+
+      # Microsoft's own checks, the ones the Store runs first.
+      - name: Windows App Certification Kit
+        if: matrix.check == 'certification'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          $kit = "${env:ProgramFiles(x86)}\Windows Kits\10\App Certification Kit\appcert.exe"
+          $msix = (Get-ChildItem package/*.msix).FullName
+          & $kit reset
+          & $kit test -appxpackagepath $msix -reportoutputpath "$PWD\out\certification.xml"
+          [xml]$r = Get-Content out/certification.xml
+          $r.SelectNodes("//TEST") | ForEach-Object { "{0,-8} {1}" -f $_.RESULT.InnerText, $_.NAME; $_.MESSAGES.MESSAGE.TEXT | ForEach-Object { "           $_" } }
+          "Overall: $($r.REPORT.OVERALL_RESULT)"
+          # "Blocked executables" only matters for Windows in S mode and doesn't
+          # count: Tauri's shell code names cmd.exe.
+          if ($r.REPORT.OVERALL_RESULT -ne "PASS") { throw "certification failed" }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: store-package-${{ matrix.check }}
+          path: |
+            out/*
+            !out/*.msix
+          retention-days: 14

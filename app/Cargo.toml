@@ -52,6 +52,8 @@ tauri-plugin-updater = "2"
 [dependencies.windows]
 version = "0.62"
 features = [
+    "ApplicationModel",
+    "ApplicationModel_Activation",
     "Foundation",
     "Win32_Devices_FunctionDiscovery",
     "Foundation_Collections",
@@ -63,6 +65,7 @@ features = [
     "Media_MediaProperties",
     "Media_Ocr",
     "Media_Transcoding",
+    "Security_Authorization_AppCapabilityAccess",
     "Security_Cryptography",
     "Storage",
     "Storage_Streams",
@@ -79,6 +82,7 @@ features = [
     "Win32_Media_KernelStreaming",
     "Win32_Media_MediaFoundation",
     "Win32_Media_Multimedia",
+    "Win32_Storage_Packaging_Appx",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Diagnostics_Etw",
