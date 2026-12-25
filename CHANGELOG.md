@@ -5,6 +5,12 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.3.2 (2026-12-25)
+
+- Resizing a layer with the slider keeps it centered; it used to grow to the right and
+  down. Layers have handles on their edges too, buttons to center them, and lines that
+  show when one is level with the middle of the video or with another layer.
+
 ## 0.3.1 (2026-12-25)
 
 - The ready-made square and portrait layouts show the clock and the objectives. The kill

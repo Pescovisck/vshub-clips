@@ -439,7 +439,7 @@ async function renderLayouts() {
     if (!frame) return;
     if (ed.cutting) g.drawImage(src, 0, 0, canvas.width, canvas.height); else edDraw(g, src, ed, frame, canvas.width, canvas.height);
   }
-  const put = (el, p) => { el.style.left = p.x * 100 + "%"; el.style.top = p.y * 100 + "%"; el.style.width = p.w * 100 + "%"; el.style.height = p.h * 100 + "%"; };
+  const put = (el, p) => { el.classList.toggle("thin", p.w * box.width < 56); el.classList.toggle("low", p.h * box.height < 56); el.style.left = p.x * 100 + "%"; el.style.top = p.y * 100 + "%"; el.style.width = p.w * 100 + "%"; el.style.height = p.h * 100 + "%"; };
   const pieceNow = () => frame?.pieces.find((p) => p.id === ed.sel);
   // Once something is moved by hand, everything stays where it is now.
   function own() {
@@ -462,20 +462,26 @@ async function renderLayouts() {
     paint();
   }
   // The nearest edge or middle of another piece or of the video, if it's close.
+  // The middle of the video wins. A line shows what it's level with.
   function snap(p, axis, ats) {
     const [a, b, px] = axis === "x" ? ["x", "w", box.width] : ["y", "h", box.height], lines = [0, 0.5, 1];
-    for (const q of frame.pieces) if (q.id !== p.id) lines.push(q[a], q[a] + q[b]);
-    let best = 0, near = 7 / px;
-    for (const at of ats) for (const l of lines) if (Math.abs(l - at) < Math.abs(near)) { near = Math.abs(l - at); best = l - at; }
+    for (const q of frame.pieces) if (q.id !== p.id) lines.push(q[a], q[a] + q[b] / 2, q[a] + q[b]);
+    let best = 0, near = 7 / px, to = null;
+    if (ats.length > 1 && Math.abs(0.5 - ats[1]) < 9 / px) { best = 0.5 - ats[1]; to = 0.5; }
+    else for (const at of ats) for (const l of lines) if (Math.abs(l - at) < near) { near = Math.abs(l - at); best = l - at; to = l; }
+    const line = $(`.ed-line.${axis}`, over); if (line) { line.hidden = to == null; line.style[axis === "x" ? "left" : "top"] = to * 100 + "%"; }
     return best;
   }
+  const unline = () => $$(".ed-line", over).forEach((l) => (l.hidden = true));
+  // Another size around the same middle.
+  function scale(p, w) { const k = Math.max(w / p.w, ED_MIN / p.w, ED_MIN / p.h); move(p, { x: p.x + (p.w * (1 - k)) / 2, y: p.y + (p.h * (1 - k)) / 2, w: p.w * k, h: p.h * k }); }
   function select(id) {
     if (ed.sel === id) return;
     ed.sel = id; $$("[data-piece]", over).forEach((b) => b.classList.toggle("on", b.dataset.piece === id)); side();
   }
   function handles() {
     if (ed.cutting) { cutter(); return; }
-    over.innerHTML = frame.pieces.map((p) => `<button data-piece="${esc(p.id)}" class="${ed.sel === p.id ? "on" : ""}" aria-label="${esc(p.name)}. Drag it, or use the arrow keys to move it">${["nw", "ne", "sw", "se"].map((c) => `<i data-c="${c}"></i>`).join("")}</button>`).join("");
+    over.innerHTML = frame.pieces.map((p) => `<button data-piece="${esc(p.id)}" class="${ed.sel === p.id ? "on" : ""}" aria-label="${esc(p.name)}. Drag it, or use the arrow keys to move it">${["nw", "ne", "sw", "se", ...(p.kind === "image" ? [] : ["n", "s", "w", "e"])].map((c) => `<i data-c="${c}"></i>`).join("")}</button>`).join("") + `<span class="ed-line x" hidden></span><span class="ed-line y" hidden></span>`;
     $$("[data-piece]", over).forEach((b, i) => {
       const id = frame.pieces[i].id; put(b, frame.pieces[i]);
       b.onfocus = () => select(id);
@@ -487,13 +493,14 @@ async function renderLayouts() {
         if (!held.moved && Math.hypot(e.clientX - held.x, e.clientY - held.y) < 3) return;
         held.moved = true;
         if (!c) { const x = p.x + dx, y = p.y + dy; move(p, { x: x + snap(p, "x", [x, x + p.w / 2, x + p.w]), y: y + snap(p, "y", [y, y + p.h / 2, y + p.h]) }); return; }
-        const west = c[1] === "w", north = c[0] === "n", right = p.x + p.w, low = p.y + p.h;
+        // The side or corner across from it stays where it is.
+        const west = c.includes("w"), north = c.includes("n"), wide = west || c.includes("e"), high = north || c.includes("s"), right = p.x + p.w, low = p.y + p.h;
         let x = (west ? p.x : right) + dx, y = (north ? p.y : low) + dy;
-        x += snap(p, "x", [x]); y += snap(p, "y", [y]);
-        const w = Math.max(ED_MIN, west ? right - x : x - p.x), h = p.kind === "image" ? (w * p.h) / p.w : Math.max(ED_MIN, north ? low - y : y - p.y);
+        unline(); if (wide) x += snap(p, "x", [x]); if (high && p.kind !== "image") y += snap(p, "y", [y]);
+        const w = !wide ? p.w : Math.max(ED_MIN, west ? right - x : x - p.x), h = p.kind === "image" ? (w * p.h) / p.w : !high ? p.h : Math.max(ED_MIN, north ? low - y : y - p.y);
         move(p, { x: west ? right - w : p.x, y: north ? low - h : p.y, w, h });
       };
-      b.onpointerup = b.onpointercancel = () => { if (held) { held = null; keep(); } };
+      b.onpointerup = b.onpointercancel = () => { unline(); if (held) { held = null; keep(); } };
       b.onkeydown = (e) => {
         const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key], p = pieceNow(); if (!p) return;
         if (d) { const s = e.shiftKey ? 0.04 : 0.005; move(p, { x: p.x + d[0] * s, y: p.y + d[1] * s * (frame.W / frame.H) }); }
@@ -556,9 +563,9 @@ async function renderLayouts() {
         ${l.shape === "custom" ? `<div class="row ed-size"><label>Width<input type="number" id="ed-w" min="${ED_SIDES[0]}" max="${ED_SIDES[1]}" step="2" value="${l.size[0]}"></label><label>Height<input type="number" id="ed-hh" min="${ED_SIDES[0]}" max="${ED_SIDES[1]}" step="2" value="${l.size[1]}"></label></div>` : ""}
         <h3>Arrangement</h3><div class="ed-seg">${edLayouts(l).map((k) => `<button data-lay="${k}" aria-pressed="${lay === k}">${ED_LAYOUTS[k].name}</button>`).join("")}</div>
         ${frame?.canPan ? `<label for="ed-pan">Which part of the action</label><input type="range" id="ed-pan" min="0" max="100" value="${l.pan}">` : ""}</section>
-      <section><h2>Layers</h2><p>The top one is in front. Drag a layer on the picture to move it, or a corner to resize it.</p>
+      <section><h2>Layers</h2><p>The top one is in front. Drag a layer on the picture to move it, or an edge or corner to resize it. It snaps to the middle and to other layers.</p>
         <ol class="ed-layers">${shown.map((q, i) => `<li class="${ed.sel === q.id ? "on" : ""}"><button data-layer="${esc(q.id)}" aria-pressed="${ed.sel === q.id}">${esc(q.name)}</button><button data-up="${esc(q.id)}" aria-label="Bring ${esc(q.name)} forward" title="Forward" ${i ? "" : "disabled"}>↑</button><button data-down="${esc(q.id)}" aria-label="Send ${esc(q.name)} back" title="Back" ${i < shown.length - 1 ? "" : "disabled"}>↓</button><button data-hide="${esc(q.id)}" aria-label="Hide ${esc(q.name)}" title="Hide">✕</button></li>`).join("")}</ol>
-        ${p ? `<label for="ed-size">Size of ${esc(p.name)}</label><input type="range" id="ed-size" min="${ED_MIN * 100}" max="100" value="${Math.round(p.w * 100)}"><div class="row">${p.kind === "cut" && p.id !== "game" ? `<button class="btn small" id="ed-recut">Change what it shows</button>` : ""}${mine ? `<button class="btn small" id="ed-del">Delete</button>` : ""}</div>` : ""}
+        ${p ? `<label for="ed-size">Size of ${esc(p.name)}</label><input type="range" id="ed-size" min="${ED_MIN * 100}" max="100" value="${Math.round(p.w * 100)}"><div class="row"><button class="btn small" id="ed-midx">Center sideways</button><button class="btn small" id="ed-midy">Center up and down</button>${p.kind === "cut" && p.id !== "game" ? `<button class="btn small" id="ed-recut">Change what it shows</button>` : ""}${mine ? `<button class="btn small" id="ed-del">Delete</button>` : ""}</div>` : ""}
         <h3>Add</h3><div class="ed-add"><button class="btn small" id="ed-new">Another part of the screen</button><button class="btn small" id="ed-img">Image or logo</button>${hidden.map(([id, n]) => `<button class="btn small" data-part="${esc(id)}">${esc(n)}</button>`).join("")}</div>
         <input type="file" id="ed-file" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden></section>
       ${l.showTitle || l.banner ? `<section><h2>${l.showTitle && l.banner ? "Title and banner" : l.banner ? "Banner" : "Title"}</h2>${l.showTitle ? `<p>The title is the name you give each video.</p>` : ""}
@@ -586,7 +593,9 @@ async function renderLayouts() {
     on("#ed-col", "oninput", (e) => { l.colour = e.target.value; changed(); });
     on("#ed-bcol", "oninput", (e) => { l.back.colour = e.target.value; changed(); });
     on("#ed-pan", "oninput", (e) => { l.pan = +e.target.value; changed(); });
-    on("#ed-size", "oninput", (e) => { const q = pieceNow(); if (q) { const w = +e.target.value / 100; move(q, { w, h: (q.h * w) / q.w }); keep(); } });
+    on("#ed-size", "oninput", (e) => { const q = pieceNow(); if (q) { scale(q, +e.target.value / 100); keep(); } });
+    on("#ed-midx", "onclick", () => { const q = pieceNow(); if (q) { move(q, { x: (1 - q.w) / 2 }); keep(); } });
+    on("#ed-midy", "onclick", () => { const q = pieceNow(); if (q) { move(q, { y: (1 - q.h) / 2 }); keep(); } });
     on("#ed-btext", "oninput", (e) => { l.bannerText = e.target.value; changed(); });
     on("#ed-new", "onclick", () => { ed.cutting = { id: null, crop: null }; layout(); side(); });
     on("#ed-recut", "onclick", () => { ed.cutting = { id: p.id, crop: p.crop }; layout(); side(); });
