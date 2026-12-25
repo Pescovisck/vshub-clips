@@ -166,8 +166,6 @@ release. Installed apps are offered the update once the release is published.
 Signing needs the private key: locally at `%USERPROFILE%\.tauri\finals-replay.key`,
 and on GitHub as the `TAURI_SIGNING_PRIVATE_KEY` repository secret.
 
-Tests: `cargo test --lib` in `app`.
-
 ## Developer tools
 
 All HUD regions and text patterns live in [`app/assets/hud_profile.json`](app/assets/hud_profile.json).

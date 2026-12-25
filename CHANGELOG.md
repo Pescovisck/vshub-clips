@@ -5,6 +5,13 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.3.3 (2026-12-25)
+
+- Matches no longer use loading screens as map pictures, since they have the game's
+  interface on them. A map shows the pictures in its own folder
+  (`maps\<map>\pictures` in the recordings folder), or its color when there are none.
+  Loading screens saved earlier stay on disk.
+
 ## 0.3.2 (2026-12-25)
 
 - Resizing a layer with the slider keeps it centered; it used to grow to the right and
