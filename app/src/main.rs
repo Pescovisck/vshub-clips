@@ -533,7 +533,7 @@ async fn align_session(state: State<'_, AppState>, id: String) -> Result<Option<
     }))
 }
 
-/// Loading-screen stills per map, for the games list.
+/// Pictures and colour of each map, for the games list.
 #[tauri::command]
 fn map_art(state: State<AppState>) -> Result<std::collections::BTreeMap<String, finals_core::store::MapArt>, String> {
     Ok(state.store()?.map_art())

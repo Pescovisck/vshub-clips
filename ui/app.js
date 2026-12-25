@@ -809,9 +809,9 @@ function updateDashboardLive() {
   const bm = $("#btn-bookmark"); if (bm) bm.onclick = () => { invoke("add_live_bookmark"); toast("Bookmark added"); };
 }
 
-// Map identity for the games list: the name as the loading screen shows it,
-// the loading screen's block colour, and a still of its promo picture (grabbed
-// from footage after each game; colours below are for maps not seen yet).
+// Map identity for the games list: the name as the loading screen shows it, the
+// loading screen's block colour (read after each game; the ones below are for
+// maps not seen yet), and a picture if there's one in the map's folder.
 const MAP_TITLE = { "Nozomi Citadel": "Nozomi/Citadel", "Kyoto 1568": "Kyoto" };
 const MAP_COLOUR = { "Bernal": [25, 145, 58], "Fangwai City": [186, 23, 68], "Kyoto 1568": [186, 23, 68], "Galaxy Estates": [214, 127, 35], "Las Vegas Stadium": [186, 23, 68], "Monaco": [223, 179, 56], "Nozomi Citadel": [165, 99, 196], "Seoul": [47, 156, 189], "Starlight Hollow": [186, 23, 68], "SYS$HORIZON": [161, 90, 194] };
 const BLUE = [56, 34, 255]; // a map whose colour isn't known yet
@@ -2750,7 +2750,7 @@ var MockBackend = (() => {
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
         case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;
-        case "app_version": return "0.3.2-dev";
+        case "app_version": return "0.3.3-dev";
         case "mic_test_start": mockMic = { volume: args.volume, t0: performance.now() }; return null;
         case "mic_test_stop": mockMic = null; return null;
         case "mic_test_volume": if (mockMic) mockMic.volume = args.volume; return null;

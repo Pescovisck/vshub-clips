@@ -139,7 +139,7 @@ pub struct SavedMoment {
     pub still_ms: i64,
 }
 
-/// A map's loading-screen stills and block colour.
+/// A map's pictures and its colour.
 #[derive(Debug, Clone, Serialize)]
 pub struct MapArt {
     pub images: Vec<PathBuf>,
@@ -188,19 +188,22 @@ impl Store {
             })
             .collect()
     }
-    /// Loading-screen stills, one folder per map (kept when footage goes).
+    /// What's known about each map, one folder per map (kept when footage
+    /// goes): its colour, and pictures of it in `pictures`.
     pub fn maps_dir(&self) -> PathBuf {
         self.root.join("maps")
     }
-    /// Map name -> its loading-screen stills (newest last) and colour.
+    /// Map name -> its pictures and colour. The loading screens that versions
+    /// before 0.3.3 kept in the map's folder have the game's interface on
+    /// them, so they aren't shown.
     pub fn map_art(&self) -> std::collections::BTreeMap<String, MapArt> {
         let mut out = std::collections::BTreeMap::new();
         let Ok(rd) = fs::read_dir(self.maps_dir()) else { return out };
         for d in rd.flatten().filter(|e| e.path().is_dir()) {
-            let mut files: Vec<PathBuf> = fs::read_dir(d.path()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "jpg")).collect();
+            let mut files: Vec<PathBuf> = fs::read_dir(d.path().join("pictures")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| ["jpg", "jpeg", "png", "webp"].iter().any(|k| x.eq_ignore_ascii_case(k)))).collect();
             files.sort();
             let colour = fs::read_to_string(d.path().join("colour.json")).ok().and_then(|t| serde_json::from_str(&t).ok());
-            if !files.is_empty() {
+            if !files.is_empty() || colour.is_some() {
                 out.insert(d.file_name().to_string_lossy().to_string(), MapArt { images: files, colour });
             }
         }
