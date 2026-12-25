@@ -197,7 +197,7 @@ pub struct Session {
 }
 
 /// Bump whenever recompute logic changes in a way saved games should get.
-pub const LOGIC_VERSION: u32 = 21;
+pub const LOGIC_VERSION: u32 = 22;
 
 /// Modes with one side against the other. Event modes are told by the red of
 /// their opponents (`lobby::rebuild`). Ranked and Cashout finals have two
@@ -346,6 +346,10 @@ impl Session {
             r.reconcile();
         } else if self.ranked.as_ref().is_some_and(|r| r.table.is_empty() && r.placement_read.is_none() && r.rs_before.is_none() && r.rs_after_read.is_none()) {
             // Taken for ranked from a menu reading, but it wasn't.
+            self.ranked = None;
+        } else if self.mode.is_some() && self.ranked.as_ref().is_some_and(|r| r.table.is_empty() && r.rs_before_manual.is_none() && r.rs_after_manual.is_none()) {
+            // Another mode, and no RS table before it: the "rank score" was
+            // some other number on the scoreboard, such as cash ($10,000).
             self.ranked = None;
         }
         for m in &mut self.matches {
@@ -1870,6 +1874,40 @@ mod tests {
     /// A scrim: the private lobby is read before the game starts, then the
     /// ranked ruleset. It's played like ranked (three knockout rounds) but
     /// keeps no RS, and the game after it is public again.
+    /// Quick Cash games were saved with cash (10,000) as the rank score, and
+    /// the Stats page showed a rank made from it.
+    #[test]
+    fn cash_in_another_mode_is_not_a_rank_score() {
+        let game = |mode: Option<&str>| {
+            let mut s = Session::new(0, "P");
+            s.mode = mode.map(Into::into);
+            let mut r = crate::ranked::Ranked::default();
+            r.add_rs_before_read(10_000);
+            s.ranked = Some(r);
+            s
+        };
+        let mut s = game(Some("Quick Cash"));
+        s.recompute();
+        assert!(s.ranked.is_none());
+        assert!(crate::ranked::HistoryEntry::from_session(&s).is_none());
+        // Ranked, or a mode that was never read: it counts.
+        for mode in [Some("Ranked"), None] {
+            let mut s = game(mode);
+            s.recompute();
+            assert_eq!(s.ranked.unwrap().rs_before, Some(10_000), "{mode:?}");
+        }
+        // The RS table only shows before a ranked match, and what the player
+        // typed in stays.
+        let mut s = game(Some("Cashout"));
+        s.ranked.as_mut().unwrap().table = vec![Some(1_194), Some(863)];
+        s.recompute();
+        assert!(s.ranked.is_some());
+        let mut s = game(Some("Quick Cash"));
+        s.ranked.as_mut().unwrap().rs_before_manual = Some(27_000);
+        s.recompute();
+        assert!(s.ranked.is_some());
+    }
+
     #[test]
     fn private_match_on_the_ranked_ruleset() {
         let mut m = sm();
