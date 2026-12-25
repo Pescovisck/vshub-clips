@@ -31,7 +31,7 @@
 //! `session`, `calibrate`, `lobby`, `ranked`, `settings`, `store`,
 //! `audio_mix`, `clip`, `costs`, `highlights`, `music`, `voice`, `youtube`.
 //! Windows plumbing: `clock`, `ocr`, `encoder`, `audio`, `mic`, `ears`, `capture`, `game`,
-//! `diagnostics`, `engine`.
+//! `diagnostics`, `engine`, `explorer`.
 
 pub mod align;
 pub mod audio;
@@ -51,6 +51,7 @@ pub mod encoder;
 pub mod encoder_hw;
 pub mod health;
 pub mod engine;
+pub mod explorer;
 pub mod export;
 pub mod game;
 pub mod highlights;

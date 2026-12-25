@@ -5,6 +5,12 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.9.1 (2026-12-25)
+
+- "Show in folder" opens the clip's own folder with the clip selected. It opened Documents
+  whenever the path had a space in it.
+- Opening a folder that can't be reached, or a file that was moved or deleted, says so.
+
 ## 0.9.0 (2026-12-25)
 
 - Match review: a match page has "What cost you" next to the feed. It lists the moments that
