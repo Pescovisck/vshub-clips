@@ -35,6 +35,9 @@ and 1.0.0 is the first public release.
   while, so repeated deaths and elims in them are caught.
 - Working a saved match out again always gives the same result.
 - The pass over the footage after a match runs once; it could run twice at the same time.
+- Ready for in-app updates: a new version shows as a button at the top, with what's
+  changed, and installs when you say so. It waits until THE FINALS is closed and no video
+  is being saved. Still off until the first public release.
 
 ## 0.6.0 (2026-12-25)
 
