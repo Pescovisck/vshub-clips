@@ -1042,6 +1042,18 @@ fn main() -> Result<()> {
         }
         // clip <root> <id> <from s> <to s> <out.mp4>: part of a game, timed
         // from its start.
+        // company <root>: your build, teammates and opponents in every saved
+        // game, as the Stats page gets them.
+        Some("company") => {
+            let store = finals_core::store::Store::new(Path::new(args.get(2).context("company <root>")?))?;
+            let t = std::time::Instant::now();
+            let all = store.summaries();
+            eprintln!("{} games in {:.2}s", all.len(), t.elapsed().as_secs_f32());
+            for s in all {
+                println!("{}", serde_json::json!({"id": s.id, "mode": s.mode, "map": s.map, "result": s.result, "elims": s.totals.elims, "deaths": s.totals.deaths, "company": s.company}));
+            }
+            Ok(())
+        }
         // moments <root>: the best moments of every saved game.
         Some("moments") => {
             let store = finals_core::store::Store::new(Path::new(args.get(2).context("moments <root>")?))?;

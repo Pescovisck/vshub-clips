@@ -447,7 +447,7 @@ function route() {
   if (h.startsWith("#/reel")) return renderReel();
   switch (at) {
     case "settings": return renderSettings();
-    case "stats": return h.startsWith("#/stats/") ? renderRecord(h.slice(8)) : renderRanked();
+    case "stats": return renderStats(h.startsWith("#/ranked") ? "rank" : h.slice(8).replace(/[/?].*/, ""));
     case "matches": return renderMatches();
     case "highlights": return renderHighlights();
     case "community": return renderCommunity();
@@ -727,33 +727,6 @@ function renderCommunity() {
   setPage(`<div class="page wide"><section class="soon"><h1>Community comes later</h1>
     <p>Leaderboards, and win rates for maps, weapons and gadgets, will go here once there is real data to show.</p>
     <p>Nothing about you is shared from this version.</p></section></div>`);
-}
-
-// ------------------------------------------------------------- stats by map and mode
-const STAT_CUTS = [["", "Rank"], ["maps", "Maps"], ["modes", "Modes"]];
-const statCuts = (on) => `<div class="cuts">${STAT_CUTS.map(([k, l]) => `<a href="#/stats${k ? "/" + k : ""}" class="${k === on ? "active" : ""}" ${k === on ? 'aria-current="page"' : ""}>${l}</a>`).join("")}</div>`;
-const FEW = 5; // fewer matches than this say little about a win rate
-async function renderRecord(cut) {
-  const maps = cut !== "modes", here = location.hash;
-  const list = (await loadSessions()).filter((s) => s.id !== state.status?.live?.id);
-  if (location.hash !== here) return;
-  const groups = new Map();
-  for (const s of list) {
-    const k = maps ? s.map && mapLook(s.map).title : s.private ? "Private Match" : s.mode;
-    if (k) groups.set(k, [...(groups.get(k) || []), s]);
-  }
-  const rows = [...groups].map(([n, g]) => { const t = sumUp(g); return { n, t, p: t.decided ? t.won / t.decided : null }; })
-    .sort((a, b) => (b.t.decided >= FEW) - (a.t.decided >= FEW) || (b.p ?? -1) - (a.p ?? -1) || b.t.n - a.t.n);
-  const all = sumUp(list), avg = all.decided ? all.won / all.decided : null;
-  const best = rows.find((r) => r.t.decided >= FEW && r.p > avg);
-  const pc = (v) => `${Math.round(v * 100)}%`;
-  setPage(`<div class="page wide">${statCuts(maps ? "maps" : "modes")}
-    <h1>${best ? `You win most ${maps ? "on" : "in"} ${esc(best.n)}` : maps ? "Your maps" : "Your modes"}</h1>
-    <p class="sub lead">${plural(all.n, "match", "matches")} on this PC${avg == null ? "" : `, ${pc(avg)} won. The light mark is that average.`}</p>
-    ${rows.length ? `<div class="panel recs"><div class="rec rec-h"><span>${maps ? "Map" : "Mode"}</span><span>Win rate</span><span></span><span>K/D</span><span>Matches</span></div>
-      ${rows.map((r) => `<div class="rec ${r.t.decided < FEW ? "few" : ""}"><b>${esc(r.n)}</b><span class="rec-bar"><i style="width:${r.p == null ? 0 : r.p * 100}%"></i>${avg == null ? "" : `<u style="left:${avg * 100}%"></u>`}</span><b>${r.p == null ? "–" : pc(r.p)}</b><span>${kd(r.t.elims, r.t.deaths)}</span><span>${r.t.n}</span></div>`).join("")}
-      <p class="note">Paler bars have fewer than ${FEW} finished matches. In ranked, only first place counts as a win.</p></div>` : `<div class="empty">No matches yet.</div>`}
-  </div>`);
 }
 
 function updateDashboardLive() {
@@ -1480,7 +1453,7 @@ function drawReport(hint) {
     const after = rsAfter(e), before = e?.rs_before ?? null;
     const el = $("#rank-strip"); if (!el || after == null) return;
     const top = after >= 19 * DIV ? await top500(after) : null;
-    const html = `<a class="rank-strip" href="#/stats" title="Open your rank">${rankWidget(after, { before, top, size: "feed", placement: e?.placement })}</a>`;
+    const html = `<a class="rank-strip" href="#/stats/rank" title="Open your rank">${rankWidget(after, { before, top, size: "feed", placement: e?.placement })}</a>`;
     state.rankStrip = { id: s.id, html };
     if (el.innerHTML !== html) el.innerHTML = html;
   });
@@ -2178,7 +2151,7 @@ async function renderRanked() {
   clearTimeout(slow);
   const rs = currentRs();
   if (rs == null) {
-    setPage(`<div class="page wide">${statCuts("")}<h1>Your rank</h1><div class="empty">No ranked matches yet.</div></div>`);
+    setPage(`<div class="page wide">${statCuts("rank")}<h1>Your rank</h1><div class="empty">No ranked matches yet.</div></div>`);
     return;
   }
   const pts = hist.map((e) => ({ e, v: rsAfter(e) })).filter((p) => p.v != null);
@@ -2186,7 +2159,7 @@ async function renderRanked() {
     const first = !app.querySelector(".ranked-page");
     const pageCap = first && app.firstElementChild ? Motion.capture(app) : null, was = document.querySelector("main").scrollTop;
     teardownReport();
-    app.innerHTML = `<div class="page wide stack ranked-page">${statCuts("")}
+    app.innerHTML = `<div class="page wide stack ranked-page">${statCuts("rank")}
       <h1>Your rank</h1>
       <div class="panel rank-hero">${rankWidget(rs, { top, size: "big" })}</div>
       <div class="panel"><div class="row rchart-head"><h2>Rank score</h2><span class="spacer"></span>
@@ -2752,6 +2725,13 @@ var MockBackend = (() => {
     live: { id: "live", started_ms: now - 9 * 60e3, mode: "World Tour", tournament: true, matches: [{ label: "Round 1", ended: true, stats: st(3, 1, 1, 0, true, 12000) }, { label: "Round 2", ended: false, stats: st(1, 0, 0, 1, false, null) }], totals: st(4, 1, 1, 1, true, 12000), recent: [[now - 60e3, "elim", "VICTIM99"], [now - 200e3, "death", "BADGUY"]] } };
   const mockClips = [["Double elim at the vault", "Monaco", s0 + 60e3, 33e3], ["Clip", "Seoul", now - 28 * 3600e3, 12e3], ["Last second steal with a very long title that has to wrap somewhere", "Kyoto 1568", now - 50 * 3600e3, 71e3], ["Named by hand", null, now - 90 * 3600e3, null]]
     .map(([title, map, at_ms, length_ms], i) => ({ title, map, at_ms, length_ms, dated: !!map, bytes: 4.18e7, path: `/devtest/recordings/chunks/c${i % 3 + 1}.webm?${i}` }));
+  // Teammates and opponents, and older matches for the graphs. ?few = only a few matches.
+  summaries.forEach((s, i) => (s.company = { build: "LMLLHLM"[i % 7], mates: [["Moss", "Juno"], ["Moss", "Okapi"], ["Juno", "Lantern"]][i % 3], foes: [{ name: "BADGUY", elims: i % 3, deaths: 2 }, { name: "VICTIM99", elims: 3, deaths: i % 2 }] }));
+  if (!new URLSearchParams(location.search).has("few")) for (let i = 0; i < 46; i++) {
+    const at = now - (2 + Math.floor(i / 3) * 1.7) * 86400e3 - (i % 3) * 1500e3, k = (i * 7) % 11;
+    summaries.push({ ...summaries[1 + (i % 2)], id: `older-${i}`, started_ms: at, ended_ms: at + 9e5, map: ["Monaco", "Kyoto 1568", "Seoul", "Fangwai City", "Galaxy Estates"][k % 5], mode: ["Quick Cash", "Point Break", "Quick Cash", "Team Deathmatch"][k % 4], result: k % 3 ? "defeat" : "victory", totals: st(4 + k, 5 + ((i * 5) % 7), k % 6, k % 5, true, 9000), footage_deleted: true, footage_bytes: 0,
+      company: { build: "LMLH"[k % 4], mates: [["Moss", "Juno"], ["Moss", "Okapi"], ["Lantern", "A_very_long_teammate_name_here"]][k % 3], foes: [{ name: ["BADGUY", "VICTIM99", "Harrow", "Pike"][k % 4], elims: k % 3, deaths: (k + 1) % 3 }] } });
+  }
   // Dev hook: ?nomoments = none found
   if (!new URLSearchParams(location.search).has("nomoments")) {
     const mo = (kind, count, at, span, score, i, more = {}) => ({ kind, count, wipes: kind === "team_wipe" ? 1 : 0, span_ms: span, who: null, also: [], from_ms: at - span - 8000, to_ms: at + 4000, score, path: `/devtest/recordings/chunks/c${i}.webm`, still_ms: 1000 * i, ...more });

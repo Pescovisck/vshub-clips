@@ -42,6 +42,7 @@ pub mod capture;
 pub mod clip;
 pub mod clips;
 pub mod clock;
+pub mod company;
 pub mod detector;
 pub mod diagnostics;
 pub mod encoder;

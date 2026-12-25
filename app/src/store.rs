@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::Serialize;
 
+use crate::company::{company, one_spelling, Company};
 use crate::session::{ChunkRef, Session, Stats};
 use crate::types::EndKind;
 
@@ -124,6 +125,9 @@ pub struct SessionSummary {
     /// The best moments that still have footage, best first.
     #[serde(default, skip_deserializing)]
     pub moments: Vec<SavedMoment>,
+    /// Your build, teammates and opponents.
+    #[serde(default, skip_deserializing)]
+    pub company: Company,
 }
 
 /// A moment, with the footage file and the time in it that show its peak.
@@ -303,13 +307,17 @@ impl Store {
     }
 
     pub fn summaries(&self) -> Vec<SessionSummary> {
-        self.list_sessions()
-            .into_iter()
-            .map(|s| {
+        let all = self.list_sessions();
+        let mut companies: Vec<Company> = all.iter().map(company).collect();
+        one_spelling(&mut companies);
+        all.into_iter()
+            .zip(companies)
+            .map(|(s, company)| {
                 let footage_bytes = s.chunks.iter().filter_map(|c| fs::metadata(self.chunk_path(&c.file)).ok()).map(|m| m.len()).sum();
                 let moments = self.moments(&s);
                 SessionSummary {
                     moments,
+                    company,
                     id: s.id,
                     started_ms: s.started_ms,
                     ended_ms: s.ended_ms,
