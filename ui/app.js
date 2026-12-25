@@ -444,7 +444,6 @@ function route() {
   const m = h.match(/^#\/game\/([^/?]+)/);
   if (m) return renderReport(decodeURIComponent(m[1]));
   if (h.startsWith("#/edit")) return renderEditor();
-  if (h.startsWith("#/reel")) return renderReel();
   switch (at) {
     case "settings": return renderSettings();
     case "stats": return renderStats(h.startsWith("#/ranked") ? "rank" : h.slice(8).replace(/[/?].*/, ""));
@@ -621,11 +620,15 @@ function paintMatches() {
 const clipName = (p) => p.split(/[\\/]/).pop();
 const clipMatch = (c) => (c.dated ? (state.sessions || []).find((s) => c.at_ms >= s.started_ms && c.at_ms <= (s.ended_ms ?? s.started_ms)) : null);
 async function renderHighlights() {
-  setPage(`<div class="page wide" id="clips-page">
+  setPage(`<div class="page wide hl" id="clips-page"><div class="hl-main">
     <div id="moments"></div>
     <div class="clips-h"><div><h2>Your clips</h2><p id="clips-sum"></p></div><button class="btn" id="open-clips">Open clips folder</button></div>
-    <section id="clip-now" class="clip-now" aria-label="Clip playing" hidden></section>
-    <div id="clip-grid" class="clip-grid"></div></div>`);
+    <div id="clip-grid" class="clip-grid"></div></div>${reelPanel()}
+    <dialog id="clip-now" class="clip-now" aria-label="Clip playing"></dialog></div>`);
+  const box = $("#clip-now");
+  box.addEventListener("close", () => { if (!box.open) closeClip(); });
+  box.onclick = (e) => { if (e.target === box) closeClip(); };
+  wireReel();
   $("#open-clips").onclick = async () => {
     const dir = (await getSettingsCached().catch(() => null))?.recordings_dir;
     if (dir) invoke("open_path", { path: `${dir.replace(/[\\/]+$/, "")}\\clips` }).catch((e) => toast(esc(e)));
@@ -638,16 +641,15 @@ async function renderHighlights() {
 function paintMoments(all = false) {
   const el = $("#moments"); if (!el) return;
   const groups = playSessions(state.sessions || []).filter((g) => momentsOf(g).length);
-  const reel = getReel().items.length ? `<a class="btn" href="#/reel">Open your reel</a>` : "";
-  if (!groups.length) { el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Your best moments show up here after a match: multiple elims, team wipes, paybacks and wins.</p></div>${reel}</div>`; return; }
+  if (!groups.length) { el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Your best moments show up here after a match: multiple elims, team wipes, paybacks and wins.</p></div></div>`; return; }
   const shown = groups.slice(0, all ? groups.length : 2);
-  el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>The best moments of your matches. Open one to trim, edit or save it.</p></div>${reel}</div>` + shown.map((g, i) => `<section class="night" data-g="${i}"><div class="night-h"><h2>${esc(sessionName(g).day)}</h2><span class="sub">${plural(momentsOf(g).length, "moment")}</span><button class="btn small" data-best="${i}">Make a reel of the best</button></div><div class="clip-grid"></div></section>`).join("")
+  el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Click the ones you want in your reel. Watch one to trim or edit it.</p></div></div>` + shown.map((g, i) => `<section class="night" data-g="${i}"><div class="night-h"><h2>${esc(sessionName(g).day)}</h2><span class="sub">${plural(momentsOf(g).length, "moment")}</span>${bestOf(g).length > 1 ? `<button class="btn small" data-best="${i}">Pick the best ${bestOf(g).length}</button>` : ""}</div><div class="clip-grid"></div></section>`).join("")
     + (groups.length > shown.length ? `<div class="row more"><button class="btn" id="mo-more">Show older moments</button></div>` : "");
   shown.forEach((g, i) => {
     const grid = $(`[data-g="${i}"] .clip-grid`, el), list = momentsOf(g).sort((a, b) => b.score - a.score);
-    const draw = (n) => { grid.innerHTML = momentCards(list.slice(0, n)) + (list.length > n ? `<button class="ccard mo-all">${plural(list.length - n, "more moment")}</button>` : ""); wireMoments(grid, list); const b = $(".mo-all", grid); if (b) b.onclick = () => draw(list.length); };
+    const draw = (n) => { grid.innerHTML = list.slice(0, n).map(momentCard).join("") + (list.length > n ? `<button class="ccard mo-all">${plural(list.length - n, "more moment")}</button>` : ""); wirePicks(grid, list.slice(0, n).map(momentItem), (k) => watchMoment(list[k])); const b = $(".mo-all", grid); if (b) b.onclick = () => draw(list.length); };
     draw(list.length > 8 ? 7 : 8);
-    $(`[data-best="${i}"]`, el).onclick = () => openReelOf(g, `Best of ${sessionName(g).day.toLowerCase()}`);
+    const best = $(`[data-best="${i}"]`, el); if (best) best.onclick = () => openReelOf(g, `Best of ${sessionName(g).day.toLowerCase()}`);
   });
   if ($("#mo-more")) $("#mo-more").onclick = () => paintMoments(true);
 }
@@ -659,44 +661,35 @@ async function loadClips() {
   const grid = $("#clip-grid"); if (!grid) return; // another page by now
   state.clips = list;
   $("#clips-sum").textContent = list.length ? `${plural(list.length, "clip")}, ${gb(list.reduce((n, c) => n + c.bytes, 0))}.` : "";
-  grid.innerHTML = list.map((c, i) => {
+  grid.innerHTML = list.map((c) => {
     const w = when(c.at_ms);
-    return `<button class="ccard" data-clip="${i}"><span class="cc-v"><video muted playsinline preload="none" tabindex="-1" aria-hidden="true"></video><i>${c.length_ms == null ? "Can't be read" : clock(c.length_ms)}</i></span>
-      <span class="cc-b"><b>${esc(c.title)}</b><small>${c.map ? esc(mapLook(c.map).title) + ", " : ""}${w.day} ${w.time}</small></span></button>`;
+    return pickCard(clipItem(c), c.length_ms == null ? "" : stillTag(c.path, Math.min(2000, c.length_ms / 2)), c.length_ms, c.title, [`${c.map ? mapLook(c.map).title + ", " : ""}${w.day} ${w.time}`]);
   }).join("") || `<section class="soon"><p>No clips yet. Open a match and press C to cut one.</p><div class="row"><a class="btn primary" href="#/matches">Pick a match</a></div></section>`;
-  $$("[data-clip]", grid).forEach((b) => (b.onclick = () => playClip(state.clips[+b.dataset.clip])));
-  // A still from each clip, only once it scrolls into view.
-  const seen = new IntersectionObserver((es) => es.forEach((e) => {
-    if (!e.isIntersecting) return;
-    seen.unobserve(e.target);
-    const v = $("video", e.target), c = list[+e.target.dataset.clip];
-    if (c.length_ms != null) { v.preload = "metadata"; v.src = `${fileSrc(c.path)}#t=${Math.min(2, c.length_ms / 2000)}`; }
-  }), { root: document.querySelector("main"), rootMargin: "200px" });
-  $$("[data-clip]", grid).forEach((b) => seen.observe(b));
-  markClip();
+  wirePicks(grid, list.map(clipItem), (i) => playClip(state.clips[i]));
 }
-const markClip = () => { const on = $("#clip-now")?.dataset.path; $$("[data-clip]").forEach((b) => b.classList.toggle("on", state.clips[+b.dataset.clip].path === on)); };
+// A saved clip as a part of a reel; null if its file can't be read.
+const clipItem = (c) => (c.length_ms == null ? null : { key: c.path, mode: clipMatch(c)?.mode, path: c.path, from: 0, to: c.length_ms, name: c.title, why: [c.map && mapLook(c.map).title, "Your clip"].filter(Boolean).join(", "), still: c.path, stillMs: Math.min(2000, c.length_ms / 2) });
 function closeClip() {
   const box = $("#clip-now"); if (!box) return;
   // Lets go of the file, so it can be renamed or deleted.
   const v = $("video", box); if (v) { v.pause(); v.removeAttribute("src"); v.load(); }
-  box.hidden = true; box.innerHTML = ""; delete box.dataset.path; markClip();
+  box.innerHTML = ""; if (box.open) box.close();
 }
 function playClip(c, at = 0, play = true) {
   closeClip();
   const box = $("#clip-now"), w = when(c.at_ms), m = clipMatch(c);
-  box.dataset.path = c.path; box.hidden = false;
   box.innerHTML = `<video controls playsinline src="${esc(fileSrc(c.path))}"></video>
     <div class="cn-b"><form id="cn-form"><input id="cn-title" type="text" maxlength="60" value="${esc(c.title)}" aria-label="Clip title"><button class="btn primary" id="cn-save" hidden>Rename</button></form>
       <p>${c.map ? esc(mapLook(c.map).title) + ", " : ""}${w.day} ${w.time}. ${c.length_ms == null ? "" : clock(c.length_ms) + ", "}${gb(c.bytes)}.</p>
-      <div class="row">${c.length_ms == null ? "" : `<button class="btn" id="cn-edit">Edit</button><button class="btn" id="cn-reel">Add to reel</button>`}${m ? `<a class="btn" href="#/game/${encodeURIComponent(m.id)}">Open the match</a>` : ""}<button class="btn" id="cn-show">Show in folder</button><button class="btn" id="cn-del">Delete</button><button class="btn" id="cn-close">Close</button></div></div>`;
+      <div class="row">${c.length_ms == null ? "" : `<button class="btn" id="cn-edit">Edit</button><button class="btn" id="cn-reel" data-key="${esc(c.path)}"></button>`}${m ? `<a class="btn" href="#/game/${encodeURIComponent(m.id)}">Open the match</a>` : ""}<button class="btn" id="cn-show">Show in folder</button><button class="btn" id="cn-del">Delete</button><button class="btn" id="cn-close">Close</button></div></div>`;
   const v = $("video", box);
+  viewerSound(v);
   if (at) v.currentTime = at;
   if (play) v.play().catch(() => {});
-  v.onerror = () => { if (v.getAttribute("src")) toast("This clip can't be played. The file may be damaged or gone."); };
+  v.onerror = () => { if (v.getAttribute("src") && !$(".cn-bad", box)) v.insertAdjacentHTML("afterend", `<p class="cn-bad">This clip can't be played. The file may be damaged or gone.</p>`); };
   const title = $("#cn-title"), save = $("#cn-save");
   title.oninput = () => (save.hidden = !title.value.trim() || title.value.trim() === c.title);
-  title.onkeydown = (e) => { if (e.key === "Escape") { title.value = c.title; save.hidden = true; title.blur(); } };
+  title.onkeydown = (e) => { if (e.key === "Escape" && !save.hidden) { e.preventDefault(); title.value = c.title; save.hidden = true; title.blur(); } };
   $("#cn-form").onsubmit = async (e) => {
     e.preventDefault();
     if (save.hidden) return;
@@ -706,20 +699,20 @@ function playClip(c, at = 0, play = true) {
     try { path = await invoke("rename_clip", { path, title: name }); } catch (err) { toast(esc(err)); }
     await loadClips();
     const now = state.clips.find((x) => clipName(x.path) === clipName(path));
+    if (now) reelClip(c.path, now);
     if (now && $("#clip-now")) playClip(now, t, going);
   };
   $("#cn-show").onclick = () => invoke("reveal_file", { path: c.path }).catch((e) => toast(esc(e)));
   $("#cn-close").onclick = closeClip;
-  if ($("#cn-reel")) $("#cn-reel").onclick = () => addToReel({ key: c.path, mode: m?.mode, path: c.path, from: 0, to: c.length_ms, name: c.title, why: [c.map && mapLook(c.map).title, "Your clip"].filter(Boolean).join(", "), still: c.path, stillMs: Math.min(2000, c.length_ms / 2) });
+  if ($("#cn-reel")) $("#cn-reel").onclick = () => toggleReel(clipItem(c));
   if ($("#cn-edit")) $("#cn-edit").onclick = () => openEditor({ path: c.path, name: c.title, title: c.title, mode: m?.mode, where: c.map ? mapLook(c.map).title : "", chunks: [{ path: c.path, start_ms: 0, end_ms: c.length_ms }], in: 0, out: c.length_ms, back: "#/highlights" });
   $("#cn-del").onclick = async () => {
     if (!confirm(`Delete "${c.title}"? It goes to the Recycle Bin.`)) return;
     closeClip();
-    try { await invoke("delete_clip", { path: c.path }); toast("Clip moved to the Recycle Bin."); } catch (err) { toast(esc(err)); }
+    try { await invoke("delete_clip", { path: c.path }); reelClip(c.path); toast("Clip moved to the Recycle Bin."); } catch (err) { toast(esc(err)); }
     loadClips();
   };
-  markClip();
-  document.querySelector("main").scrollTo({ top: 0, behavior: "smooth" });
+  markPicks(); box.showModal(); v.focus();
 }
 
 // Sections still being built say so.

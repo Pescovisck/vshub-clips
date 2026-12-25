@@ -26,14 +26,15 @@ from Finals Replay 0.5.0.
   be the default for new clips.
 - Highlights finds the best moments of your matches by itself: elims close together,
   team wipes, paybacks, double revives and the elim that won it. Open one to trim it.
-- Reels: put moments and saved clips in order and save them as one video, in any
-  shape and with any of your layouts. Tonight offers one made of your session's best moments.
+- Reels: click the moments and clips you want on the Highlights page and the reel builds
+  up beside them. Drag to change the order, then save it as one video, in any shape and
+  with any of your layouts. "Pick the best" fills it for you, and changes can be undone.
 - Stats over time: K/D, win rate, elims and revives for the last 7 or 30 days or
   everything, in one mode or all of them, with your best matches. Records by map,
   mode, build, teammate and opponent. Every number opens the matches behind it.
 - Pick your own highlight color in Settings. The scoreboard and the colors for elims,
   deaths and recording stay as they are.
-- Highlights shows your saved clips: play them in the app, rename them, delete
+- Highlights shows your saved clips: watch them in the app, rename them, delete
   them (they go to the Recycle Bin), find them in their folder, or open the match
   they came from.
 - Map pictures are kept as soon as the loading screen shows, so maps whose
