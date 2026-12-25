@@ -713,6 +713,7 @@ fn add_event(state: State<AppState>, session_id: String, t_ms: i64, kind: String
         detail: Some("Added manually".into()),
         raw_detail: None,
         team: None,
+        weapon: None,
         source: Source::Manual,
         confidence: 1.0,
         status: EventStatus::Unverified,

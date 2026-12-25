@@ -32,6 +32,9 @@ pub struct KillRec {
     /// a real repeat (an instant revive and the same kill again), never a re-read.
     #[serde(default)]
     pub second: bool,
+    /// The weapon or gadget, from the row's icon. None: couldn't tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weapon: Option<String>,
     // ---- derived
     #[serde(default)]
     pub killer: Option<String>,
@@ -241,6 +244,17 @@ fn plays_red(m: &Match) -> bool {
 }
 
 pub const DEAD_MS: i64 = 25_000;
+
+/// Does what was read name one of your teammates?
+pub(crate) fn names_teammate(players: &[LobbyPlayer], raw: &str) -> bool {
+    let words: Vec<&str> = raw.split_whitespace().filter(|w| !crate::text::is_distance(w)).collect();
+    players.iter().filter(|p| p.team.as_deref() == Some(OWN_SLOT) && !p.is_player).any(|p| {
+        (0..words.len()).any(|k| {
+            let c = words[k..].join(" ");
+            std::iter::once(&p.name).chain(p.aliases.iter()).any(|a| name_similarity(a, &c) >= 0.75)
+        })
+    })
+}
 
 struct Builder {
     players: Vec<LobbyPlayer>,
@@ -1266,8 +1280,10 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
         let best_for = |c: &str| {
             let mut best: Option<(usize, f32)> = None;
             for (i, p) in players.iter().enumerate() {
-                for a in std::iter::once(&p.name).chain(p.aliases.iter()) {
-                    let s = name_similarity(a, c);
+                // Someone called that before someone it was once taken for:
+                // a name can be a stray alias of another player too.
+                for (k, a) in std::iter::once(&p.name).chain(p.aliases.iter()).enumerate() {
+                    let s = name_similarity(a, c) + if k == 0 { 0.001 } else { 0.0 };
                     if s >= 0.55 && best.map(|b| s > b.1).unwrap_or(true) {
                         best = Some((i, s));
                     }
@@ -1363,9 +1379,13 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
         }
     };
 
-    let my_deaths: Vec<i64> = m.events.iter().filter(|e| e.kind == EventKind::Death && !matches!(e.status, crate::session::EventStatus::Removed | crate::session::EventStatus::Duplicate | crate::session::EventStatus::Misread)).map(|e| e.t_ms).collect();
+    // A death known only from a row of a teammate and you is their revive of
+    // you, misread (`session::reconcile_with_killfeed`): it can't back up that
+    // same row as a team kill.
+    let from_revive = |e: &crate::session::Event| e.source == crate::types::Source::Killfeed && !e.user_locked && e.raw_detail.as_deref().or(e.detail.as_deref()).is_some_and(|r| names_teammate(&players, r));
+    let my_deaths: Vec<i64> = m.events.iter().filter(|e| e.kind == EventKind::Death && !matches!(e.status, crate::session::EventStatus::Removed | crate::session::EventStatus::Duplicate | crate::session::EventStatus::Misread) && !from_revive(e)).map(|e| e.t_ms).collect();
     // Deaths seen as they happened (not a scoreboard's "somewhere in here").
-    let seen_deaths: Vec<i64> = m.events.iter().filter(|e| e.kind == EventKind::Death && matches!(e.status, crate::session::EventStatus::Confirmed | crate::session::EventStatus::Unverified)).map(|e| e.t_ms).collect();
+    let seen_deaths: Vec<i64> = m.events.iter().filter(|e| e.kind == EventKind::Death && matches!(e.status, crate::session::EventStatus::Confirmed | crate::session::EventStatus::Unverified) && !from_revive(e)).map(|e| e.t_ms).collect();
     // Resolve kills.
     for k in m.kills.iter_mut().filter(|k| !k.team_wipe) {
         let selfish = k.killer_raw.trim().is_empty();
@@ -1545,6 +1565,16 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
 
     // Resolve the player's own events (victim/killer names) and fill in
     // victims for popup-only elims from the killfeed.
+    // Names your elims were read with, to tell apart the rows of two of them
+    // seconds apart.
+    use crate::session::EventStatus::{Duplicate, Inferred, Misread, Removed};
+    let elim_reads: Vec<(u32, i64, String)> = m
+        .events
+        .iter()
+        .filter(|e| e.kind == EventKind::Elim && !matches!(e.status, Removed | Duplicate | Misread | Inferred))
+        .filter_map(|e| Some((e.id, e.t_ms, e.raw_detail.clone().or_else(|| e.detail.clone())?)))
+        .collect();
+    let row_names = |k: &KillRec, read: &str| name_similarity(&k.victim_raw, read) >= 0.72 || k.victim.as_deref().is_some_and(|v| name_similarity(v, read) >= 0.72);
     for e in &mut m.events {
         if !matches!(e.kind, EventKind::Elim | EventKind::Death) {
             continue;
@@ -1593,6 +1623,13 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
         // The colour of your row of it says the other side's team: a name
         // read on the death screen that resolves to another team is a
         // misread ("JOLIN" for Goblin is not John).
+        // A row that names another of your elims says nothing about this one
+        // (2026-12-24: a pink player at 6:31 took the name of an orange one
+        // eliminated two seconds later).
+        let read = e.raw_detail.clone().filter(|_| e.kind == EventKind::Elim).unwrap_or_default();
+        let others_row = |k: &KillRec| {
+            !read.is_empty() && !row_names(k, &read) && elim_reads.iter().any(|(id, t, r)| *id != e.id && (k.t_ms - t).abs() <= 7_000 && row_names(k, r))
+        };
         let row_team = m
             .kills
             .iter()
@@ -1601,6 +1638,7 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
                 let mine = |n: &Option<String>| n.as_deref().is_some_and(|n| name_similarity(n, player_name) >= 0.78);
                 if e.kind == EventKind::Elim { mine(&k.killer) } else { mine(&k.victim) }
             })
+            .filter(|k| !others_row(k))
             .min_by_key(|k| (k.t_ms - e.t_ms).abs())
             .and_then(|k| if e.kind == EventKind::Elim { k.victim_team.clone() } else { k.killer_team.clone() });
         let fits_row = |i: &usize| row_team.is_none() || players[*i].team == row_team;
@@ -1621,7 +1659,7 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
                     let me_victim = k.victim.as_deref().map(|n| name_similarity(n, player_name) >= 0.78).unwrap_or(false);
                     if want_killer_is_player { me_killer } else { me_victim }
                 })
-                .min_by_key(|k| (k.t_ms - e.t_ms).abs())
+                .min_by_key(|k| (read.is_empty() || !row_names(k, &read), (k.t_ms - e.t_ms).abs()))
                 .and_then(|k| if want_killer_is_player { k.victim.clone() } else { k.killer.clone() })
                 .filter(|n| players.iter().find(|p| &p.name == n).map(|p| p.team.as_deref() != Some(OWN_SLOT)).unwrap_or(true));
         }
@@ -2114,6 +2152,56 @@ mod tests {
             ],
             teams: vec![],
         }
+    }
+
+    fn elim(id: u32, t: i64, read: &str) -> Event {
+        Event { id, t_ms: t, kind: EventKind::Elim, detail: Some(read.into()), raw_detail: None, team: None, source: Source::Killfeed, confidence: 0.8, status: EventStatus::Unverified, weapon: None, range_start_ms: None, user_locked: false, user_who: None }
+    }
+
+    /// Real case (2026-12-24): two elims two seconds apart, one on each
+    /// enemy team, and only the second one's row with your name on it. The
+    /// first keeps the name and team it was read with.
+    #[test]
+    fn an_elims_name_is_not_taken_from_the_next_ones_row() {
+        let mut m = base();
+        m.roster_reads.push(scoreboard_read(5_000));
+        m.events = vec![elim(1, 391_500, "ICEBÜAR"), elim(2, 393_500, "LUCKY_7")];
+        m.kills.push(kill(393_500, "El-Cascadero", BLUE, "Lucky_7", ORANGE));
+        rebuild(&mut m, "El-Cascadero");
+        assert_eq!(m.events[0].team.as_deref(), Some("pink"), "{:?}", m.events[0]);
+        assert_eq!(m.events[0].detail.as_deref().map(str::to_uppercase).as_deref(), Some("ICEBEAR"));
+        assert_eq!((m.events[1].detail.as_deref(), m.events[1].team.as_deref()), (Some("Lucky_7"), Some("orange")));
+    }
+
+    /// Real case (2026-12-13): the elim's own row is read five seconds late,
+    /// after the row of the next one, and in another team's colour.
+    #[test]
+    fn an_elims_own_row_beats_a_nearer_one() {
+        let mut m = base();
+        m.roster_reads.push(scoreboard_read(5_000));
+        m.events = vec![elim(1, 391_500, "ICEBEAR"), elim(2, 392_500, "LUCKY_7")];
+        m.kills.push(kill(392_500, "El-Cascadero", BLUE, "Lucky_7", ORANGE));
+        m.kills.push(kill(396_800, "El-Cascadero", BLUE, "Icebear", ORANGE));
+        rebuild(&mut m, "El-Cascadero");
+        assert_eq!(m.events[0].detail.as_deref().map(str::to_uppercase).as_deref(), Some("ICEBEAR"), "{:?}", m.events[0]);
+        assert_eq!(m.events[1].detail.as_deref(), Some("Lucky_7"));
+    }
+
+    /// Real case (2026-12-22): a teammate's revive of you, also read as a
+    /// death by their hand. The false death must not make it a team kill.
+    #[test]
+    fn a_revive_misread_as_a_death_is_no_team_kill() {
+        let mut m = base();
+        m.roster_reads.push(scoreboard_read(5_000));
+        let death = |source| Event { kind: EventKind::Death, source, ..elim(1, 100_500, "BIGHOLE") };
+        m.kills.push(kill(100_000, "BigHole", BLUE, "El-Cascadero", BLUE));
+        m.events = vec![death(Source::Killfeed)];
+        rebuild(&mut m, "El-Cascadero");
+        assert!(m.kills[0].revive && !m.kills[0].team_kill, "{:?}", m.kills[0]);
+        // The death screen saw it: a real one.
+        m.events = vec![death(Source::DeathScreen)];
+        rebuild(&mut m, "El-Cascadero");
+        assert!(m.kills[0].team_kill, "{:?}", m.kills[0]);
     }
 
     #[test]
@@ -2618,7 +2706,7 @@ mod tests {
         m.kills.push(kill(43_000, "FFOL", BLUE, "Cascadero", BLUE));
         m.kills.push(kill(49_000, "El-Cascadero", BLUE, "Bighole", BLUE));
         // A death, then picked up by a teammate whose name didn't read.
-        m.events.push(Event { id: 1, t_ms: 113_000, kind: EventKind::Death, detail: None, raw_detail: None, team: None, source: Source::Popup, confidence: 0.9, status: EventStatus::Confirmed, range_start_ms: None, user_locked: false, user_who: None });
+        m.events.push(Event { id: 1, t_ms: 113_000, kind: EventKind::Death, detail: None, raw_detail: None, team: None, source: Source::Popup, confidence: 0.9, status: EventStatus::Confirmed, weapon: None, range_start_ms: None, user_locked: false, user_who: None });
         m.kills.push(kill(119_000, "sca", BLUE, "scader", BLUE));
         rebuild(&mut m, "El-Cascadero");
         let shown: Vec<(i64, &str, &str)> = m.kills.iter().filter(|k| !k.duplicate).map(|k| (k.t_ms, k.killer.as_deref().unwrap_or(""), k.victim.as_deref().unwrap_or(""))).collect();
@@ -2634,9 +2722,9 @@ mod tests {
         // kill, not a revive. A later pick-up by the same teammate still is.
         let mut m = base();
         m.roster_reads.push(scoreboard_read(1_000));
-        m.events.push(Event { id: 1, t_ms: 100_000, kind: EventKind::Death, detail: Some("BIGHOLE".into()), raw_detail: Some("BIGHOLE".into()), team: None, source: Source::DeathScreen, confidence: 0.8, status: EventStatus::Confirmed, range_start_ms: None, user_locked: false, user_who: None });
+        m.events.push(Event { id: 1, t_ms: 100_000, kind: EventKind::Death, detail: Some("BIGHOLE".into()), raw_detail: Some("BIGHOLE".into()), team: None, source: Source::DeathScreen, confidence: 0.8, status: EventStatus::Confirmed, weapon: None, range_start_ms: None, user_locked: false, user_who: None });
         m.kills.push(kill(101_000, "Bighole", BLUE, "El-Cascadero", BLUE));
-        m.events.push(Event { id: 2, t_ms: 200_000, kind: EventKind::Death, detail: None, raw_detail: None, team: None, source: Source::Popup, confidence: 0.9, status: EventStatus::Confirmed, range_start_ms: None, user_locked: false, user_who: None });
+        m.events.push(Event { id: 2, t_ms: 200_000, kind: EventKind::Death, detail: None, raw_detail: None, team: None, source: Source::Popup, confidence: 0.9, status: EventStatus::Confirmed, weapon: None, range_start_ms: None, user_locked: false, user_who: None });
         m.kills.push(kill(208_000, "Bighole", BLUE, "El-Cascadero", BLUE));
         rebuild(&mut m, "El-Cascadero");
         let tk = m.kills.iter().find(|k| k.t_ms == 101_000).unwrap();
@@ -2688,7 +2776,7 @@ mod tests {
     fn popup_elim_gets_victim_from_killfeed() {
         let mut m = base();
         m.roster_reads.push(scoreboard_read(1_000));
-        m.events.push(Event { id: 1, t_ms: 50_000, kind: EventKind::Elim, detail: None, raw_detail: None, team: None, source: Source::Popup, confidence: 0.7, status: EventStatus::Unverified, range_start_ms: None, user_locked: false, user_who: None });
+        m.events.push(Event { id: 1, t_ms: 50_000, kind: EventKind::Elim, detail: None, raw_detail: None, team: None, source: Source::Popup, confidence: 0.7, status: EventStatus::Unverified, weapon: None, range_start_ms: None, user_locked: false, user_who: None });
         m.kills.push(kill(52_000, "El-Cascadero", BLUE, "Lucky_7", ORANGE));
         rebuild(&mut m, "El-Cascadero");
         assert_eq!(m.events[0].detail.as_deref(), Some("Lucky_7"));
@@ -2730,7 +2818,7 @@ mod tests {
     fn a_name_given_by_hand_stands() {
         let mut m = base();
         m.roster_reads.push(scoreboard_read(1_000));
-        m.events.push(Event { id: 1, t_ms: 50_000, kind: EventKind::Elim, detail: None, raw_detail: None, team: None, source: Source::Popup, confidence: 0.7, status: EventStatus::Unverified, range_start_ms: None, user_locked: true, user_who: Some("ICEBEAR".into()) });
+        m.events.push(Event { id: 1, t_ms: 50_000, kind: EventKind::Elim, detail: None, raw_detail: None, team: None, source: Source::Popup, confidence: 0.7, status: EventStatus::Unverified, weapon: None, range_start_ms: None, user_locked: true, user_who: Some("ICEBEAR".into()) });
         m.kills.push(kill(52_000, "El-Cascadero", BLUE, "Lucky_7", ORANGE));
         rebuild(&mut m, "El-Cascadero");
         assert_eq!((m.events[0].detail.as_deref(), m.events[0].team.as_deref()), (Some("ICEBEAR"), Some("pink")));

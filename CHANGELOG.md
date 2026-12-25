@@ -23,6 +23,19 @@ and 1.0.0 is the first public release.
   a switch under Microphone in Settings.
 - Matches recorded before this version don't get them: their sound has the game mixed in.
 
+## 0.7.0 (2026-12-25)
+
+- The app reads the weapon or gadget of each elim from its icon in the kill feed, for new
+  matches. It's shown under your elims and deaths and in the full kill feed. An icon that
+  isn't clear, or one the app doesn't know, stays blank.
+- Highlights can show only the moments with one weapon, and Stats has a Weapons page.
+- Two elims seconds apart each keep their own player and team; the first could get the
+  second one's. Saved matches are corrected the first time the app opens.
+- Scoreboards aren't ignored anymore in matches where the kill feed went unread for a
+  while, so repeated deaths and elims in them are caught.
+- Working a saved match out again always gives the same result.
+- The pass over the footage after a match runs once; it could run twice at the same time.
+
 ## 0.6.0 (2026-12-25)
 
 - Clips and reels can go straight to your YouTube channel. You connect the channel once, in
