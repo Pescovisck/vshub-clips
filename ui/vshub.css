@@ -208,7 +208,10 @@ h1, h2 { font-family: var(--font-title); font-weight: 400; }
 .sb-rows { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; background: var(--c); }
 .sb-row { height: 26px; flex: none; background: var(--row); font-size: 14.5px; font-variant-numeric: tabular-nums; }
 .sb-row .nm { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 10px; white-space: nowrap; }
-.sb-row .nm > b { overflow: hidden; text-overflow: ellipsis; }
+.sb-row .who { display: flex; min-width: 0; }
+.sb-row .who > b { overflow: hidden; text-overflow: ellipsis; }
+.sb-row .who > i { flex: none; opacity: .5; font-style: normal; }
+.sb-row .club { flex: none; margin-right: -3px; padding: 0 3px; border: 1px solid rgba(255,255,255,.5); color: rgba(255,255,255,.6); font-size: 11.5px; line-height: 14px; font-style: normal; }
 .sb-row small { padding: 0 4px; background: rgba(0,0,0,.35); font-size: 11.5px; font-weight: 500; text-transform: none; }
 .sb-row.you { position: relative; z-index: 1; box-shadow: 0 0 0 2px #fff, 0 0 16px 2px #2BB4F5; }
 .sb-row.gone { opacity: .6; }

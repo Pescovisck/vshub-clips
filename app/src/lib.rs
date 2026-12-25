@@ -29,7 +29,7 @@
 //!
 //! Pure logic (testable without the game): `types`, `hud`, `text`, `detector`,
 //! `session`, `calibrate`, `lobby`, `ranked`, `settings`, `store`,
-//! `audio_mix`, `clip`, `costs`, `highlights`, `music`, `voice`, `youtube`.
+//! `audio_mix`, `clip`, `costs`, `highlights`, `idents`, `music`, `voice`, `youtube`.
 //! Windows plumbing: `clock`, `ocr`, `encoder`, `audio`, `mic`, `ears`, `capture`, `game`,
 //! `diagnostics`, `engine`, `explorer`.
 
@@ -57,6 +57,7 @@ pub mod game;
 pub mod highlights;
 pub mod hud;
 pub mod icons;
+pub mod idents;
 pub mod layout;
 pub mod lobby;
 pub mod mic;

@@ -133,7 +133,7 @@ mod tests {
             "scoreboards": [], "stats": Session::new(0, "Me").totals, "lobby": lobby});
         let mut s = Session::new(0, "Me");
         s.matches.push(serde_json::from_value(m).unwrap());
-        let row = |own: bool, build: char| RosterRow { name: "X".into(), rgb: None, own, stats: Default::default(), build: Some(build), tag: None, rs: None, cells: false };
+        let row = |own: bool, build: char| RosterRow { name: "X".into(), rgb: None, own, stats: Default::default(), build: Some(build), tag: None, rs: None, cells: false, id: None };
         s.matches[0].roster_reads = [(true, 'H'), (true, 'L'), (true, 'L'), (false, 'M'), (false, 'M'), (false, 'M')].map(|(own, b)| RosterRead { t_ms: 0, rows: vec![row(own, b)], teams: vec![] }).to_vec();
         s
     }

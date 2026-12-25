@@ -2032,7 +2032,7 @@ mod tests {
         let mut s = m.finalize(400_000, FinalizeReason::TournamentOver).unwrap();
         assert_eq!((s.matches[0].stats.elims, s.matches[0].stats.deaths, s.matches[0].stats.revives), (7, 10, 5));
         // The scoreboard tab opened later, after saving: adds assists and combat.
-        let me = RosterRow { name: "RANGER".into(), rgb: None, own: true, stats: ScoreRow { elims: Some(7), assists: Some(4), deaths: Some(10), revives: Some(5), combat: Some(5_272), support: Some(1_790), objective: Some(1_450), team_cash: None }, build: Some('L'), tag: None, rs: None, cells: true };
+        let me = RosterRow { name: "RANGER".into(), rgb: None, own: true, stats: ScoreRow { elims: Some(7), assists: Some(4), deaths: Some(10), revives: Some(5), combat: Some(5_272), support: Some(1_790), objective: Some(1_450), team_cash: None }, build: Some('L'), tag: None, rs: None, cells: true, id: None };
         assert!(apply_final(&mut s, &Signal::FinalBoard { t: 860_000, rows: vec![me] }));
         let st = &s.matches[0].stats;
         assert_eq!((st.elims, st.deaths, st.assists, st.revives, st.combat), (7, 10, 4, 5, Some(5_272)));
@@ -2249,7 +2249,7 @@ mod tests {
         // Bernal: the death screen read twice a second apart, and the next
         // death (after a revive) missed entirely.
         use crate::lobby::{RosterRead, RosterRow};
-        let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false };
+        let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false, id: None };
         let kill = |t, k: &str, kc, v: &str, vc, revive| KillRec { t_ms: t, killer_raw: k.into(), victim_raw: v.into(), killer_rgb: Some(kc), victim_rgb: Some(vc), revive, ..Default::default() };
         let death = |id, t| Event { id, t_ms: t, kind: EventKind::Death, detail: None, raw_detail: Some("PEERLESSEFFORT".into()), team: None, source: Source::DeathScreen, confidence: 0.8, status: EventStatus::Confirmed, range_start_ms: None, user_locked: false, user_who: None };
         let (blue, orange) = ([0, 133, 187], [213, 114, 28]);
@@ -2304,7 +2304,7 @@ mod tests {
         // first time with a garbled killer), a killfeed and a merged reading
         // of one death a second apart, and one elim read three times.
         use crate::lobby::{RosterRead, RosterRow};
-        let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false };
+        let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false, id: None };
         let kill = |t, k: &str, kc, v: &str, vc, revive| KillRec { t_ms: t, killer_raw: k.into(), victim_raw: v.into(), killer_rgb: Some(kc), victim_rgb: Some(vc), revive, ..Default::default() };
         let ev = |id, t, kind, raw: &str, source, confidence| Event { id, t_ms: t, kind, detail: Some(raw.into()), raw_detail: Some(raw.into()), team: None, source, confidence, status: EventStatus::Unverified, range_start_ms: None, user_locked: false, user_who: None };
         let (blue, orange) = ([0, 133, 187], [240, 110, 0]);
@@ -2641,7 +2641,7 @@ mod tests {
     #[test]
     fn cut_off_names_and_bracketed_tags_resolve_within_the_team() {
         use crate::lobby::{RosterRead, RosterRow};
-        let row = |n: &str, rgb: Option<[u8; 3]>, own, tag: Option<&str>| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: tag.map(String::from), rs: None, cells: false };
+        let row = |n: &str, rgb: Option<[u8; 3]>, own, tag: Option<&str>| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: tag.map(String::from), rs: None, cells: false, id: None };
         let kill = |t, k: &str, kc, v: &str, vc| KillRec { t_ms: t, killer_raw: k.into(), victim_raw: v.into(), killer_rgb: Some(kc), victim_rgb: Some(vc), ..Default::default() };
         let (blue, orange) = ([0, 133, 187], [240, 110, 0]);
         let mut m = kyoto_match();
@@ -2672,7 +2672,7 @@ mod tests {
     #[test]
     fn next_rounds_board_read_early_moves_to_it() {
         use crate::lobby::{RosterRead, RosterRow};
-        let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false };
+        let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false, id: None };
         let (blue, orange, pink) = ([0, 133, 187], [240, 110, 0], [208, 58, 150]);
         let board = |t, rest: &[(&str, [u8; 3])]| {
             let mut rows = vec![row("EL-CASCADERO", None, true), row("STEAMY", Some(blue), false), row("LEBRON_GLAZER", Some(blue), false), row("GLOCKDOOKIE", Some(orange), false)];
@@ -2705,7 +2705,7 @@ mod tests {
     #[test]
     fn casing_comes_from_the_whole_game() {
         use crate::lobby::{RosterRead, RosterRow};
-        let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false };
+        let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false, id: None };
         let kill = |t, k: &str, kc, v: &str, vc| KillRec { t_ms: t, killer_raw: k.into(), victim_raw: v.into(), killer_rgb: Some(kc), victim_rgb: Some(vc), ..Default::default() };
         let (blue, orange) = ([0, 133, 187], [240, 110, 0]);
         let board = |t| RosterRead { t_ms: t, rows: vec![
@@ -2735,7 +2735,7 @@ mod tests {
     #[test]
     fn a_name_cut_short_on_the_board_is_whole_again() {
         use crate::lobby::{RosterRead, RosterRow};
-        let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false };
+        let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false, id: None };
         let (blue, orange) = ([0, 133, 187], [240, 110, 0]);
         let board = |t, n: &str| RosterRead { t_ms: t, rows: vec![
             row("EL-CASCADERO", None, true), row(n, Some(blue), false), row("TREEFIDDY", Some(blue), false),
@@ -2786,7 +2786,7 @@ mod tests {
             t_ms: t,
             rows: rows
                 .iter()
-                .map(|(n, rgb, own, e, d)| RosterRow { name: (*n).into(), rgb: *rgb, own: *own, stats: ScoreRow { elims: Some(*e), deaths: Some(*d), revives: Some(0), ..Default::default() }, build: None, tag: None, rs: None, cells: false })
+                .map(|(n, rgb, own, e, d)| RosterRow { name: (*n).into(), rgb: *rgb, own: *own, stats: ScoreRow { elims: Some(*e), deaths: Some(*d), revives: Some(0), ..Default::default() }, build: None, tag: None, rs: None, cells: false, id: None })
                 .collect(),
             teams: vec![],
         }

@@ -1392,6 +1392,9 @@ pub struct BoardLayout {
 /// Headings lower than this are the post-match board's (live board ~0.165,
 /// post-match ~0.193).
 const POST_HEADER_Y: f32 = 0.178;
+/// With five contracts pinned beside it the live board is centred on them, as
+/// low as the post-match one. That one is never squeezed.
+const SQUEEZED: f32 = 0.8;
 /// Headings higher than this are a two-sided mode's (Point Break 0.137).
 const SIDES_HEADER_Y: f32 = 0.150;
 /// Two-sided E/A/D/R on the reference board, which has no respawn column
@@ -1482,7 +1485,7 @@ impl BoardLayout {
             Some(c) => c - REF_TEAM_CX,
             None => (scale - 1.0) * SHIFT_PER_SQUEEZE,
         };
-        Some(Self { scale, offset, shift, post: header_y > POST_HEADER_Y, sides: header_y < SIDES_HEADER_Y })
+        Some(Self { scale, offset, shift, post: header_y > POST_HEADER_Y && scale > SQUEEZED, sides: header_y < SIDES_HEADER_Y })
     }
 }
 
@@ -1576,7 +1579,7 @@ pub fn parse_roster(prof: &HudProfile, player: &str, lines: &[OcrLine]) -> Optio
                 "H" => Some('H'),
                 _ => None,
             });
-        rows.push(RosterRow { name, rgb: if own { None } else { w.rgb }, own, stats, build, tag, rs: None, cells: false });
+        rows.push(RosterRow { name, rgb: if own { None } else { w.rgb }, own, stats, build, tag, rs: None, cells: false, id: None });
     }
     if rows.len() < 3 {
         return None;
@@ -2633,6 +2636,22 @@ mod tests {
         assert!(sigs.iter().any(|s| matches!(s, Signal::Roster { rows, .. } if rows.len() == 4)));
     }
 
+    /// The player's ID and club as `idents.rs` hands them over.
+    #[test]
+    fn rows_carry_the_id_and_no_club_when_there_is_none() {
+        let p = det().profile().clone();
+        let blue = [5, 127, 174];
+        let stats = ["2", "1", "2", "0", "1,446", "180", "500"];
+        let lines = vec![
+            sb_row(0, [255, 255, 255], "L", &["28,039", "[K9]", "HARROW", "#1470"], &stats),
+            sb_row(1, blue, "M", &["28,495", "[]", "OKAPI", "#9036"], &stats),
+            sb_row(2, blue, "M", &["28,495", "ELK", "JUNIPER"], &stats),
+        ];
+        let rows = parse_rows(&p, "Harrow", &lines).unwrap();
+        let got: Vec<_> = rows.iter().map(|r| (r.name.as_str(), r.tag.as_deref(), r.id.as_deref())).collect();
+        assert_eq!(got, [("HARROW", Some("K9"), Some("1470")), ("OKAPI", None, Some("9036")), ("JUNIPER", Some("ELK"), None)]);
+    }
+
     /// The Contracts screen after a match (real reads, 2026-12-23): its lines
     /// sit where the scoreboard's rows are, and "10,000" was taken for your RS.
     #[test]
@@ -3376,6 +3395,10 @@ pub fn parse_rows(prof: &HudProfile, player: &str, lines: &[OcrLine]) -> Option<
                 toks.insert(0, rest);
             }
         }
+        // The "#1234", read from the picture with the club tag ("[]" for none).
+        let is_id = |t: &String| t.len() == 5 && t.starts_with('#') && t[1..].chars().all(|c| c.is_ascii_digit());
+        let id = toks.iter().position(is_id).map(|i| toks.remove(i)[1..].to_string());
+        let no_club = toks.iter().any(|t| t == "[]");
         // The empty RS of an unranked player.
         toks.retain(|t| !t.chars().all(|c| !c.is_alphanumeric()));
         // The platform icon after the name reads as a stray short token.
@@ -3395,7 +3418,7 @@ pub fn parse_rows(prof: &HudProfile, player: &str, lines: &[OcrLine]) -> Option<
                 tag = Some(n);
             }
             toks.remove(i);
-        } else if toks.len() >= 2 {
+        } else if toks.len() >= 2 && !no_club {
             let t = toks[0].trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | '|'));
             let n = norm_alnum(t).to_uppercase();
             if (2..=5).contains(&n.len()) && !t.chars().any(|c| c.is_lowercase()) {
@@ -3417,7 +3440,7 @@ pub fn parse_rows(prof: &HudProfile, player: &str, lines: &[OcrLine]) -> Option<
         if !has_name && !own {
             continue;
         }
-        rows.push((ri, RosterRow { name: if has_name { name } else { player.to_string() }, rgb: if bright { None } else { w0.rgb }, own, stats, build, tag, rs, cells: true }));
+        rows.push((ri, RosterRow { name: if has_name { name } else { player.to_string() }, rgb: if bright { None } else { w0.rgb }, own, stats, build, tag, rs, cells: true, id }));
     }
     // A scoreboard has your row and a few more.
     if rows.len() < 3 || !rows.iter().any(|(_, r)| r.own) {

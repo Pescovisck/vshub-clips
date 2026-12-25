@@ -652,7 +652,12 @@ pub fn recognize_rows(ocr: &Ocr, prof: &crate::hud::HudProfile, img: &Image, boa
         b if b.post => (&SB_POST_ROW_YS, &SB_ROW_YS),
         _ => (&SB_ROW_YS, &SB_ROW_YS),
     };
-    for &y in ys {
+    // Your own white row shows where the rows really are: contracts pinned
+    // beside the board move it up or down.
+    let own = crate::idents::own_row(img);
+    let off = own.map(|o| o.y / img.height as f32 - ys[0]).filter(|d| d.abs() < 0.035).unwrap_or(0.0);
+    let ys: Vec<f32> = ys.iter().map(|y| y + off).collect();
+    for &y in &ys {
         let id = cells[0];
         let raw: Vec<Image> = cells.iter().map(|c| img.crop_scaled([c.x0, y - SB_ROW_HALF_H, c.x1 - c.x0, 2.0 * SB_ROW_HALF_H], SCALE)).collect();
         // Background: the most common darkest-channel level in the identity cell.
@@ -800,6 +805,23 @@ pub fn recognize_rows(ocr: &Ocr, prof: &crate::hud::HudProfile, img: &Image, boa
                 continue;
             }
             per_row[ri].push(OcrWord { text, x: id.r0 + f0 * (id.r1 - id.r0), y: out_ys[ri] - 0.007, w: (f1 - f0) * (id.r1 - id.r0), h: 0.014, rgb: bgs[ri] });
+        }
+    }
+    // The "#1234" and club tag, from the picture itself.
+    for (ri, words) in per_row.iter_mut().enumerate().filter(|(_, w)| !w.is_empty()) {
+        let Some(own) = own else { break };
+        let ident = crate::idents::read(img, own, ys[ri] * img.height as f32);
+        let Some(id) = ident.id else { continue };
+        // OCR's own go at the tag, when there's a better one.
+        if let (Some((l, r)), Some(_)) = (ident.boxed, &ident.club) {
+            let at = |w: &OcrWord| (w.cx() - SB_IDENT.0 + cells[0].x0) * img.width as f32;
+            words.retain(|w| w.x >= SB_IDENT.1 || w.x < SB_IDENT.0 - 0.003 || !(l as f32..r as f32).contains(&at(w)));
+        }
+        let rgb = bgs[ri];
+        let mut add = |text: String, x: f32| words.push(OcrWord { text, x, y: out_ys[ri] - 0.007, w: 0.001, h: 0.014, rgb });
+        add(format!("#{id}"), SB_IDENT.1 - 0.002);
+        if ident.boxed.is_none() || ident.club.is_some() {
+            add(format!("[{}]", ident.club.unwrap_or_default()), SB_IDENT.0);
         }
     }
     ROWS_OK.with(|r| r.set(per_row.first().is_some_and(|w| w.first().is_some_and(|w| w.rgb == Some([255, 255, 255]))) && per_row.iter().filter(|r| !r.is_empty()).count() >= 3));

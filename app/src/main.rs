@@ -152,7 +152,7 @@ struct SessionView {
     live: bool,
     /// The best moments, best first.
     moments: Vec<SavedMoment>,
-    /// What cost you each match, the worst first.
+    /// What went wrong in each match, the worst first.
     costs: Vec<finals_core::costs::Cost>,
 }
 

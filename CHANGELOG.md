@@ -8,6 +8,11 @@ and 1.0.0 is the first public release.
 ## Unreleased
 
 - A match with a single round no longer repeats its numbers in a "Game" line under the Stats table.
+- Scoreboards show each player's club and ID (#1234) next to the name, on the match page and in
+  Stats. The app now reads both from the scoreboard itself, by the shapes of its letters.
+- Revives, clubs and names were missing from matches where the scoreboard sat a little lower
+  because five contracts were pinned next to it. They're read there too.
+- "What cost you" is now called "What went wrong".
 
 ## 0.9.1 (2026-12-25)
 

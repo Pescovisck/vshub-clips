@@ -1223,7 +1223,7 @@ function boardHtml(s, m, on = {}) {
       const v = (x) => (x == null ? (p.stats ? 0 : "—") : fmt(x));
       const flags = `${p.left_ms ? `<small>left ${clock(p.left_ms - m.started_ms)}</small>` : ""}${p.joined_ms ? `<small>joined ${clock(p.joined_ms - m.started_ms)}</small>` : ""}`;
       return `<div class="sb-row bp ${p.is_player ? "you" : ""} ${p.left_ms ? "gone" : ""} ${on.player?.(n) || ""}" data-fk="p:${esc(n)}" data-p="${esc(n)}" ${on.player ? `title="Click to step through everything involving ${esc(n)}. Right-click for only them"` : ""}>
-        <span class="bld" ${fixedBuilds && p.build ? `title="${{ L: "Light", M: "Medium", H: "Heavy" }[p.build]}"` : ""}>${fixedBuilds && p.build ? p.build : ""}</span><span class="nm"><b>${esc(n)}</b>${flags}${p.is_player ? "" : on.versus?.(n) || ""}</span>
+        <span class="bld" ${fixedBuilds && p.build ? `title="${{ L: "Light", M: "Medium", H: "Heavy" }[p.build]}"` : ""}>${fixedBuilds && p.build ? p.build : ""}</span><span class="nm">${p.club ? `<i class="club">${esc(p.club)}</i>` : ""}<span class="who"><b>${esc(n)}</b>${p.id ? `<i>#${esc(p.id)}</i>` : ""}</span>${flags}${p.is_player ? "" : on.versus?.(n) || ""}</span>
         ${["elims", "assists", "deaths", "revives", "combat", "support", "objective"].map((k) => `<span>${read[k] || st[k] != null ? v(st[k]) : "—"}</span>`).join("")}</div>`;
     }).join("");
     return `<div class="sb-team" data-fk="t:${esc(t.name || t.slot)}" style="--c:${c};--row:${row};--dark:${dark}"><div class="bt ${on.team?.(t) || ""}" data-ti="${ti}" title="${esc(name)}${on.team ? ". Click to step through everything involving this team, right-click for only this team" : ""}"><span class="sb-pos">${place(t)}</span><span class="sb-name"><b>${esc(name)}</b>${t.cash != null ? `<i>${money(t.cash)}</i>` : ""}</span></div><div class="sb-rows">${rows}</div></div>`;
@@ -1574,7 +1574,7 @@ function drawReplay(keep = null, hint = null) {
       <div id="board"></div>
     </div>
     <div class="side panel feedbox ${r.side === "cost" ? "costing" : ""}">
-      ${view.live ? "" : `<div class="seg fb-seg">${[["feed", "Feed"], ["cost", "What cost you"]].map(([k, l]) => `<button data-side="${k}" class="${r.side === k ? "active" : ""}" aria-pressed="${r.side === k}">${l}</button>`).join("")}</div>`}
+      ${view.live ? "" : `<div class="seg fb-seg">${[["feed", "Feed"], ["cost", "What went wrong"]].map(([k, l]) => `<button data-side="${k}" class="${r.side === k ? "active" : ""}" aria-pressed="${r.side === k}">${l}</button>`).join("")}</div>`}
       <div class="row fb-head">${view.live ? "<h2>Feed</h2>" : ""}
         <span class="chips viewbar">${["key:You", "team:Team"].map((x) => { const [k, l] = x.split(":"); return `<button class="chip ${r.filter === k ? "active" : ""}" data-f="${k}">${l}</button>`; }).join("")}</span>
         <span class="spacer"></span>
