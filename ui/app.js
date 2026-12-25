@@ -567,7 +567,7 @@ function rankCard(g, t) {
   let chart = "";
   if (vals.length > 1) {
     const lo = Math.min(...vals), hi = Math.max(...vals), y = (v) => 88 - ((v - lo) / (hi - lo || 1)) * 80, x = (i) => 6 + (i / (vals.length - 1)) * 288;
-    chart = `<svg viewBox="0 0 300 96" role="img" aria-label="Rank score this session, from ${fmt(vals[0])} to ${fmt(vals[vals.length - 1])}"><path d="${vals.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join("")}" fill="none" stroke="#3822FF" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+    chart = `<svg viewBox="0 0 300 96" role="img" aria-label="Rank score this session, from ${fmt(vals[0])} to ${fmt(vals[vals.length - 1])}"><path d="${vals.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join("")}" fill="none" stroke="var(--card-line)" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
   }
   return `<section class="rankcard"><div><h1>${esc(top[0])}</h1><div>${esc(top[1])}</div></div>${chart}
     <div class="rc-n"><div><b>${t.won} of ${t.decided}</b>won</div><div><b>${kd(t.elims, t.deaths)}</b>K/D</div><div><b>${fmt(t.revives)}</b>revive${t.revives === 1 ? "" : "s"}</div></div>
@@ -2351,6 +2351,7 @@ async function renderSettings() {
       ${row(key("Diagnostics captures", "Screenshots and text-recognition logs"), sw("f-diag", s.diagnostics, "Diagnostics captures"))}
     </div>`),
     sec("app", "05", "App", `<div class="slist">
+      ${row(key("Highlight color", "Headers, buttons and what you pick. Saved clips keep their own colors."), colourRow())}
       ${row(key("Start with Windows", "In the tray"), sw("f-startup", s.start_with_windows, "Start with Windows"))}
       ${row(key("Close to tray", "Keeps recording; reopens on your last game"), sw("f-tray", s.close_to_tray, "Close to tray"))}
       ${row(`<span class="k">Check for updates<small id="f-version"></small></span>`, `<button class="btn small ghost" id="check-update">Check now</button>${sw("f-updates", s.check_updates !== false, "Check for updates")}`)}
@@ -2370,6 +2371,7 @@ async function renderSettings() {
     ${state.records ? "" : `<div class="banner"><div><b>Finals Replay is running, so it does the recording.</b> <span class="sub">VSHUB Clips shows its games and leaves its settings alone. To record with VSHUB Clips and the settings here, close Finals Replay and open VSHUB Clips again.</span></div></div>`}
     ${sections.join("")}</div>`);
 
+  wireColours();
   // Saving: the whole form, whenever anything is committed.
   let quality = s.quality, recordFilter = rf, engine = s.capture_engine === "standard" ? "standard" : "hardware";
   const savedTag = $("#saved");

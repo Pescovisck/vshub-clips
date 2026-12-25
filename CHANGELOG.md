@@ -25,6 +25,8 @@ from Finals Replay 0.5.0.
 - Stats over time: K/D, win rate, elims and revives for the last 7 or 30 days or
   everything, in one mode or all of them, with your best matches. Records by map,
   mode, build, teammate and opponent. Every number opens the matches behind it.
+- Pick your own highlight color in Settings. The scoreboard and the colors for elims,
+  deaths and recording stay as they are.
 - Highlights shows your saved clips: play them in the app, rename them, delete
   them (they go to the Recycle Bin), find them in their folder, or open the match
   they came from.

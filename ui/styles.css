@@ -313,6 +313,7 @@ input:focus, select:focus, button:focus-visible { outline: 2px solid var(--pick)
 .srow select { width: auto; min-width: 220px; max-width: 320px; }
 .sc .switch { padding-top: 0; }
 .sc .switch input:checked { background: var(--fin); }
+.sc .switch input:checked::after { background: var(--on-fin); }
 .sc .unit { color: var(--muted); }
 .sc .num-in { width: 84px; text-align: right; font-variant-numeric: tabular-nums; }
 .sc .seg button.active { color: #fff; box-shadow: inset 0 -2px 0 var(--fin); }
@@ -398,6 +399,8 @@ kbd { font-family: inherit; font-size: 11px; padding: 1px 5px; border: 1px solid
 
 /* ================= Versus Hub trim ================= */
 :root { --fin: #3822FF; --fin-2: #5A47FF; --fin-dark: #2414B8; --pick: #FFE600;
+  --focus-top: #FFE600; --on-fin: #FFFFFF; --on-fin-2: #0D0D0D; --card: #FFE600; --card-ink: #0D0D0D; --card-ink-2: #FFFFFF; --card-line: #3822FF;
+  --stripe: linear-gradient(114deg, #FFE600 0 33.3%, #22FF98 33.3% 66.6%, #FF5722 66.6%); --strip: #22FF98; --strip-ink: #0D0D0D; --strip-btn: #0D0D0D;
   --font-body: "Geist", "Segoe UI", system-ui, sans-serif;
   --font-title: "Gasoek One", "Segoe UI", sans-serif;
   --font-mono: "Geist Mono", Consolas, monospace;
@@ -415,7 +418,7 @@ h2 { font-weight: 700; font-size: 15px; border-left: 3px solid var(--fin); paddi
 .btn.primary { background: var(--fin); border-color: var(--fin); font-weight: 700; }
 .btn.primary:hover { background: var(--fin-2); }
 .chip { font-weight: 600; }
-.chip.active { background: var(--fin); border-color: var(--fin); color: #fff; font-weight: 700; }
+.chip.active { background: var(--fin); border-color: var(--fin); color: var(--on-fin); font-weight: 700; }
 .total b, .side-stats b { font-weight: 700; }
 .timeline .played { background: rgba(56,34,255,.7); }
 
@@ -712,7 +715,7 @@ input, textarea, .selectable { user-select: text; -webkit-user-select: text; }
 .pc-btn:active:not(:disabled), .pc-play:active { transform: scale(.94); }
 /* Play/pause: a rounded box slanted like the game's headings; the icon
    stays upright and centred. */
-.pc-play { display: grid; place-items: center; width: 46px; height: 32px; margin: 0 6px; padding: 0; border: 0; border-radius: 2px; background: var(--fin); color: #fff; cursor: pointer; transform: skewX(-14deg); transition: background .15s; }
+.pc-play { display: grid; place-items: center; width: 46px; height: 32px; margin: 0 6px; padding: 0; border: 0; border-radius: 2px; background: var(--fin); color: var(--on-fin); cursor: pointer; transform: skewX(-14deg); transition: background .15s; }
 .pc-play:active { transform: skewX(-14deg) scale(.95); }
 .pc-play svg { width: 19px; height: 19px; display: block; transform: skewX(14deg); }
 .pc-play:hover { background: var(--fin-2); }
