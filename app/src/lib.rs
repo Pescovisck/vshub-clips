@@ -63,6 +63,8 @@ pub mod overhead;
 pub mod package;
 pub mod postmatch;
 pub mod ranked;
+pub mod render;
+pub mod scene;
 pub mod session;
 pub mod settings;
 pub mod sink_tap;

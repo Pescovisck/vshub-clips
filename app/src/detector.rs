@@ -94,6 +94,8 @@ pub struct Detector {
     /// The last full-screen read while a scoreboard was up (for a strip crop
     /// that arrives just after it).
     last_full: Option<(i64, Vec<OcrLine>)>,
+    /// The Contracts screen was up at this time, going by its title.
+    contracts_t: i64,
     last_player_rs: (i32, i64),
     last_table_t: i64,
     last_place_t: i64,
@@ -162,6 +164,7 @@ impl Detector {
             rs_update_sent: (None, None, None),
             self_cands: Vec::new(),
             last_full: None,
+            contracts_t: i64::MIN / 2,
             last_player_rs: (0, i64::MIN / 2),
             last_table_t: i64::MIN / 2,
             last_place_t: i64::MIN / 2,
@@ -218,6 +221,15 @@ impl Detector {
             .collect();
 
         let rules = self.prof.def.rules.clone();
+
+        // Contracts ("10,000 / 10,000") sit where the scoreboard's rows are.
+        if region == "full" {
+            let titled = lines.iter().any(|l| l.words.first().is_some_and(|w| w.x < 0.12 && w.y < 0.05) && norm_alnum(&l.text).contains("CONTRACTS"));
+            self.contracts_t = if titled { t } else { i64::MIN / 2 };
+        }
+        if matches!(region, "sb_rows" | "sb_rs") && t - self.contracts_t < 3_000 {
+            return out;
+        }
 
         if region == "sb_rows" {
             // The post-match tab: the game's final rows.
@@ -2621,6 +2633,48 @@ mod tests {
         assert!(sigs.iter().any(|s| matches!(s, Signal::Roster { rows, .. } if rows.len() == 4)));
     }
 
+    /// The Contracts screen after a match (real reads, 2026-12-23): its lines
+    /// sit where the scoreboard's rows are, and "10,000" was taken for your RS.
+    #[test]
+    fn contracts_screen_is_not_a_scoreboard() {
+        let row = |y: f32, ident: &[(&str, f32)]| {
+            OcrLine::from_words(ident.iter().map(|(t, x)| OcrWord { text: (*t).into(), x: *x, y: y - 0.007, w: 0.02, h: 0.014, rgb: Some([255, 255, 255]) }).collect())
+        };
+        let ys = crate::ocr::SB_ROW_YS;
+        let title = |t: &str| line(vec![w(t, 0.054, 0.016, 0.06)]);
+        let run = |d: &mut Detector, lines: &[OcrLine], full: Option<&str>| {
+            let mut out = Vec::new();
+            for t in [1_000, 1_500, 2_000] {
+                if let Some(f) = full {
+                    out.extend(d.feed(&obs(t, "full", vec![title(f)])));
+                }
+                out.extend(d.feed(&obs(t, "sb_rows", lines.to_vec())));
+                out.extend(d.feed(&obs(t, "sb_rs", vec![row(ys[0], &[("10,000", 0.21)])])));
+            }
+            out.retain(|s| matches!(s, Signal::PlayerRs { .. } | Signal::Roster { .. } | Signal::Scoreboard { .. } | Signal::FinalBoard { .. }));
+            out
+        };
+        let contracts = [
+            row(ys[0], &[("5", 0.19), ("Earn", 0.205), ("10,000", 0.225), ("Combat", 0.25), ("Score", 0.28)]),
+            row(ys[1], &[("10,000", 0.321), ("/", 0.345), ("10,000", 0.35)]),
+            row(ys[5], &[("5", 0.19), ("Earn", 0.205), ("a", 0.225), ("total", 0.24), ("of", 0.26), ("2,000", 0.275), ("Support", 0.3)]),
+            row(ys[6], &[("2,000", 0.321), ("/", 0.345), ("2,000", 0.35), ("i", 0.375)]),
+            row(ys[8], &[("10,000", 0.321), ("/", 0.345), ("10,000", 0.35)]),
+        ];
+        assert!(run(&mut det(), &contracts, None).is_empty());
+        // Known by its title too, whatever the lines read as.
+        let board = [
+            sb_row(0, [255; 3], "L", &["10,000", "ONE"], &["2", "1", "2", "0", "1,446", "180", "500"]),
+            sb_row(1, [5, 127, 174], "M", &["28,495", "SECOND"], &["4", "1", "0", "1", "2,473", "640", "1,000"]),
+            sb_row(2, [5, 127, 174], "M", &["28,495", "THIRD"], &["4", "1", "0", "1", "2,473", "640", "1,000"]),
+        ];
+        assert!(run(&mut det(), &board, Some("CONTRACTS")).is_empty());
+        // The same lines on a real scoreboard count, also right after.
+        let mut d = det();
+        assert!(run(&mut d, &board, Some("CONTRACTS")).is_empty());
+        assert!(run(&mut d, &board, Some("SCOREBOARD")).iter().any(|s| matches!(s, Signal::PlayerRs { rs: 10_000, .. })));
+    }
+
     #[test]
     fn overview_gives_the_final_numbers() {
         // Real OCR of the Fortune Stadium overview: ELIMINATIONS garbled.
@@ -3262,11 +3316,22 @@ fn row_index(y: f32) -> Option<usize> {
     at(&crate::ocr::SB_ROW_YS).or_else(|| at(&crate::ocr::SB_SIDES_ROW_YS))
 }
 
+/// "2,000 / 2,000" within the names' column of the scoreboard.
+fn has_progress(l: &OcrLine) -> bool {
+    let (x0, x1) = crate::ocr::SB_IDENT;
+    let text: String = l.words.iter().filter(|w| w.x >= x0 - 0.003 && w.x < x1).map(|w| w.text.trim()).collect();
+    text.split_once('/').is_some_and(|(a, b)| a.ends_with(|c: char| c.is_ascii_digit()) && b.starts_with(|c: char| c.is_ascii_digit()))
+}
+
 /// Read the row-by-row scoreboard crop (`ocr::recognize_rows`): words sit on
 /// the reference board at their row's centre. Row 0 is always yours (your team
 /// is listed first, you first in it), drawn white.
 pub fn parse_rows(prof: &HudProfile, player: &str, lines: &[OcrLine]) -> Option<Vec<crate::lobby::RosterRow>> {
     use crate::lobby::RosterRow;
+    // Progress of contracts where the names should be: another screen.
+    if lines.iter().filter(|l| has_progress(l)).count() >= 2 {
+        return None;
+    }
     let cols = &prof.def.rules.scoreboard_columns;
     let build_x = crate::ocr::SB_BUILD_X;
     let mut rows: Vec<(usize, RosterRow)> = Vec::new();

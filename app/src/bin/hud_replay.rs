@@ -12,6 +12,8 @@
 //!                [--engine standard|hardware] [--chunk SECS] [--no-audio] [--mic[=ID]]
 //!       Record a window through the real capture/encode/audio path, printing
 //!       per-chunk capture/encode cost and the process's CPU use.
+//!   hud-replay edit <video.mp4> <from ms> <to ms> <edit.json> <out.mp4>
+//!       Make an edited clip the way the editor does (devtest/edit.json).
 //!   hud-replay health <chunks_dir|file.mp4> [--json]
 //!       Footage health check: timestamps, gaps, keyframes, A/V drift.
 
@@ -1040,6 +1042,24 @@ fn main() -> Result<()> {
         }
         // clip <root> <id> <from s> <to s> <out.mp4>: part of a game, timed
         // from its start.
+        Some("edit") => {
+            // edit <video.mp4> <from ms> <to ms> <edit.json> <out.mp4>: an edited clip, as the
+            // interface asks for it (see devtest/edit.json).
+            use base64::Engine;
+            #[derive(serde::Deserialize)]
+            struct Edit {
+                scene: finals_core::scene::Scene,
+                pictures: Vec<String>,
+            }
+            let [_, _, video, from, to, edit, out] = args.as_slice() else { anyhow::bail!("usage: edit <video.mp4> <from ms> <to ms> <edit.json> <out.mp4>") };
+            let e: Edit = serde_json::from_str(&std::fs::read_to_string(edit)?)?;
+            let pictures = e.pictures.iter().map(|p| finals_core::render::picture(&base64::engine::general_purpose::STANDARD.decode(p)?)).collect::<Result<Vec<_>>>()?;
+            let part = finals_core::export::Part { path: video.into(), from_ms: from.parse()?, to_ms: Some(to.parse()?) };
+            let t = Instant::now();
+            finals_core::render::render(&[part], &e.scene, &pictures, out.as_ref(), &mut |_| {}, &|| false)?;
+            println!("made in {:.1} s: {:?}", t.elapsed().as_secs_f32(), finals_core::health::check_file(out.as_ref()));
+            Ok(())
+        }
         Some("clip") => {
             let [root, id, from, to, out] = args.get(2..7).context("clip <root> <id> <from s> <to s> <out.mp4>")? else { unreachable!() };
             let store = finals_core::store::Store::new(Path::new(root))?;

@@ -18,6 +18,9 @@ from Finals Replay 0.5.0.
   the `clips` folder inside the recordings folder, in the original quality.
 - The Versus Hub look, with pages for tonight's matches, every match by session,
   and your stats by rank, map and mode. Community is marked as still being built.
+- Edit a clip before saving it: vertical (9:16) or wide, with the kill feed, health
+  and other parts of the game's display cut out and placed where you like, a title,
+  a banner and your own images. Edited clips are cut exactly where you choose.
 - Highlights shows your saved clips: play them in the app, rename them, delete
   them (they go to the Recycle Bin), find them in their folder, or open the match
   they came from. Finding the best moments for you comes later.
@@ -34,8 +37,8 @@ from Finals Replay 0.5.0.
 - Point Break scoreboards are read row by row like the other modes, with deaths
   and revives in the right columns. Saved games get their deaths back; the
   revives there were never read and show as a dash.
-- Cash on a Quick Cash scoreboard is no longer taken for a rank score. Saved games
-  are corrected.
+- Numbers on the Contracts screen (such as 10,000) are no longer taken for a rank
+  score, or its lines for players. Rank scores saved with other modes are removed.
 - A pinned contract no longer hides the top rows of the scoreboard.
 - Includes fixes made on top of Finals Replay 0.5.0: footage no longer goes
   missing when another program holds the recordings index; Point Break games
