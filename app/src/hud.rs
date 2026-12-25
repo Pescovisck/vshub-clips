@@ -223,6 +223,12 @@ mod tests {
         assert!(any_match(&p.elim_popup, "ELIMINATED SOMEGUY"));
         assert!(any_match(&p.elim_popup_exclude, "ELIMINATED BY SOMEGUY"));
         assert!(any_match(&p.death_screen, "ELIMINATED BY SOMEGUY"));
-        assert!(any_match(&p.death_self, "ELIMINATFD SELF") && !any_match(&p.death_self, "ELIMINATED W: SELFISH"));
+        // As the bar's slanted letters are really read (2026-12-21).
+        for s in ["ELIMINATED SELF", "ELIMINATfDSf1F", "fliMINATfDSfLF", "filMINATfDSfLF", "filMWATfDSfLF", "fillWINATfDSf1F", "fillWWATfDSfLF"] {
+            assert!(any_match(&p.death_self, s) && any_match(&p.death_self, &s.to_uppercase()), "{s}");
+        }
+        for s in ["ELIMINATED W: SELFISH", "ELIMINATED SELFISH", "ELIMINATED BY SELF", "ELIMINATED VERT", "ELIMINATEDBV.• SELF"] {
+            assert!(!any_match(&p.death_self, s), "{s}");
+        }
     }
 }

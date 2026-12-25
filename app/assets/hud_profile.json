@@ -122,7 +122,7 @@
       "full"
     ],
     "death_self": [
-      "^[EF]LIMINAT[EF]D\\s*S[EF][LI1][EF]$"
+      "^[EF][LI1]{1,4}[MWN]\\w{0,4}AT[EF]D\\s*S[EF][LI1][EF]$"
     ],
     "death_killer_pattern": "(?:ELIMINATED|KILLED) BY\\s+(.+)$",
     "match_timer": "^\\s*\\d{1,2}\\s*[:.]\\s*\\d{2}\\s*$",
