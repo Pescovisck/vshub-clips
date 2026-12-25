@@ -23,6 +23,17 @@ pub fn write_atomic(p: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// The recorder adds a chunk to the index within a moment of finishing it. One
+/// that still isn't there after this long was left out.
+const JUST_FINISHED_MS: i64 = 60_000;
+
+/// Held while the chunk index is read, changed and written back: the recorder
+/// and the page's commands do that from different threads.
+fn index_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Another process has the file open for a moment: on Windows, antivirus,
 /// search indexing and backup or sync tools open a file just after it's
 /// written, and a write or rename over it then fails with a sharing
@@ -139,7 +150,7 @@ pub struct SavedMoment {
     pub still_ms: i64,
 }
 
-/// A map's loading-screen stills and block colour.
+/// A map's pictures and its colour.
 #[derive(Debug, Clone, Serialize)]
 pub struct MapArt {
     pub images: Vec<PathBuf>,
@@ -188,19 +199,22 @@ impl Store {
             })
             .collect()
     }
-    /// Loading-screen stills, one folder per map (kept when footage goes).
+    /// What's known about each map, one folder per map (kept when footage
+    /// goes): its colour, and pictures of it in `pictures`.
     pub fn maps_dir(&self) -> PathBuf {
         self.root.join("maps")
     }
-    /// Map name -> its loading-screen stills (newest last) and colour.
+    /// Map name -> its pictures and colour. The loading screens that versions
+    /// before 0.3.3 kept in the map's folder have the game's interface on
+    /// them, so they aren't shown.
     pub fn map_art(&self) -> std::collections::BTreeMap<String, MapArt> {
         let mut out = std::collections::BTreeMap::new();
         let Ok(rd) = fs::read_dir(self.maps_dir()) else { return out };
         for d in rd.flatten().filter(|e| e.path().is_dir()) {
-            let mut files: Vec<PathBuf> = fs::read_dir(d.path()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "jpg")).collect();
+            let mut files: Vec<PathBuf> = fs::read_dir(d.path().join("pictures")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| ["jpg", "jpeg", "png", "webp"].iter().any(|k| x.eq_ignore_ascii_case(k)))).collect();
             files.sort();
             let colour = fs::read_to_string(d.path().join("colour.json")).ok().and_then(|t| serde_json::from_str(&t).ok());
-            if !files.is_empty() {
+            if !files.is_empty() || colour.is_some() {
                 out.insert(d.file_name().to_string_lossy().to_string(), MapArt { images: files, colour });
             }
         }
@@ -222,6 +236,7 @@ impl Store {
     }
 
     pub fn add_chunk(&self, c: ChunkRef) -> Result<()> {
+        let _index = index_lock();
         let mut v = self.load_chunks();
         v.retain(|x| x.file != c.file);
         v.push(c);
@@ -236,6 +251,14 @@ impl Store {
     /// was last written, and starts its duration before that. Files still
     /// being written have no movie header yet and are left alone.
     pub fn reindex_strays(&self) -> Result<Vec<ChunkRef>> {
+        self.reindex_strays_until(i64::MAX)
+    }
+
+    /// The same, leaving out files finished after `until`. While recording, a
+    /// chunk is on disk a moment before the recorder adds it to the index
+    /// itself, with its exact times: that one isn't missing.
+    fn reindex_strays_until(&self, until: i64) -> Result<Vec<ChunkRef>> {
+        let _index = index_lock();
         let mut v = self.load_chunks();
         let known: std::collections::HashSet<String> = v.iter().map(|c| c.file.clone()).collect();
         let mut found = Vec::new();
@@ -249,6 +272,9 @@ impl Store {
                 let Some(end_ms) = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64) else {
                     continue;
                 };
+                if end_ms > until {
+                    continue;
+                }
                 found.push(ChunkRef { file: name, start_ms: end_ms - dur, end_ms });
             }
         }
@@ -503,7 +529,8 @@ impl Store {
     pub fn prune_unreferenced(&self, now: i64, protect: Option<(i64, i64)>, keep_ms: i64) -> Result<usize> {
         // Finished chunks missing from the index go back in first, so the
         // ones inside a game are kept and attached instead of deleted.
-        match self.reindex_strays() {
+        let at = if now == i64::MAX { crate::clock::now_ms() } else { now };
+        match self.reindex_strays_until(at - JUST_FINISHED_MS) {
             Ok(found) if !found.is_empty() => {
                 for id in self.heal_attachments() {
                     log::info!("report {id}: missing footage attached");
@@ -512,6 +539,7 @@ impl Store {
             Ok(_) => {}
             Err(e) => log::warn!("re-indexing chunks: {e:#}"),
         }
+        let _index = index_lock();
         let sessions = self.list_sessions();
         let referenced: std::collections::HashSet<String> = sessions.iter().flat_map(|s| s.chunks.iter().map(|c| c.file.clone())).collect();
         let mut chunks = self.load_chunks();
@@ -666,6 +694,26 @@ mod tests {
         st.prune_unreferenced(end + 2 * 86_400_000, None, 60_000).unwrap();
         assert!(!st.chunk_path(g).exists());
         assert!(st.chunk_path(f).exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// First match recorded with VSHUB Clips, 2026-12-25: a very short chunk
+    /// was "missing from the index" only because the recorder hadn't got to
+    /// adding it yet.
+    #[test]
+    fn a_chunk_just_finished_is_not_missing() {
+        let d = tmpdir("fresh");
+        let st = Store::new(&d).unwrap();
+        let f = "2026-12-25_03-10-00-000.mp4";
+        fs::write(st.chunk_path(f), fake_mp4(2_000)).unwrap();
+        let end = fs::metadata(st.chunk_path(f)).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        st.prune_unreferenced(end + 1_000, None, 4 * 60_000).unwrap();
+        assert!(st.load_chunks().is_empty(), "left to the recorder");
+        assert!(st.chunk_path(f).exists());
+        st.add_chunk(ChunkRef { file: f.into(), start_ms: end - 2_010, end_ms: end - 10 }).unwrap();
+        st.prune_unreferenced(end + 120_000, None, 4 * 60_000).unwrap();
+        let idx = st.load_chunks();
+        assert_eq!((idx.len(), idx[0].end_ms), (1, end - 10), "with the recorder's own times");
         let _ = fs::remove_dir_all(&d);
     }
 

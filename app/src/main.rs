@@ -5,11 +5,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use finals_core::engine::{self, Command, EngineEvent, EngineHandle, Status};
 use finals_core::export::Part;
+use finals_core::music::Track;
 use finals_core::scene::Scene;
 use finals_core::session::{EventKind, EventStatus, Session};
 use finals_core::settings::{Settings, config_dir};
 use finals_core::store::{SavedMoment, SessionSummary, Store};
 use finals_core::types::Source;
+use finals_core::vault::WindowsVault;
+use finals_core::youtube::{self, Config, Vault};
 use parking_lot::Mutex;
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
@@ -31,6 +34,8 @@ struct AppState {
     updating: std::sync::atomic::AtomicBool,
     /// The microphone check in Settings, while it runs.
     mic_test: Mutex<Option<finals_core::mic_test::MicTest>>,
+    /// Signing in to YouTube or uploading to it, while that goes on: set to stop it.
+    youtube: Arc<Mutex<Option<Arc<AtomicBool>>>>,
 }
 
 impl AppState {
@@ -98,6 +103,11 @@ fn media_response(root: &std::path::Path, req: &tauri::http::Request<Vec<u8>>) -
         "mp4" => "video/mp4",
         "jpg" | "jpeg" => "image/jpeg",
         "png" => "image/png",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
         _ => "application/octet-stream",
     };
     let range = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).map(|h| parse_range(h, len));
@@ -142,6 +152,8 @@ struct SessionView {
     live: bool,
     /// The best moments, best first.
     moments: Vec<SavedMoment>,
+    /// What cost you each match, the worst first.
+    costs: Vec<finals_core::costs::Cost>,
 }
 
 /// A game still being played: ours, or one Finals Replay is recording (its
@@ -161,7 +173,8 @@ fn session_view(store: &Store, s: Session, live_id: Option<&str>) -> SessionView
         .collect();
     let live = is_live(&s, live_id);
     let moments = if live { Vec::new() } else { store.moments(&s) };
-    SessionView { session: s, chunks, live, moments }
+    let costs = if live { Vec::new() } else { finals_core::costs::costs(&s) };
+    SessionView { session: s, chunks, live, moments, costs }
 }
 
 fn live_id(state: &AppState) -> Option<String> {
@@ -261,8 +274,8 @@ enum How {
     /// As it is, which is quick and keeps the quality.
     Copy,
     /// Drawn again. Each part has its scene, by index; the pictures (image
-    /// files) are shared.
-    Draw { scenes: Vec<Scene>, which: Vec<usize>, files: Vec<Vec<u8>> },
+    /// files) are shared. The parts in `joins` come in with a transition.
+    Draw { scenes: Vec<Scene>, which: Vec<usize>, joins: Vec<usize>, files: Vec<Vec<u8>>, music: Option<Track> },
 }
 
 /// The interface's pictures: image files in base64.
@@ -316,14 +329,14 @@ fn run_export(app: AppHandle, state: &AppState, id: String, clip: bool, how: How
         let cancel = &|| stop.load(Ordering::Relaxed);
         let res = match &how {
             How::Copy => finals_core::export::write_parts(&parts, &out, progress, cancel),
-            How::Draw { scenes, which, files } => files
+            How::Draw { scenes, which, joins, files, music } => files
                 .iter()
                 .map(|f| finals_core::render::picture(f))
                 .collect::<anyhow::Result<Vec<_>>>()
                 .and_then(|pictures| {
                     // One scene is for every part.
                     let shots: Vec<_> = parts.iter().enumerate().map(|(i, p)| (p.clone(), &scenes[which.get(i).copied().unwrap_or(0)])).collect();
-                    finals_core::render::render(&shots, &pictures, &out, progress, cancel)
+                    finals_core::render::render(&shots, joins, &pictures, music.as_ref(), &out, progress, cancel)
                 }),
         };
         *busy.lock() = None;
@@ -393,9 +406,11 @@ fn render_clip(
     title: String,
     scene: Scene,
     pictures: Vec<String>,
+    music: Option<Track>,
 ) -> Result<(), String> {
     long_enough(from_ms, to_ms)?;
-    let how = How::Draw { scenes: vec![scene], which: Vec::new(), files: picture_files(&pictures)? };
+    let music = music_file(&state, music)?;
+    let how = How::Draw { scenes: vec![scene], which: Vec::new(), joins: Vec::new(), files: picture_files(&pictures)?, music };
     match (id, path) {
         (Some(id), _) => start_export(app, &state, id, true, how, |store, s| clip_of(store, s, from_ms, to_ms, &title)),
         (None, Some(path)) => {
@@ -420,14 +435,29 @@ struct ReelItem {
     scene: usize,
 }
 
-/// Saves pieces of games and clips, one after the other, as one video.
+/// Saves pieces of games and clips, one after the other, as one video. With
+/// `transitions`, one becomes the next instead of just ending.
 #[tauri::command(async)]
-fn render_reel(app: AppHandle, state: State<'_, AppState>, items: Vec<ReelItem>, title: String, scenes: Vec<Scene>, pictures: Vec<String>) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+fn render_reel(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    items: Vec<ReelItem>,
+    title: String,
+    scenes: Vec<Scene>,
+    pictures: Vec<String>,
+    transitions: bool,
+    music: Option<Track>,
+) -> Result<(), String> {
+    let music = music_file(&state, music)?;
     let files = picture_files(&pictures)?;
     let store = state.store()?;
-    let (mut parts, mut which) = (Vec::new(), Vec::new());
+    let (mut parts, mut which, mut joins) = (Vec::new(), Vec::new(), Vec::new());
     for i in &items {
         long_enough(i.from_ms, i.to_ms)?;
+        if transitions && !parts.is_empty() {
+            joins.push(parts.len());
+        }
         match (&i.id, &i.path) {
             (Some(id), _) => {
                 let s = store.load_session(id).map_err(|_| "One of the matches in the reel is gone. Take it out and try again.")?;
@@ -452,10 +482,37 @@ fn render_reel(app: AppHandle, state: State<'_, AppState>, items: Vec<ReelItem>,
         // A piece can run over several files.
         which.resize(parts.len(), i.scene);
     }
-    let how = How::Draw { scenes, which, files };
+    let how = How::Draw { scenes, which, joins, files, music };
     let now = chrono::Local::now().format(finals_core::clips::TIME_FORMAT).to_string();
     let out = new_file(&store, finals_core::clips::FOLDER, &finals_core::export::titled(&title, None, Some(&now)))?;
     run_export(app, &state, "reel".into(), true, how, parts, out)
+}
+
+/// The music for a video, if its song is still in the music folder.
+fn music_file(state: &AppState, music: Option<Track>) -> Result<Option<Track>, String> {
+    let Some(t) = music else { return Ok(None) };
+    let path = finals_core::music::checked(&state.store()?.root, &t.path).map_err(|e| e.to_string())?;
+    Ok(Some(Track { path, ..t }))
+}
+
+/// The songs in the music folder.
+#[tauri::command(async)]
+fn list_music(state: State<'_, AppState>) -> Result<Vec<finals_core::music::Song>, String> {
+    Ok(finals_core::music::list(&state.store()?.root))
+}
+
+#[tauri::command]
+fn open_music_folder(state: State<AppState>) -> Result<(), String> {
+    open_path(state.store()?.root.join(finals_core::music::FOLDER).to_string_lossy().into_owned())
+}
+
+/// Copies a song into the music folder. The file is the body of the call, its
+/// name (percent-encoded) a header.
+#[tauri::command(async)]
+fn add_music(state: State<'_, AppState>, request: tauri::ipc::Request<'_>) -> Result<finals_core::music::Song, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("That file can't be read.".into()) };
+    let name = percent_decode(request.headers().get("name").and_then(|v| v.to_str().ok()).unwrap_or_default());
+    finals_core::music::add(&state.store()?.root, &name, bytes, finals_core::render::check_music).map_err(|e| e.to_string())
 }
 
 /// Stops the video being saved, if there is one.
@@ -533,7 +590,7 @@ async fn align_session(state: State<'_, AppState>, id: String) -> Result<Option<
     }))
 }
 
-/// Loading-screen stills per map, for the games list.
+/// Pictures and colour of each map, for the games list.
 #[tauri::command]
 fn map_art(state: State<AppState>) -> Result<std::collections::BTreeMap<String, finals_core::store::MapArt>, String> {
     Ok(state.store()?.map_art())
@@ -656,6 +713,7 @@ fn add_event(state: State<AppState>, session_id: String, t_ms: i64, kind: String
         detail: Some("Added manually".into()),
         raw_detail: None,
         team: None,
+        weapon: None,
         source: Source::Manual,
         confidence: 1.0,
         status: EventStatus::Unverified,
@@ -703,10 +761,7 @@ fn delete_clip(state: State<'_, AppState>, path: String) -> Result<(), String> {
 
 #[tauri::command]
 fn open_path(path: String) -> Result<(), String> {
-    let p = std::path::PathBuf::from(&path);
-    let _ = std::fs::create_dir_all(&p);
-    std::process::Command::new("explorer").arg(p).spawn().map_err(|e| e.to_string())?;
-    Ok(())
+    finals_core::explorer::open_folder(path.as_ref()).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -735,8 +790,150 @@ fn open_support() -> Result<(), String> {
 
 #[tauri::command]
 fn reveal_file(path: String) -> Result<(), String> {
-    std::process::Command::new("explorer").arg(format!("/select,{path}")).spawn().map_err(|e| e.to_string())?;
+    finals_core::explorer::show_file(path.as_ref()).map_err(|e| format!("{e:#}"))
+}
+
+// ---------------------------------------------------------------- YouTube
+
+/// Opens a web page in the default browser. Explorer, used for the fixed ones,
+/// doesn't take every address with a query.
+fn open_page(url: &str) -> Result<(), String> {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{HSTRING, w};
+    if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1:") {
+        return Err("not a web page".into());
+    }
+    let h = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL) };
+    // Above 32 means it worked.
+    if h.0 as isize > 32 { Ok(()) } else { Err(format!("Windows error {}", h.0 as isize)) }
+}
+
+fn youtube_config() -> Result<Config, String> {
+    Config::built_in().ok_or_else(|| "This version can't publish to YouTube.".into())
+}
+
+fn youtube_vault(config: &Config) -> WindowsVault {
+    WindowsVault::new(if config.test { "VSHUB Clips test/YouTube" } else { "VSHUB Clips/YouTube" })
+}
+
+/// Marks signing in or uploading as going on, one at a time.
+fn youtube_begin(state: &AppState) -> Result<Arc<AtomicBool>, String> {
+    let mut busy = state.youtube.lock();
+    if busy.is_some() {
+        return Err("Something is already on its way to YouTube.".into());
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    *busy = Some(stop.clone());
+    Ok(stop)
+}
+
+#[derive(Serialize)]
+struct YoutubeStatus {
+    connected: bool,
+    /// Not the real YouTube, but a stand-in for trying things out.
+    test: bool,
+}
+
+/// None when this build can't publish, and then nothing about it shows.
+#[tauri::command(async)]
+fn youtube_status() -> Option<YoutubeStatus> {
+    let config = Config::built_in()?;
+    Some(YoutubeStatus { connected: youtube_vault(&config).load().is_some(), test: config.test })
+}
+
+/// Lets the player connect their channel in the browser. Answers when they're
+/// done there.
+#[tauri::command]
+async fn youtube_connect(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let config = youtube_config()?;
+    let stop = youtube_begin(&state)?;
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let vault = youtube_vault(&config);
+        youtube::connect(&config, &vault, &open_page, &|| stop.load(Ordering::Relaxed)).map_err(|e| e.to_string())
+    })
+    .await;
+    *state.youtube.lock() = None;
+    // Back from the browser.
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        show_main(&h);
+    });
+    res.map_err(|e| e.to_string())?
+}
+
+/// Forgets the channel. False if Google couldn't be told.
+#[tauri::command(async)]
+fn youtube_disconnect(state: State<'_, AppState>) -> Result<bool, String> {
+    let config = youtube_config()?;
+    youtube_begin(&state)?;
+    let res = youtube::disconnect(&config, &youtube_vault(&config));
+    *state.youtube.lock() = None;
+    res.map_err(|e| e.to_string())
+}
+
+#[derive(Clone, Serialize)]
+struct YoutubeEvent {
+    /// The clip it's about.
+    path: String,
+    progress: f64,
+    /// The connection is gone and it's being tried again.
+    waiting: bool,
+    video: Option<youtube::Video>,
+    error: Option<String>,
+}
+
+/// Uploads a saved clip in the background: the player's press on Publish, and
+/// the only way anything goes to YouTube. "youtube" events tell how it goes.
+#[tauri::command(async)]
+fn youtube_publish(app: AppHandle, state: State<'_, AppState>, path: String, post: youtube::Post) -> Result<(), String> {
+    let config = youtube_config()?;
+    let file = finals_core::clips::checked(&state.store()?.root, path.as_ref()).map_err(|e| e.to_string())?;
+    let stop = youtube_begin(&state)?;
+    let busy = state.youtube.clone();
+    std::thread::spawn(move || {
+        let ev = |progress: f64, waiting: bool| YoutubeEvent { path: path.clone(), progress, waiting, video: None, error: None };
+        let mut last = (-1.0f64, false);
+        let mut progress = |p| {
+            let (at, waiting) = match p {
+                youtube::Progress::Sending(at) => (at, false),
+                youtube::Progress::Waiting(at) => (at, true),
+            };
+            if (at - last.0).abs() >= 0.005 || waiting != last.1 {
+                last = (at, waiting);
+                let _ = app.emit("youtube", ev(at, waiting));
+            }
+        };
+        let res = youtube::publish(&config, &youtube_vault(&config), &post, &file, &mut progress, stop);
+        *busy.lock() = None;
+        let done = match res {
+            Ok(v) => YoutubeEvent { video: Some(v), ..ev(1.0, false) },
+            Err(e) => YoutubeEvent { error: Some(e.to_string()), ..ev(0.0, false) },
+        };
+        let _ = app.emit("youtube", done);
+    });
     Ok(())
+}
+
+/// Stops signing in or uploading.
+#[tauri::command]
+fn youtube_stop(state: State<AppState>) {
+    if let Some(stop) = state.youtube.lock().as_ref() {
+        stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Opens one of the pages around publishing; no address comes from the UI.
+#[tauri::command]
+fn youtube_open(page: String, id: Option<String>) -> Result<(), String> {
+    match page.as_str() {
+        "video" => open_page(&youtube::video_url(&id.unwrap_or_default()).ok_or("not a video")?),
+        "terms" => open_page("https://www.youtube.com/t/terms"),
+        "google-privacy" => open_page("https://policies.google.com/privacy"),
+        "access" => open_page("https://security.google.com/settings/security/permissions"),
+        "privacy" => open_page(&youtube_config()?.privacy_url),
+        _ => Err("not a page".into()),
+    }
 }
 
 // ---------------------------------------------------------------- updates
@@ -748,9 +945,29 @@ struct UpdateInfo {
     notes: String,
 }
 
+fn updates_on(app: &AppHandle) -> bool {
+    finals_core::updates::enabled(app.config().plugins.0.get("updater"))
+}
+
+/// Why an update can't be installed now, if it can't.
+fn update_blocked_by(app: &AppHandle) -> Option<&'static str> {
+    let st = app.state::<AppState>();
+    let game_open = finals_core::game::find_process(&st.settings.lock().game_process).is_some();
+    let saving = st.exporting.lock().is_some();
+    finals_core::updates::blocked(game_open, st.engine.status.lock().as_ref(), saving)
+}
+
+fn check_failed(e: tauri_plugin_updater::Error) -> String {
+    log::warn!("update check: {e}");
+    match e {
+        tauri_plugin_updater::Error::ReleaseNotFound => "Couldn't find any version to download.".into(),
+        _ => "Couldn't check for updates. Are you online?".into(),
+    }
+}
+
 /// Asks GitHub for the latest release; tells the window when it's newer.
 async fn find_update(app: &AppHandle) -> Result<Option<UpdateInfo>, String> {
-    let found = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| format!("Couldn't check for updates: {e}"))?;
+    let found = app.updater().map_err(|e| e.to_string())?.check().await.map_err(check_failed)?;
     let info = found.map(|u| UpdateInfo { version: u.version.clone(), current: u.current_version.clone(), notes: u.body.clone().unwrap_or_default() });
     *app.state::<AppState>().update.lock() = info.clone();
     if let Some(i) = &info {
@@ -767,8 +984,9 @@ fn watch_for_updates(app: AppHandle) {
         std::thread::sleep(std::time::Duration::from_secs(FIRST_CHECK_AFTER_S));
         loop {
             let on = app.state::<AppState>().settings.lock().check_updates;
-            if on && let Err(e) = tauri::async_runtime::block_on(find_update(&app)) {
-                log::warn!("{e}");
+            if on {
+                // A failed check is in the log; the next one is hours away.
+                let _ = tauri::async_runtime::block_on(find_update(&app));
             }
             std::thread::sleep(std::time::Duration::from_secs(CHECK_EVERY_S));
         }
@@ -787,59 +1005,82 @@ fn get_update(state: State<AppState>) -> Option<UpdateInfo> {
 
 #[tauri::command]
 async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
-    if !finals_core::updates::ENABLED {
+    if !updates_on(&app) {
         return Err("This early version doesn't update itself yet.".into());
     }
     find_update(&app).await
+}
+
+/// Asked while the update window is open, to say what it's waiting for.
+#[tauri::command]
+fn update_blocked(app: AppHandle) -> Option<&'static str> {
+    update_blocked_by(&app)
 }
 
 /// Downloads the new installer (its signature is checked), then closes the
 /// app cleanly and runs it; the new version starts when it's done.
 #[tauri::command]
 async fn install_update(app: AppHandle) -> Result<(), String> {
-    use std::sync::atomic::Ordering;
-    let guard = |app: &AppHandle| finals_core::updates::can_install(app.state::<AppState>().engine.status.lock().as_ref());
-    guard(&app)?;
+    if !updates_on(&app) {
+        return Err("This version doesn't update itself.".into());
+    }
     let st = app.state::<AppState>();
     if st.updating.swap(true, Ordering::SeqCst) {
         return Err("Already updating.".into());
     }
-    let res = async {
-        let tx = st.engine.tx.clone();
-        let updater = app
-            .updater_builder()
-            .on_before_exit(move || {
-                let _ = std::fs::write(finals_core::updates::marker_path(), b"");
-                let _ = tx.send(Command::Shutdown);
-                // Same grace as Quit: the engine finalises the running chunk.
-                std::thread::sleep(std::time::Duration::from_millis(2500));
-            })
-            .build()
-            .map_err(|e| e.to_string())?;
-        let Some(update) = updater.check().await.map_err(|e| format!("Couldn't check for updates: {e}"))? else {
-            return Err("Already up to date.".to_string());
-        };
-        let (mut got, h) = (0usize, app.clone());
-        let bytes = update
-            .download(
-                |n, total| {
-                    got += n;
-                    if let Some(t) = total.filter(|t| *t > 0) {
-                        let _ = h.emit("update-progress", (got as f64 / t as f64).min(1.0));
-                    }
-                },
-                || {},
-            )
-            .await
-            .map_err(|e| format!("Download failed: {e}"))?;
-        // A game may have started during the download.
-        guard(&app)?;
-        log::info!("installing {}", update.version);
-        update.install(bytes).map_err(|e| format!("Couldn't start the installer: {e}"))
-    }
-    .await;
+    let stopped = Arc::new(AtomicBool::new(false));
+    let res = download_and_install(&app, stopped.clone()).await;
     st.updating.store(false, Ordering::SeqCst);
+    if stopped.load(Ordering::SeqCst) {
+        // The installer didn't start, but the engine is already stopped: start
+        // over, or the next match wouldn't be recorded.
+        log::error!("update: {}", res.as_ref().err().map_or("the installer didn't start", |e| e));
+        // Safe: only read by the process started here, which waits for this one.
+        unsafe { std::env::set_var(RESTARTED, "1") };
+        app.restart();
+    }
     res
+}
+
+/// Only returns if the update wasn't installed: the installer replaces this
+/// process. `stopped` is set once the engine has been stopped for it.
+async fn download_and_install(app: &AppHandle, stopped: Arc<AtomicBool>) -> Result<(), String> {
+    let ready = || update_blocked_by(app).map_or(Ok(()), |why| Err(why.to_string()));
+    ready()?;
+    let (engine, h) = (app.state::<AppState>().engine.clone(), app.clone());
+    let updater = app
+        .updater_builder()
+        .on_before_exit(move || {
+            stopped.store(true, Ordering::SeqCst);
+            let _ = std::fs::write(finals_core::updates::marker_path(), b"");
+            engine.stop(finals_core::updates::STOP_WITHIN);
+            h.cleanup_before_exit();
+        })
+        .build()
+        .map_err(|e| e.to_string())?;
+    let Some(update) = updater.check().await.map_err(check_failed)? else {
+        return Err("Already up to date.".to_string());
+    };
+    let mut got = 0usize;
+    let bytes = update
+        .download(
+            |n, total| {
+                got += n;
+                if let Some(t) = total.filter(|t| *t > 0) {
+                    let _ = app.emit("update-progress", (got as f64 / t as f64).min(1.0));
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| {
+            log::warn!("update download: {e}");
+            "The download didn't finish. Nothing was changed; try again.".to_string()
+        })?;
+    // The game may have been opened during the download.
+    ready()?;
+    log::info!("installing {}", update.version);
+    update.install(bytes).map_err(|e| format!("Couldn't start the installer: {e}"))
 }
 
 /// Opens a release's page on GitHub (only ever a version from the update check).
@@ -1037,9 +1278,9 @@ fn main() {
             if std::env::args().any(|a| a == "--overhead-test") {
                 let _ = eng.tx.send(Command::OverheadTest);
             }
-            app.manage(AppState { settings: Mutex::new(settings.clone()), engine: eng, open_game: Mutex::new(None), exporting: Arc::new(Mutex::new(None)), stop_export: Default::default(), update: Mutex::new(None), updating: Default::default(), mic_test: Mutex::new(None) });
+            app.manage(AppState { settings: Mutex::new(settings.clone()), engine: eng, open_game: Mutex::new(None), exporting: Arc::new(Mutex::new(None)), stop_export: Default::default(), update: Mutex::new(None), updating: Default::default(), mic_test: Mutex::new(None), youtube: Default::default() });
             listen_for_show(handle.clone());
-            if finals_core::updates::ENABLED {
+            if updates_on(&handle) {
                 watch_for_updates(handle.clone());
             }
             if !tray_start {
@@ -1108,6 +1349,15 @@ fn main() {
             render_clip,
             render_reel,
             cancel_export,
+            list_music,
+            add_music,
+            open_music_folder,
+            youtube_status,
+            youtube_connect,
+            youtube_disconnect,
+            youtube_publish,
+            youtube_stop,
+            youtube_open,
             list_clips,
             rename_clip,
             delete_clip,
@@ -1140,6 +1390,7 @@ fn main() {
             app_version,
             get_update,
             check_update,
+            update_blocked,
             install_update,
             open_release_notes
         ])

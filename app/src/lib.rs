@@ -29,9 +29,9 @@
 //!
 //! Pure logic (testable without the game): `types`, `hud`, `text`, `detector`,
 //! `session`, `calibrate`, `lobby`, `ranked`, `settings`, `store`,
-//! `audio_mix`, `clip`.
-//! Windows plumbing: `clock`, `ocr`, `encoder`, `audio`, `mic`, `capture`, `game`,
-//! `diagnostics`, `engine`.
+//! `audio_mix`, `clip`, `costs`, `highlights`, `music`, `voice`, `youtube`.
+//! Windows plumbing: `clock`, `ocr`, `encoder`, `audio`, `mic`, `ears`, `capture`, `game`,
+//! `diagnostics`, `engine`, `explorer`.
 
 pub mod align;
 pub mod audio;
@@ -43,12 +43,15 @@ pub mod clip;
 pub mod clips;
 pub mod clock;
 pub mod company;
+pub mod costs;
 pub mod detector;
 pub mod diagnostics;
+pub mod ears;
 pub mod encoder;
 pub mod encoder_hw;
 pub mod health;
 pub mod engine;
+pub mod explorer;
 pub mod export;
 pub mod game;
 pub mod highlights;
@@ -60,6 +63,7 @@ pub mod mic;
 pub mod mic_test;
 pub mod logging;
 pub mod mp4info;
+pub mod music;
 pub mod ocr;
 pub mod overhead;
 pub mod postmatch;
@@ -71,6 +75,11 @@ pub mod settings;
 pub mod sink_tap;
 pub mod store;
 pub mod text;
+pub mod transition;
 pub mod types;
 pub mod updates;
+pub mod vault;
 pub mod video;
+pub mod voice;
+pub mod weapon;
+pub mod youtube;

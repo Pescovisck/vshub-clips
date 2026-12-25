@@ -1,9 +1,152 @@
 # Changelog
 
 VSHUB Clips has its own version numbers, starting at 0.1.0. It was split off
-from Finals Replay 0.5.0.
+from Finals Replay 0.5.0. Every build that's handed out has its own number: the
+middle one goes up for new features, the last one for fixes and small changes,
+and 1.0.0 is the first public release.
 
-## 0.1.0 (in development)
+## 0.9.2 (2026-12-25)
+
+- In-app updates are on. From this version, a new one shows as a button at the top with
+  what's changed, and installs when you say so, once THE FINALS is closed and no video is
+  being saved. This version is the last one to install by hand.
+
+## 0.9.1 (2026-12-25)
+
+- "Show in folder" opens the clip's own folder with the clip selected. It opened Documents
+  whenever the path had a space in it.
+- Opening a folder that can't be reached, or a file that was moved or deleted, says so.
+
+## 0.9.0 (2026-12-25)
+
+- Match review: a match page has "What cost you" next to the feed. It lists the moments that
+  hurt most, the worst first, up to five a round: your team wiped, fights you lost, going down
+  in the last minute of a match you lost, deaths back to back, and a player who got you
+  three times or more. Click one to watch it.
+- It's worked out from what the app already read, so matches saved earlier have it too.
+
+## 0.8.0 (2026-12-25)
+
+- Highlights from your voice: with your microphone in the recording, the app hears when you
+  laugh or shout and adds what led up to it to your highlights, at most three a match. When
+  it's about elims, a wipe or a win that's already there, that moment ranks higher instead.
+- It listens to the microphone alone, so the game's own shouting doesn't count, and learns
+  how loud you usually talk. This all happens on your PC, and only the times are kept. There's
+  a switch under Microphone in Settings.
+- Matches recorded before this version don't get them: their sound has the game mixed in.
+
+## 0.7.0 (2026-12-25)
+
+- The app reads the weapon or gadget of each elim from its icon in the kill feed, for new
+  matches. It's shown under your elims and deaths and in the full kill feed. An icon that
+  isn't clear, or one the app doesn't know, stays blank.
+- Highlights can show only the moments with one weapon, and Stats has a Weapons page.
+- Two elims seconds apart each keep their own player and team; the first could get the
+  second one's. Saved matches are corrected the first time the app opens.
+- Scoreboards aren't ignored anymore in matches where the kill feed went unread for a
+  while, so repeated deaths and elims in them are caught.
+- An elim of yours whose kill feed row was read badly isn't credited to a teammate too, a
+  revive counts once when name markers drift across its row, and a team wipe is saved when
+  the game announces it. Saved matches are corrected too.
+- Eliminating yourself no longer counts as a death to whoever hurt you before, in new
+  matches.
+- Working a saved match out again always gives the same result.
+- The pass over the footage after a match runs once; it could run twice at the same time.
+- Ready for in-app updates: a new version shows as a button at the top, with what's
+  changed, and installs when you say so. It waits until THE FINALS is closed and no video
+  is being saved. Still off until the first public release.
+
+## 0.6.0 (2026-12-25)
+
+- Clips and reels can go straight to your YouTube channel. You connect the channel once, in
+  your browser, then fill in a title, a description and who can watch it. It starts as
+  private, and nothing is uploaded until you press Publish.
+- The upload goes on while you do something else and picks up where it was when the
+  connection drops. When it's done there's a link to the video.
+- This only shows in versions set up with a Google project, which this one isn't yet
+  (`docs/youtube.md`).
+
+## 0.5.0 (2026-12-25)
+
+- Reels can have music. Add a file of your own (MP3, M4A, AAC, WAV or FLAC), listen to it,
+  choose where in the song it starts and how much you hear of the game and of the music. In
+  the middle both are equally loud, whatever the song. It fades in and out, and a song
+  shorter than the reel starts over.
+- Songs are copied into the `music` folder in the recordings folder and stay there for the
+  next reel. Files put in that folder by hand show up too.
+- Videos can be made without the graphics card again, when that one can't do it. Windows'
+  own encoder stopped partway with real recordings.
+
+## 0.4.0 (2026-12-25)
+
+- Reels have transitions: one clip whips, swipes, zooms, spins, flashes or glitches into
+  the next, and its sound fades over. They're picked for you, all different before any
+  comes back. The reel has one switch to turn them off, for plain cuts.
+- Transitions use footage from just outside your clips where there is any, so the clips
+  play in full and the video stays as long as before. A title or banner in front of the
+  game stays still.
+
+## 0.3.3 (2026-12-25)
+
+- Matches no longer use loading screens as map pictures, since they have the game's
+  interface on them. A map shows the pictures in its own folder
+  (`maps\<map>\pictures` in the recordings folder), or its color when there are none.
+  Loading screens saved earlier stay on disk.
+- The top of a match page shows more of the map's picture, and in a small window the map's
+  color no longer runs under the numbers.
+
+## 0.3.2 (2026-12-25)
+
+- Resizing a layer with the slider keeps it centered; it used to grow to the right and
+  down. Layers have handles on their edges too, buttons to center them, and lines that
+  show when one is level with the middle of the video or with another layer.
+
+## 0.3.1 (2026-12-25)
+
+- The ready-made square and portrait layouts show the clock and the objectives. The kill
+  feed covered them.
+
+## 0.3.0 (2026-12-25)
+
+- Layouts have their own page. Shape, layers, images, title, banner and background are
+  edited only there, every change is saved, and Undo steps back.
+- The shape is part of the layout. There's a ready-made one for each: vertical 9:16 with
+  every part of the game's display, wide 16:9 with just the game, and square 1:1 and
+  portrait 4:5 with what they would cut off.
+- Layouts saved with 0.2 are still there. A look that was made in the editor but never
+  saved comes along as "My last edit".
+- Editing a clip only changes where it starts and ends. It's a button on every moment and
+  clip, and can add seconds for as long as the match's footage is there. The files stay
+  as they are, so a clip can always be put back.
+- The reel: pick the clips, pick a layout and create the video. The layouts are drawn over
+  your first clip. One clip on its own works the same way.
+- A layout with a title shows the name of the video, so each video gets its own.
+
+## 0.2.1 (2026-12-25)
+
+- Running a newer installer updates the app in place, from any earlier version. It no
+  longer asks whether to uninstall first, never deletes anything, and opens the app
+  again when it's done. An older installer leaves a newer app alone.
+- Uninstalling asks once more before it deletes saved layouts, the reel and the
+  highlight color. That only happens if you tick the box for it.
+
+## 0.2.0 (2026-12-25)
+
+- The clip editor packs the kill feed, health and other parts of the game's display
+  around the action in a tight grid, with no empty areas.
+- Every part of an edited clip is a layer to move, resize, reorder or hide: the game,
+  any part of the screen, a title, a banner, and your own PNG or JPEG images. A color
+  or an image goes behind them.
+- Clips and reels can be vertical, wide, square, portrait 4:5 or a size of your own.
+- Save a layout, images included, and use it on every clip and reel. One of them can
+  be the default for new clips.
+- Highlights: click the moments and clips you want and the reel builds up beside them.
+  Picked ones are outlined and numbered, and watching one has its own button. Drag to
+  change the order; changes can be undone. This replaces the separate reel page.
+- "Pick the best" fills the reel for you, where you can see and change what it picked.
+- Settings shows the version at the top.
+
+## 0.1.0 (2026-12-25)
 
 - Its own app: name, icon, settings and installer, so it sits next to Finals
   Replay and opens the same recordings.

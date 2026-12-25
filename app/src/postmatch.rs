@@ -1,6 +1,6 @@
 //! Work done on a game's footage after it ends, never mid-game: line deaths up
-//! with the death banner (see `align`), keep the map's loading-screen art
-//! for the games list, and read a ranked game's results screens again when
+//! with the death banner (see `align`), keep the map's colour for the games
+//! list, and read a ranked game's results screens again when
 //! the live reads missed them. Runs once per report (versioned), in the background
 //! while you're in menus, or when you open a game page that hasn't had it.
 
@@ -14,8 +14,6 @@ use std::path::PathBuf;
 
 /// Bump when the loading-screen grab changes, so older reports are re-checked.
 pub const ART_VERSION: u32 = 2;
-/// Loading-screen stills kept per map (different times of day and weather).
-const MAX_PER_MAP: usize = 6;
 /// The loading screen shows for a while before the match timer appears.
 const ART_LOOK_BACK_MS: i64 = 110_000;
 const ART_STEP_MS: i64 = 2_000;
@@ -65,9 +63,6 @@ pub struct Stills(Vec<Still>);
 struct Still {
     first_ms: i64,
     last_ms: i64,
-    bgra: Vec<u8>,
-    w: usize,
-    h: usize,
     rgb: [u8; 3],
 }
 
@@ -91,14 +86,14 @@ impl Stills {
             s.last_ms = t_ms;
             // Until it has faded in, a later frame is a better one.
             if t_ms - s.first_ms <= FADED_IN_MS + 1_500 {
-                (s.bgra, s.w, s.h, s.rgb) = (img.bgra.clone(), w, h, rgb);
+                s.rgb = rgb;
             }
             return;
         }
         if self.0.len() == MAX_STILLS {
             self.0.remove(0);
         }
-        self.0.push(Still { first_ms: t_ms, last_ms: t_ms, bgra: img.bgra.clone(), w, h, rgb });
+        self.0.push(Still { first_ms: t_ms, last_ms: t_ms, rgb });
     }
 
     /// The loading screen of each map in this game, one per map.
@@ -119,13 +114,12 @@ impl Stills {
         out
     }
 
-    /// Saves this game's map pictures.
+    /// Saves the colours of this game's maps.
     pub fn save(&mut self, store: &Store, s: &Session) {
         for (map, x) in self.of(s) {
-            let (px, w, h) = menu_box(x.bgra.clone(), x.w, x.h);
-            match save_art(store, &s.id, &map, &px, w, h, x.rgb) {
-                Ok(_) => log::info!("map art: {map} seen live (colour {:?})", x.rgb),
-                Err(e) => log::warn!("map art: {e:#}"),
+            match save_colour(store, &map, x.rgb) {
+                Ok(()) => log::info!("map colour: {map} seen live ({:?})", x.rgb),
+                Err(e) => log::warn!("map colour: {e:#}"),
             }
         }
         self.forget(s);
@@ -143,33 +137,15 @@ fn menu_geometry(w: usize, h: usize) -> crate::layout::Geometry {
     crate::layout::Geometry::new(&crate::layout::for_frame(crate::layout::current(), w as u32, h as u32), w as u32, h as u32)
 }
 
-/// The menu box of a frame (the loading screen's art fills it), as BGRA.
-fn menu_box(px: Vec<u8>, w: usize, h: usize) -> (Vec<u8>, usize, usize) {
-    let r = menu_geometry(w, h).rect([0.0, 0.0, 1.0, 1.0], None);
-    let x0 = ((r[0] * w as f32).round().max(0.0) as usize).min(w - 1);
-    let y0 = ((r[1] * h as f32).round().max(0.0) as usize).min(h - 1);
-    let x1 = (((r[0] + r[2]) * w as f32).round() as usize).clamp(x0 + 1, w);
-    let y1 = (((r[1] + r[3]) * h as f32).round() as usize).clamp(y0 + 1, h);
-    if (x0, y0, x1, y1) == (0, 0, w, h) {
-        return (px, w, h);
-    }
-    let mut out = Vec::with_capacity((x1 - x0) * (y1 - y0) * 4);
-    for y in y0..y1 {
-        out.extend_from_slice(&px[(y * w + x0) * 4..(y * w + x1) * 4]);
-    }
-    (out, x1 - x0, y1 - y0)
-}
-
 /// Folder name for a map ("SYS$HORIZON" keeps its $; path separators go).
 pub fn map_dir_name(map: &str) -> String {
     map.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect::<String>().trim().to_string()
 }
 
-/// One loading-screen still per round with a known map: (map, BGRA, w, h,
-/// block colour).
-fn grab_art(s: &Session, chunk_path: &dyn Fn(&str) -> PathBuf, stop: &dyn Fn() -> bool) -> Result<Vec<(String, Vec<u8>, usize, usize, [u8; 3])>> {
+/// The loading screen's block colour for each map of the game.
+fn grab_colours(s: &Session, chunk_path: &dyn Fn(&str) -> PathBuf, stop: &dyn Fn() -> bool) -> Result<Vec<(String, [u8; 3])>> {
     let chunks: Vec<_> = s.chunks.iter().map(|c| (c.clone(), chunk_path(&c.file))).filter(|(_, p)| p.exists()).collect();
-    let mut out: Vec<(String, Vec<u8>, usize, usize, [u8; 3])> = Vec::new();
+    let mut out: Vec<(String, [u8; 3])> = Vec::new();
     let mut prev_end = i64::MIN;
     for m in &s.matches {
         let Some(map) = m.map.clone().or_else(|| s.map.clone()) else { continue };
@@ -209,10 +185,9 @@ fn grab_art(s: &Session, chunk_path: &dyn Fn(&str) -> PathBuf, stop: &dyn Fn() -
         let at = (first + 2_500).min(last);
         let Some((c, p)) = chunks.iter().find(|(c, _)| c.start_ms <= at && c.end_ms > at) else { continue };
         let Ok(r) = Reader::open(p) else { continue };
-        if let Some(Some((px, w, h, rgb))) = frame_at(&r, at - c.start_ms, |f| loading_screen_colour(f).map(|rgb| (f.to_bgra(), f.w, f.h, rgb))) {
-            log::info!("map art: {map} from {} (colour {rgb:?})", s.id);
-            let (px, w, h) = menu_box(px, w, h);
-            out.push((map, px, w, h, rgb));
+        if let Some(Some(rgb)) = frame_at(&r, at - c.start_ms, loading_screen_colour) {
+            log::info!("map colour: {map} from {} ({rgb:?})", s.id);
+            out.push((map, rgb));
         }
     }
     Ok(out)
@@ -235,23 +210,13 @@ fn frame_at<R>(r: &Reader, rel_ms: i64, look: impl Fn(&FrameView) -> R) -> Optio
     }
 }
 
-fn save_art(store: &Store, session_id: &str, map: &str, bgra: &[u8], w: usize, h: usize, rgb: [u8; 3]) -> Result<PathBuf> {
-    use windows_capture::encoder::{ImageEncoder, ImageEncoderPixelFormat, ImageFormat};
+/// Keeps a map's own colour, for the games list. The loading screen itself
+/// isn't kept: it has the game's interface on it.
+fn save_colour(store: &Store, map: &str, rgb: [u8; 3]) -> Result<()> {
     let dir = store.maps_dir().join(map_dir_name(map));
     std::fs::create_dir_all(&dir)?;
-    let enc = ImageEncoder::new(ImageFormat::Jpeg, ImageEncoderPixelFormat::Bgra8)?;
-    let bytes = enc.encode(bgra, w as u32, h as u32)?;
-    let path = dir.join(format!("{session_id}.jpg"));
-    std::fs::write(&path, bytes)?;
-    // The map's own colour (the loading screen's block), for the games list.
-    let _ = std::fs::write(dir.join("colour.json"), serde_json::to_vec(&rgb)?);
-    // Keep the newest few.
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "jpg")).collect();
-    files.sort();
-    while files.len() > MAX_PER_MAP {
-        let _ = std::fs::remove_file(files.remove(0));
-    }
-    Ok(path)
+    std::fs::write(dir.join("colour.json"), serde_json::to_vec(&rgb)?)?;
+    Ok(())
 }
 
 /// Is the game's footage all on disk (the chunk after the end is written)?
@@ -313,7 +278,7 @@ pub fn read_results(s: &Session, chunk_path: &dyn Fn(&str) -> PathBuf, stop: &dy
                 let raw = std::sync::Arc::new(crate::ocr::Image { width: w as u32, height: h as u32, bgra: px });
                 let img = crate::ocr::prepare(&raw, &crate::layout::current());
                 let lines = crate::ocr::recognize_region(&ocr, &prof, &name, &def, &img)?;
-                let sigs = det.feed(&crate::types::Observation { t_ms: t, region: name.clone(), lines });
+                let sigs = det.feed(&crate::types::Observation { t_ms: t, region: name.clone(), lines, icons: Vec::new() });
                 out.extend(sigs.into_iter().filter(|s| matches!(s, Signal::Placement { .. } | Signal::RsUpdate { .. } | Signal::FinalStats { .. })));
             }
             t += RESULTS_STEP_MS;
@@ -341,9 +306,35 @@ fn apply_results(s: &mut Session, sigs: &[Signal]) -> bool {
     s.ranked != before
 }
 
+/// Reports being worked on right now. The background pass and a game page
+/// opened right after the match both ask for the work; one of them does it.
+static BUSY: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Holds one report's place in `BUSY`.
+struct Claim(String);
+
+impl Claim {
+    fn take(id: &str) -> Option<Claim> {
+        let mut busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        if busy.iter().any(|b| b == id) {
+            return None;
+        }
+        busy.push(id.to_string());
+        Some(Claim(id.to_string()))
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        BUSY.lock().unwrap_or_else(|e| e.into_inner()).retain(|b| *b != self.0);
+    }
+}
+
 /// Do the post-match work for one report. Returns the updated report when
-/// event times changed (so an open page can refresh), None otherwise.
+/// event times changed (so an open page can refresh), None otherwise, also
+/// while someone else is already doing it.
 pub fn run(store: &Store, id: &str, stop: &dyn Fn() -> bool) -> Result<Option<Session>> {
+    let Some(_claim) = Claim::take(id) else { return Ok(None) };
     let s = store.load_session(id)?;
     if !pending(&s) || !footage_ready(store, &s) {
         return Ok(None);
@@ -373,9 +364,9 @@ pub fn run(store: &Store, id: &str, stop: &dyn Fn() -> bool) -> Result<Option<Se
     }
     let mut art = s.art;
     if s.art < ART_VERSION {
-        for (map, px, w, h, rgb) in grab_art(&s, &chunk_path, stop)? {
-            if let Err(e) = save_art(store, &s.id, &map, &px, w, h, rgb) {
-                log::warn!("map art: {e:#}");
+        for (map, rgb) in grab_colours(&s, &chunk_path, stop)? {
+            if let Err(e) = save_colour(store, &map, rgb) {
+                log::warn!("map colour: {e:#}");
             }
         }
         art = ART_VERSION;
@@ -415,6 +406,15 @@ mod tests {
     use super::*;
     use crate::ocr::Image;
     use crate::session::Stats;
+
+    #[test]
+    fn one_pass_per_report_at_a_time() {
+        let first = Claim::take("2026-12-25_test").expect("free");
+        assert!(Claim::take("2026-12-25_test").is_none(), "already being worked on");
+        assert!(Claim::take("2026-12-25_other").is_some(), "another report can go on");
+        drop(first);
+        assert!(Claim::take("2026-12-25_test").is_some(), "free again");
+    }
 
     /// A 1080p frame: a red block over a picture, or a plain dark menu.
     fn frame(loading: bool, shade: u8) -> Image {
@@ -458,14 +458,22 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_seen_live_is_saved() {
+    fn a_map_keeps_its_colour_and_only_shows_clean_pictures() {
         let root = std::env::temp_dir().join(format!("vshub-art-{}", std::process::id()));
         let store = Store::new(&root).unwrap();
         let mut k = Stills::default();
         k.look(20_000, &frame(true, 186));
         k.save(&store, &game(&[(40_000, "Seoul")]));
+        let dir = store.maps_dir().join("Seoul");
+        // A loading screen kept by an earlier version.
+        std::fs::write(dir.join("2026-12-24_19-00-00.jpg"), b"x").unwrap();
         let art = store.map_art();
-        assert_eq!((art["Seoul"].images.len(), art["Seoul"].colour), (1, Some([186, 23, 68])));
+        assert_eq!((art["Seoul"].images.len(), art["Seoul"].colour), (0, Some([186, 23, 68])));
+        std::fs::create_dir_all(dir.join("pictures")).unwrap();
+        for f in ["day.png", "night.JPG", "sources.txt"] {
+            std::fs::write(dir.join("pictures").join(f), b"x").unwrap();
+        }
+        assert_eq!(store.map_art()["Seoul"].images.len(), 2);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

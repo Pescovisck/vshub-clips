@@ -2,7 +2,7 @@
 
 Clips, replays and stats for THE FINALS, from [Versus Hub](https://vshub.io).
 
-**Early development.** Version 0.1 opens the recordings
+**Early development.** VSHUB Clips opens the recordings
 [Finals Replay](https://github.com/QuentinSoftpaw/finals-replay) made and keeps
 adding to them. If Finals Replay is running, it stays the recorder and VSHUB
 Clips only shows its games; otherwise VSHUB Clips records. It has its own
@@ -32,6 +32,8 @@ at, since it happens with the pre-processed frames while you're playing. The app
 records first and works out what happened as it goes.
 
 Written in Rust on native Windows APIs. No Python, Node, ffmpeg or OCR models are bundled.
+The one model in it is small (3 MB): Google's [YAMNet](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet)
+(Apache 2.0), cut down to the sounds a voice makes, which hears when you laugh or shout.
 
 ![Games list](docs/screenshots/dashboard.png)
 
@@ -90,7 +92,8 @@ Settings, or in Windows' Startup apps. Uninstall from Settings → Apps.
 
 New versions show as an **Update** button in the top bar. One click downloads
 the signed installer, closes the app cleanly and starts the new version. It
-waits while a game is being recorded, and checking can be turned off in Settings.
+waits until THE FINALS is closed and no video is being saved, and checking can be
+turned off in Settings.
 
 Requires Windows 11 (Windows 10 is untested) with the English language pack (for Windows' built-in
 text recognition) and WebView2 (included with Windows 11).
@@ -103,7 +106,9 @@ text recognition) and WebView2 (included with Windows 11).
 | Games to record | All | All, ranked only, or a custom set of modes |
 | Storage limit | 40 GB | |
 | Recordings folder | `%USERPROFILE%\Videos\Finals Replay` | |
-| Game audio | On | System audio (no microphone) |
+| Game audio | On | System audio |
+| Microphone | Off | Mixed into the recording |
+| Find when you laugh or shout | On | Only with the microphone on. Listens on your PC and keeps only the times |
 | Check for new versions | On | Asks GitHub for the latest release at launch and every 6 hours |
 | Capture engine | Hardware | Standard is the fallback, and is used automatically if Hardware fails or its footage doesn't play back on your graphics card |
 
@@ -144,20 +149,39 @@ cd app
 cargo build --release
 ```
 
+Publishing to YouTube stays hidden in a build without a Google client id: see
+[docs/youtube.md](docs/youtube.md).
+
 This produces `app\target\release\finals-replay.exe` (runs portable) and the
 `hud-replay` developer tool. `app\ship.ps1 -Notes "..."` builds and drops a
 side-by-side build in `dist\builds\<time>\`; add `-Installer` to build the
 installer too (needs the Tauri CLI: `cargo install tauri-cli --version "^2"`).
 
-Releases: bump the version in `app/Cargo.toml` and `app/tauri.conf.json`, then
-push a matching tag (`git tag v0.3.0`, then `git push origin v0.3.0`). GitHub
-Actions builds the installer, signs it for the updater and attaches it with
-`latest.json` to a draft release. Installed apps are offered the update once the
-release is published. Signing needs the private key: locally at
-`%USERPROFILE%\.tauri\finals-replay.key`, and on GitHub as the
-`TAURI_SIGNING_PRIVATE_KEY` repository secret.
+Versions: every build that's handed out has its own number. The middle number
+goes up for new features (0.2.0 to 0.3.0), the last one for fixes and small
+changes (0.2.0 to 0.2.1), and 1.0.0 is the first public release. For a new
+version, change it in `app/Cargo.toml`, `app/Cargo.lock` and
+`app/tauri.conf.json`, add its section to `CHANGELOG.md`, and once the build is
+handed out tag its commit (`git tag v0.2.0`).
 
-Tests: `cargo test --lib` in `app`.
+Tests: run `cargo test --lib` in `app` on a Windows PC before handing out a
+version and before merging. GitHub Actions is for release builds; the Test and
+Installer workflows are only started by hand.
+
+### Releases
+
+When a new version reaches `main`, GitHub builds its installer and publishes it
+under Releases with its changes from `CHANGELOG.md`. That happens once per
+version; a version that already has a release isn't built again. If a build
+fails, run the Release workflow by hand on `main`.
+
+In-app updates are on because `app/tauri.conf.json` has the public half of a
+signing key. `app/tools/new-update-key.ps1` makes the key, once, on the owner's
+PC. The private half goes into the repository secret `TAURI_SIGNING_PRIVATE_KEY`
+and nowhere else, except a safe backup: installed apps only accept updates
+signed with it. From then on every release is signed and checked before it's
+published, and publishing it offers it to installed apps. They read it without
+an account, so the repository in `plugins.updater.endpoints` has to be public.
 
 ## Developer tools
 

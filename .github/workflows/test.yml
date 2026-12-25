@@ -1,12 +1,10 @@
-# Runs the library unit tests (pure-logic modules in finals_core) on every
-# push to main and every pull request. The crate links Windows APIs, so it needs a Windows
-# runner even though the tests themselves don't touch the OS.
+# Runs the library unit tests (pure-logic modules in finals_core). The crate
+# links Windows APIs, so it needs a Windows runner even though the tests
+# themselves don't touch the OS. Only by hand: Windows minutes add up, so tests
+# run on a PC before each version and merge (see "Tests" in the README).
 name: Test
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -14,7 +12,7 @@ permissions:
 
 # A newer push to the same branch or PR cancels the run still in progress.
 concurrency:
-  group: test-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: test-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

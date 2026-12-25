@@ -51,6 +51,9 @@ pub struct RulesDef {
     pub revive_popup_exclude: Vec<String>,
     pub death_screen: Vec<String>,
     pub death_screen_regions: Vec<String>,
+    /// The bottom bar when nobody else did it.
+    #[serde(default)]
+    pub death_self: Vec<String>,
     pub death_killer_pattern: String,
     /// Where the death screen's "ELIMINATED BY <name>" card sits (x, y, w, h,
     /// fractions of the screen). Its heading often isn't read, but the name is.
@@ -124,6 +127,7 @@ pub struct HudProfile {
     pub revive_popup: Vec<Regex>,
     pub revive_popup_exclude: Vec<Regex>,
     pub death_screen: Vec<Regex>,
+    pub death_self: Vec<Regex>,
     pub death_killer: Regex,
     pub match_timer: Regex,
     pub round_banner: Vec<Regex>,
@@ -162,6 +166,7 @@ impl HudProfile {
             revive_popup: res(&r.revive_popup)?,
             revive_popup_exclude: res(&r.revive_popup_exclude)?,
             death_screen: res(&r.death_screen)?,
+            death_self: res(&r.death_self)?,
             death_killer: re(&r.death_killer_pattern)?,
             match_timer: re(&r.match_timer)?,
             round_banner: res(&r.round_banner)?,
@@ -218,5 +223,12 @@ mod tests {
         assert!(any_match(&p.elim_popup, "ELIMINATED SOMEGUY"));
         assert!(any_match(&p.elim_popup_exclude, "ELIMINATED BY SOMEGUY"));
         assert!(any_match(&p.death_screen, "ELIMINATED BY SOMEGUY"));
+        // As the bar's slanted letters are really read (2026-12-21).
+        for s in ["ELIMINATED SELF", "ELIMINATfDSf1F", "fliMINATfDSfLF", "filMINATfDSfLF", "filMWATfDSfLF", "fillWINATfDSf1F", "fillWWATfDSfLF"] {
+            assert!(any_match(&p.death_self, s) && any_match(&p.death_self, &s.to_uppercase()), "{s}");
+        }
+        for s in ["ELIMINATED W: SELFISH", "ELIMINATED SELFISH", "ELIMINATED BY SELF", "ELIMINATED VERT", "ELIMINATEDBV.• SELF"] {
+            assert!(!any_match(&p.death_self, s), "{s}");
+        }
     }
 }

@@ -1,23 +1,66 @@
-# Push a version tag (v0.1.0, v0.2.0-beta.1, ...) to build the Windows
-# installer and attach it to a draft GitHub release, with the signed
-# latest.json the app's updater reads. Installed apps see the update once
-# the release is published (prereleases are never offered).
+# Builds the installer of each new version and publishes it on the Releases
+# page with its changes from CHANGELOG.md. Starts when a new version reaches
+# main (app/tauri.conf.json changes there), or by hand on main. A version that
+# already has a release is never built again, so it costs Windows minutes once
+# per version. Tests run on a PC, before the merge.
 #
-# Needs the repository secret TAURI_SIGNING_PRIVATE_KEY: the contents of the
-# private key matching the pubkey in app/tauri.conf.json.
+# Once tauri.conf.json has the public signing key, the installer is signed and
+# latest.json goes with it: publishing then offers the version to installed
+# apps. That needs the repository secret TAURI_SIGNING_PRIVATE_KEY (and
+# TAURI_SIGNING_PRIVATE_KEY_PASSWORD if the key has one). See "Releases" in the
+# README.
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths: [app/tauri.conf.json]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release
 
 jobs:
+  # On Linux, where a minute costs less: is there anything to build?
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build: ${{ steps.version.outputs.build }}
+      sign: ${{ steps.version.outputs.sign }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          version=$(node app/tools/release.mjs check)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .tag_name')
+          if grep -qxF "v$version" <<< "$releases"; then
+            echo "::notice::$version already has a release, nothing to build"
+            exit
+          fi
+          sign=$(jq -r '.plugins.updater.pubkey != ""' app/tauri.conf.json)
+          if [ "$sign" = true ] && [ "$HAS_KEY" != true ]; then
+            echo "::error::updates are on, but the secret TAURI_SIGNING_PRIVATE_KEY is missing"
+            exit 1
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
+          echo "sign=$sign" >> "$GITHUB_OUTPUT"
+
   windows:
+    needs: check
+    if: needs.check.outputs.build == 'true'
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -32,43 +75,26 @@ jobs:
           node-version: 22
 
       - name: Build installer
+        if: needs.check.outputs.sign != 'true'
+        working-directory: app
+        run: npx --yes "@tauri-apps/cli@^2" build
+
+      - name: Build signed installer
+        if: needs.check.outputs.sign == 'true'
         working-directory: app
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npx --yes @tauri-apps/cli@^2 build
+        run: npx --yes "@tauri-apps/cli@^2" build --config signed.conf.json
 
-      # GitHub turns spaces in asset names into dots; name the files that way
-      # up front so latest.json's URL matches the uploaded asset.
-      - name: Update manifest
-        shell: pwsh
+      # The release only shows once its files are uploaded, so an installed app
+      # never finds half of one.
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
         run: |
-          $version = (Get-Content app/tauri.conf.json -Raw | ConvertFrom-Json).version
-          $tag = "${{ github.ref_name }}"
-          if ($tag -ne "v$version") { throw "tag $tag doesn't match app version $version" }
-          $out = New-Item -ItemType Directory -Force release
-          $exe = Get-ChildItem app/target/release/bundle/nsis/*_${version}_x64-setup.exe | Select-Object -First 1
-          $name = $exe.Name -replace ' ', '.'
-          Copy-Item $exe.FullName (Join-Path $out $name)
-          $sig = Get-Content -Raw -LiteralPath "$($exe.FullName).sig"
-          $manifest = [ordered]@{
-            version   = $version
-            notes     = ""
-            pub_date  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-            platforms = [ordered]@{
-              "windows-x86_64" = [ordered]@{
-                signature = $sig.Trim()
-                url       = "https://github.com/${{ github.repository }}/releases/download/$tag/$name"
-              }
-            }
-          }
-          $manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8NoBOM (Join-Path $out latest.json)
-          Get-ChildItem $out
-
-      - name: Draft release
-        uses: softprops/action-gh-release@v2
-        with:
-          draft: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          generate_release_notes: true
-          files: release/*
+          node app/tools/release.mjs files release
+          node app/tools/release.mjs notes > notes.md
+          gh release create "v$VERSION" release/* --target "$GITHUB_SHA" --title "VSHUB Clips $VERSION" --notes-file notes.md
