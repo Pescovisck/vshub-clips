@@ -5,7 +5,7 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
-## 0.7.0 (2026-12-25)
+## 0.8.0 (2026-12-25)
 
 - Highlights from your voice: with your microphone in the recording, the app hears when you
   laugh or shout and adds what led up to it to your highlights, at most three a match. When
