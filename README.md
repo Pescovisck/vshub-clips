@@ -2,7 +2,7 @@
 
 Clips, replays and stats for THE FINALS, from [Versus Hub](https://vshub.io).
 
-**Early development.** Version 0.1 opens the recordings
+**Early development.** VSHUB Clips opens the recordings
 [Finals Replay](https://github.com/QuentinSoftpaw/finals-replay) made and keeps
 adding to them. If Finals Replay is running, it stays the recorder and VSHUB
 Clips only shows its games; otherwise VSHUB Clips records. It has its own
@@ -149,13 +149,18 @@ This produces `app\target\release\finals-replay.exe` (runs portable) and the
 side-by-side build in `dist\builds\<time>\`; add `-Installer` to build the
 installer too (needs the Tauri CLI: `cargo install tauri-cli --version "^2"`).
 
-Releases: bump the version in `app/Cargo.toml` and `app/tauri.conf.json`, then
-push a matching tag (`git tag v0.3.0`, then `git push origin v0.3.0`). GitHub
-Actions builds the installer, signs it for the updater and attaches it with
-`latest.json` to a draft release. Installed apps are offered the update once the
-release is published. Signing needs the private key: locally at
-`%USERPROFILE%\.tauri\finals-replay.key`, and on GitHub as the
-`TAURI_SIGNING_PRIVATE_KEY` repository secret.
+Versions: every build that's handed out has its own number. The middle number
+goes up for new features (0.2.0 to 0.3.0), the last one for fixes and small
+changes (0.2.0 to 0.2.1), and 1.0.0 is the first public release. For a new
+version, change it in `app/Cargo.toml`, `app/Cargo.lock` and
+`app/tauri.conf.json`, add its section to `CHANGELOG.md`, and once the build is
+handed out tag its commit (`git tag v0.2.0`).
+
+Releases: run the Release workflow by hand on a version's tag. It builds the
+installer, signs it for the updater and attaches it with `latest.json` to a draft
+release. Installed apps are offered the update once the release is published.
+Signing needs the private key: locally at `%USERPROFILE%\.tauri\finals-replay.key`,
+and on GitHub as the `TAURI_SIGNING_PRIVATE_KEY` repository secret.
 
 Tests: `cargo test --lib` in `app`.
 

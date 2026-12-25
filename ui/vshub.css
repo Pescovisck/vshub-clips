@@ -332,3 +332,7 @@ body:has(#clips-page) #toast { right: auto; left: 24px; }
 .colours .co-hub { width: 52px; background: linear-gradient(114deg, #3822FF 0 46%, #FFE600 46% 64%, #22FF98 64% 82%, #FF5722 82%); }
 .colours [aria-checked=true], .colours input.on { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px #fff; }
 .colours :focus-visible { outline: 2px solid var(--pick); outline-offset: 5px; }
+
+/* ---------- settings ---------- */
+.sc-head { display: flex; align-items: baseline; gap: 14px; }
+.sc-head .ver { color: var(--muted); }

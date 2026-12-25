@@ -2359,7 +2359,7 @@ async function renderSettings() {
         ${row(key("Overhead", "About 11 min in game"), `<button class="btn" id="run-overhead">Measure overhead</button>`)}
       </div>`),
   ];
-  setPage(`<div class="page sc"><div class="sc-head"><h1>Settings</h1></div>
+  setPage(`<div class="page sc"><div class="sc-head"><h1>Settings</h1><span class="ver"></span></div>
     <nav class="sidx" aria-label="Settings sections"><div class="sidx-in" id="sidx">${[["rec", "Recording"], ["audio", "Audio"], ["storage", "Storage"], ["reports", "Reports"], ["app", "App"], ["adv", "Advanced"]].map(([id, l], i) => `<a href="#s-${id}" class="${i ? "" : "on"}">${l}</a>`).join("")}<span class="ind" id="sidx-ind"></span></div><span class="saved-tag" id="saved" role="status"></span></nav>
     ${state.records ? "" : `<div class="banner"><div><b>Finals Replay is running, so it does the recording.</b> <span class="sub">VSHUB Clips shows its games and leaves its settings alone. To record with VSHUB Clips and the settings here, close Finals Replay and open VSHUB Clips again.</span></div></div>`}
     ${sections.join("")}</div>`);
@@ -2511,7 +2511,7 @@ async function renderSettings() {
   };
 
   $("#kofi-full").onclick = () => invoke("open_support").catch(() => {});
-  invoke("app_version").then((v) => { if (v && $("#f-version")) $("#f-version").textContent = `Version ${v}`; }).catch(() => {});
+  invoke("app_version").then((v) => { $$("#f-version, .sc-head .ver").forEach((e) => (e.textContent = `Version ${v}`)); }).catch(() => {});
   $("#check-update").onclick = async (e) => {
     const b = e.currentTarget; b.disabled = true;
     try { const u = await invoke("check_update"); setUpdate(u); if (u) showUpdate(); else toast("VSHUB Clips is up to date."); }
@@ -2743,7 +2743,7 @@ var MockBackend = (() => {
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
         case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;
-        case "app_version": return "0.2.0";
+        case "app_version": return "0.2.0-dev";
         case "mic_test_start": mockMic = { volume: args.volume, t0: performance.now() }; return null;
         case "mic_test_stop": mockMic = null; return null;
         case "mic_test_volume": if (mockMic) mockMic.volume = args.volume; return null;
