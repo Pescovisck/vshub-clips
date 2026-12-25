@@ -526,7 +526,7 @@ function renderEditor() {
     $$("[data-col]", el).forEach((b) => (b.onclick = () => { l.colour = b.dataset.col; changed(); side(); }));
     const on = (sel, ev, f) => { const x = $(sel, el); if (x) x[ev] = f; };
     const sized = () => { const n = ["#ed-w", "#ed-hh"].map((q) => Math.round(Math.max(ED_SIDES[0], Math.min(ED_SIDES[1], +$(q).value || 1080)) / 2) * 2); if (n[0] * n[1] > ED_MOST) { n[1] = Math.floor(ED_MOST / n[0] / 2) * 2; toast(`${n[0]} x ${n[1]} is the most a video this wide can have.`); }
-      l.size = n; ed.sel = null; changed(); setTimeout(() => { const at = document.activeElement?.id; side(); if (at) document.getElementById(at)?.focus(); }); };
+      l.size = n; ed.sel = null; changed(); setTimeout(() => { const at = document.activeElement?.id; side(); const now = at && document.getElementById(at); if (now) { now.focus(); if (now.type === "number" || now.type === "text") now.select(); } }); };
     on("#ed-w", "onchange", sized); on("#ed-hh", "onchange", sized);
     on("#ed-col", "oninput", (e) => { l.colour = e.target.value; changed(); });
     on("#ed-bcol", "oninput", (e) => { l.back.colour = e.target.value; changed(); });
