@@ -436,19 +436,19 @@ function renderPill() {
 }
 
 // ------------------------------------------------------------- routing
-const ROUTES = [["#/settings", "settings"], ["#/ranked", "stats"], ["#/stats", "stats"], ["#/highlights", "highlights"], ["#/edit", "highlights"], ["#/reel", "highlights"], ["#/community", "community"], ["#/matches", "matches"], ["#/game", "matches"]];
+const ROUTES = [["#/settings", "settings"], ["#/ranked", "stats"], ["#/stats", "stats"], ["#/highlights", "highlights"], ["#/reel", "highlights"], ["#/layouts", "layouts"], ["#/community", "community"], ["#/matches", "matches"], ["#/game", "matches"]];
 function route() {
   const h = location.hash || "#/";
   const at = ROUTES.find(([p]) => h.startsWith(p))?.[1] || "tonight";
   $$(".topbar [data-route]").forEach((a) => { const on = a.dataset.route === at; a.classList.toggle("active", on); if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
   const m = h.match(/^#\/game\/([^/?]+)/);
   if (m) return renderReport(decodeURIComponent(m[1]));
-  if (h.startsWith("#/edit")) return renderEditor();
   switch (at) {
     case "settings": return renderSettings();
     case "stats": return renderStats(h.startsWith("#/ranked") ? "rank" : h.slice(8).replace(/[/?].*/, ""));
     case "matches": return renderMatches();
     case "highlights": return renderHighlights();
+    case "layouts": return renderLayouts();
     case "community": return renderCommunity();
     default: return renderTonight();
   }
@@ -639,11 +639,12 @@ async function renderHighlights() {
 }
 // The best moments of recent matches, the newest play session first.
 function paintMoments(all = false) {
+  paintMoments.again = () => paintMoments(all);
   const el = $("#moments"); if (!el) return;
   const groups = playSessions(state.sessions || []).filter((g) => momentsOf(g).length);
   if (!groups.length) { el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Your best moments show up here after a match: multiple elims, team wipes, paybacks and wins.</p></div></div>`; return; }
   const shown = groups.slice(0, all ? groups.length : 2);
-  el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Click the ones you want in your reel. Watch one to trim or edit it.</p></div></div>` + shown.map((g, i) => `<section class="night" data-g="${i}"><div class="night-h"><h2>${esc(sessionName(g).day)}</h2><span class="sub">${plural(momentsOf(g).length, "moment")}</span>${bestOf(g).length > 1 ? `<button class="btn small" data-best="${i}">Pick the best ${bestOf(g).length}</button>` : ""}</div><div class="clip-grid"></div></section>`).join("")
+  el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Click the ones you want in your reel, pick a layout and create the video.</p></div></div>` + shown.map((g, i) => `<section class="night" data-g="${i}"><div class="night-h"><h2>${esc(sessionName(g).day)}</h2><span class="sub">${plural(momentsOf(g).length, "moment")}</span>${bestOf(g).length > 1 ? `<button class="btn small" data-best="${i}">Pick the best ${bestOf(g).length}</button>` : ""}</div><div class="clip-grid"></div></section>`).join("")
     + (groups.length > shown.length ? `<div class="row more"><button class="btn" id="mo-more">Show older moments</button></div>` : "");
   shown.forEach((g, i) => {
     const grid = $(`[data-g="${i}"] .clip-grid`, el), list = momentsOf(g).sort((a, b) => b.score - a.score);
@@ -663,29 +664,32 @@ async function loadClips() {
   $("#clips-sum").textContent = list.length ? `${plural(list.length, "clip")}, ${gb(list.reduce((n, c) => n + c.bytes, 0))}.` : "";
   grid.innerHTML = list.map((c) => {
     const w = when(c.at_ms);
-    return pickCard(clipItem(c), c.length_ms == null ? "" : stillTag(c.path, Math.min(2000, c.length_ms / 2)), c.length_ms, c.title, [`${c.map ? mapLook(c.map).title + ", " : ""}${w.day} ${w.time}`]);
+    return pickCard(clipItem(c), c.length_ms == null ? "" : stillTag(c.path, Math.min(2000, c.length_ms / 2)), c.length_ms == null ? null : itemMs(clipItem(c)), c.title, [`${c.map ? mapLook(c.map).title + ", " : ""}${w.day} ${w.time}`]);
   }).join("") || `<section class="soon"><p>No clips yet. Open a match and press C to cut one.</p><div class="row"><a class="btn primary" href="#/matches">Pick a match</a></div></section>`;
   wirePicks(grid, list.map(clipItem), (i) => playClip(state.clips[i]));
 }
 // A saved clip as a part of a reel; null if its file can't be read.
-const clipItem = (c) => (c.length_ms == null ? null : { key: c.path, mode: clipMatch(c)?.mode, path: c.path, from: 0, to: c.length_ms, name: c.title, why: [c.map && mapLook(c.map).title, "Your clip"].filter(Boolean).join(", "), still: c.path, stillMs: Math.min(2000, c.length_ms / 2) });
+const clipItem = (c) => (c.length_ms == null ? null : withCut({ key: c.path, mode: clipMatch(c)?.mode, path: c.path, from: 0, to: c.length_ms, name: c.title, why: [c.map && mapLook(c.map).title, "Your clip"].filter(Boolean).join(", "), still: c.path, stillMs: Math.min(2000, c.length_ms / 2) }));
 function closeClip() {
   const box = $("#clip-now"); if (!box) return;
   // Lets go of the file, so it can be renamed or deleted.
+  if (box._film) { box._film.destroy(); box._film = null; }
   const v = $("video", box); if (v) { v.pause(); v.removeAttribute("src"); v.load(); }
   box.innerHTML = ""; if (box.open) box.close();
 }
-function playClip(c, at = 0, play = true) {
+async function playClip(c, at = 0, play = true) {
+  const item = clipItem(c), long = item?.id ? await footageOf(item.id, item.from, item.to) : []; // made longer than its file
+  const box = $("#clip-now"); if (!box) return;
   closeClip();
-  const box = $("#clip-now"), w = when(c.at_ms), m = clipMatch(c);
-  box.innerHTML = `<video controls playsinline src="${esc(fileSrc(c.path))}"></video>
+  const w = when(c.at_ms), m = clipMatch(c), part = item && !item.id && itemMs(item) < c.length_ms - 1 ? `#t=${item.from / 1000},${item.to / 1000}` : "";
+  box.innerHTML = `${long.length ? `<div class="cn-v"></div>` : `<video controls playsinline src="${esc(fileSrc(c.path) + part)}"></video>`}
     <div class="cn-b"><form id="cn-form"><input id="cn-title" type="text" maxlength="60" value="${esc(c.title)}" aria-label="Clip title"><button class="btn primary" id="cn-save" hidden>Rename</button></form>
-      <p>${c.map ? esc(mapLook(c.map).title) + ", " : ""}${w.day} ${w.time}. ${c.length_ms == null ? "" : clock(c.length_ms) + ", "}${gb(c.bytes)}.</p>
+      <p>${c.map ? esc(mapLook(c.map).title) + ", " : ""}${w.day} ${w.time}. ${item ? clock(itemMs(item)) + ", " : ""}${gb(c.bytes)}.</p>
       <div class="row">${c.length_ms == null ? "" : `<button class="btn" id="cn-edit">Edit</button><button class="btn" id="cn-reel" data-key="${esc(c.path)}"></button>`}${m ? `<a class="btn" href="#/game/${encodeURIComponent(m.id)}">Open the match</a>` : ""}<button class="btn" id="cn-show">Show in folder</button><button class="btn" id="cn-del">Delete</button><button class="btn" id="cn-close">Close</button></div></div>`;
-  const v = $("video", box);
+  const seek = long.length ? clipPlayer($(".cn-v", box), long, item.from, item.to) : null, v = $("video", box);
   viewerSound(v);
-  if (at) v.currentTime = at;
-  if (play) v.play().catch(() => {});
+  if (seek) seek(item.from, play);
+  else { if (at) v.currentTime = at; if (play) v.play().catch(() => {}); }
   v.onerror = () => { if (v.getAttribute("src") && !$(".cn-bad", box)) v.insertAdjacentHTML("afterend", `<p class="cn-bad">This clip can't be played. The file may be damaged or gone.</p>`); };
   const title = $("#cn-title"), save = $("#cn-save");
   title.oninput = () => (save.hidden = !title.value.trim() || title.value.trim() === c.title);
@@ -699,17 +703,17 @@ function playClip(c, at = 0, play = true) {
     try { path = await invoke("rename_clip", { path, title: name }); } catch (err) { toast(esc(err)); }
     await loadClips();
     const now = state.clips.find((x) => clipName(x.path) === clipName(path));
-    if (now) reelClip(c.path, now);
+    if (now) clipMoved(c.path, now);
     if (now && $("#clip-now")) playClip(now, t, going);
   };
   $("#cn-show").onclick = () => invoke("reveal_file", { path: c.path }).catch((e) => toast(esc(e)));
   $("#cn-close").onclick = closeClip;
   if ($("#cn-reel")) $("#cn-reel").onclick = () => toggleReel(clipItem(c));
-  if ($("#cn-edit")) $("#cn-edit").onclick = () => openEditor({ path: c.path, name: c.title, title: c.title, mode: m?.mode, where: c.map ? mapLook(c.map).title : "", chunks: [{ path: c.path, start_ms: 0, end_ms: c.length_ms }], in: 0, out: c.length_ms, back: "#/highlights" });
+  if ($("#cn-edit")) $("#cn-edit").onclick = () => editClip(item);
   $("#cn-del").onclick = async () => {
     if (!confirm(`Delete "${c.title}"? It goes to the Recycle Bin.`)) return;
     closeClip();
-    try { await invoke("delete_clip", { path: c.path }); reelClip(c.path); toast("Clip moved to the Recycle Bin."); } catch (err) { toast(esc(err)); }
+    try { await invoke("delete_clip", { path: c.path }); clipMoved(c.path); toast("Clip moved to the Recycle Bin."); } catch (err) { toast(esc(err)); }
     loadClips();
   };
   markPicks(); box.showModal(); v.focus();
@@ -1028,7 +1032,7 @@ function makeClipTool(r, { origin, pct, items }) {
       .map((e) => `<span class="ti ${e.kind}" style="left:${x(e.t_ms)}%;color:${teamRgb(e.team)}" title="${clock(e.t_ms - origin)} ${e.kind}${e.detail ? " · " + esc(e.detail) : ""}"></span>`).join("");
   }
   function head(abs) {
-    const h = $(".ct-head", box()); if (!h || abs == null) return;
+    const h = box() && $(".ct-head", box()); if (!h || abs == null) return;
     h.hidden = abs < win[0] || abs > win[1]; h.style.left = x(abs) + "%";
   }
   // Moves one end, keeping the clip long enough and inside the footage.
@@ -1061,10 +1065,9 @@ function makeClipTool(r, { origin, pct, items }) {
         <input type="text" id="ct-title" maxlength="60" placeholder="Name this clip" aria-label="Clip name" value="${esc(c.title)}"/>
         <button class="btn small ghost" id="ct-x">Cancel</button>
         <button class="btn small" id="ct-reel">Add to reel</button>
-        <button class="btn small" id="ct-edit" title="Vertical or wide, with a title and images">Edit</button>
         <button class="btn small primary" id="ct-save" ${state.exporting ? "disabled" : ""}>${clipLabel()}</button>
       </div>
-      <div class="note">Saving copies the original quality. To do that quickly, a clip can start up to 2 seconds before the point you pick. Edit cuts exactly there, and can make the clip vertical.</div>`;
+      <div class="note">Saving copies the original quality. To do that quickly, a clip can start up to 2 seconds before the point you pick. Videos you create from the reel are cut exactly.</div>`;
     const strip = $(".ct-strip", el);
     const at = (ev) => { const b = strip.getBoundingClientRect(); return win[0] + ((ev.clientX - b.left) / b.width) * (win[1] - win[0]); };
     strip.onclick = (ev) => { if (!ev.target.closest(".ct-h")) { preview = false; footage.seek(at(ev)); } };
@@ -1094,13 +1097,12 @@ function makeClipTool(r, { origin, pct, items }) {
       const mid = chunks.find((k) => k.end_ms > (c.in + c.out) / 2) || chunks[0];
       addToReel({ key: `${s.id}@${Math.round(c.in)}-${Math.round(c.out)}`, id: s.id, mode: s.mode, from: c.in, to: c.out, name: c.title.trim() || "Your clip", why: [s.map && mapLook(s.map).title, `from ${clock(c.in - origin)}`].filter(Boolean).join(", "), still: mid.path, stillMs: Math.max(0, (c.in + c.out) / 2 - mid.start_ms) });
     };
-    $("#ct-edit").onclick = () => openEditor({ id: s.id, name: c.title, title: c.title, mode: s.mode, where: [s.map && mapLook(s.map).title, clock(c.in - origin)].filter(Boolean).join(", "), chunks, in: c.in, out: c.out, back: `#/game/${encodeURIComponent(s.id)}` });
     rewindow();
   }
   async function save() {
     if (state.exporting) return;
     const c = r.clip, b = $("#ct-save");
-    state.exporting = { id: s.id, clip: true, p: 0 }; b.disabled = true; b.textContent = clipLabel();
+    state.exporting = { id: s.id, clip: true, p: 0, from: { id: s.id, to: Math.round(c.out) } }; b.disabled = true; b.textContent = clipLabel();
     try { await invoke("export_clip", { id: s.id, fromMs: Math.round(c.in), toMs: Math.round(c.out), title: c.title }); }
     catch (e) { state.exporting = null; b.disabled = false; b.textContent = clipLabel(); toast(esc(e)); }
   }
@@ -1140,8 +1142,6 @@ async function renderReport(id) {
   clearTimeout(slow);
   const prev = state.report && state.report.view.session.id === id ? state.report : null;
   state.report = { view, matchIdx: prev ? prev.matchIdx : (view.session.matches.length === 1 ? 0 : -1), filter: prev && prev.filter === "team" ? "team" : "key", tab: prev ? prev.tab : "replay" };
-  // Back from the editor: the same part of the match is still picked.
-  if (state.edit?.id === id) { state.report.tab = "replay"; state.report.clip = { in: state.edit.in, out: state.edit.out, title: state.edit.title }; state.edit = null; }
   // From a highlight: the match opens with it picked.
   const picked = state.pick?.id === id ? state.pick : null; state.pick = null;
   if (picked) { state.report.tab = "replay"; state.report.matchIdx = view.session.matches.length === 1 ? 0 : -1; state.report.clip = { in: picked.in, out: picked.out, title: picked.title }; }
@@ -2651,17 +2651,18 @@ async function boot() {
   // Exporting a game as one video: progress on its button, then a toast.
   listen("export", (e) => {
     const ev = e.payload, btn = $("#export-btn");
-    const done = ev.path != null || ev.error != null;
+    const done = ev.path != null || ev.error != null, made = state.exporting;
     state.exporting = done ? null : { ...state.exporting, id: ev.id, clip: ev.clip, p: ev.progress };
-    edSaving(); reelSaving();
+    reelSaving();
+    if (ev.path && made?.from) clipSaved(ev.path, made.from);
     if (btn && btn.dataset.id === ev.id) { btn.textContent = exportLabel(ev.id); btn.disabled = !done; }
     const cb = $("#ct-save"); if (cb) { cb.textContent = clipLabel(); cb.disabled = !done; }
     if (ev.path) {
-      toast(`${ev.clip ? "Clip" : "Video"} saved. ${ev.clip ? '<a class="btn small primary" href="#/highlights">See your clips</a> ' : ""}<button class="btn small ${ev.clip ? "" : "primary"}" id="export-show">Show in folder</button>`, 15000);
+      toast(`${ev.clip && !made?.reel ? "Clip" : "Video"} saved. ${ev.clip ? '<a class="btn small primary" href="#/highlights">See your clips</a> ' : ""}<button class="btn small ${ev.clip ? "" : "primary"}" id="export-show">Show in folder</button>`, 15000);
       if (ev.clip) loadClips();
       const b = $("#export-show"); if (b) b.onclick = () => invoke("reveal_file", { path: ev.path });
     } else if (ev.error === "cancelled") toast("Stopped. Nothing was saved.");
-    else if (ev.error) toast(`Couldn't save the ${ev.clip ? "clip" : "video"}: ${esc(ev.error)}`, 10000);
+    else if (ev.error) toast(`Couldn't save the ${ev.clip && !made?.reel ? "clip" : "video"}: ${esc(ev.error)}`, 10000);
   });
   listen("session-saved", (e) => {
     const id = e.payload;
@@ -2743,7 +2744,7 @@ var MockBackend = (() => {
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
         case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;
-        case "app_version": return "0.2.1-dev";
+        case "app_version": return "0.3.0-dev";
         case "mic_test_start": mockMic = { volume: args.volume, t0: performance.now() }; return null;
         case "mic_test_stop": mockMic = null; return null;
         case "mic_test_volume": if (mockMic) mockMic.volume = args.volume; return null;

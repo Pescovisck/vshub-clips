@@ -14,7 +14,7 @@ for (let i = 0; !page; i++) {
   page = browser.contexts().flatMap((c) => c.pages())[0];
   if (!page) { if (i > 60) throw new Error("the app never opened its page"); await new Promise((ok) => setTimeout(ok, 1000)); }
 }
-await page.waitForFunction(() => typeof newLook === "function" && document.querySelector("#app")?.childElementCount, null, { timeout: 60000 });
+await page.waitForFunction(() => (typeof newLook === "function" || typeof renderLayouts === "function") && document.querySelector("#app")?.childElementCount, null, { timeout: 60000 });
 
 const said = await page.evaluate(async (what) => {
   const src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -36,10 +36,13 @@ const said = await page.evaluate(async (what) => {
   const bad = [], want = (name, ok) => { if (!ok) bad.push(name); };
   want("highlight color", localStorage.getItem("vs.colour") === "#FF5722");
   want("reel", JSON.parse(localStorage.getItem("vs.reel") || "{}").title === "Kept reel");
-  if (localStorage.getItem("test.layout")) want("saved layout, and that it's the default", edStore.first === "My channel" && edSaved("My channel")?.look.images[0]?.src === src);
-  const look = newLook();
-  want("banner in the editor", look.banner && look.bannerText === "Kestrel Cup");
-  want("image in the editor", look.images[0]?.src === src);
+  // Since 0.3 layouts are on their own page. What 0.1 had made in the editor
+  // without a name comes along as one.
+  const layout = layoutOf(localStorage.getItem("test.layout") ? "My channel" : "last"), look = layout?.look;
+  want("saved layout, and that the reel uses it", layout && reelLayout() === layout);
+  want("banner in the layout", look?.banner && look.bannerText === "Kestrel Cup");
+  want("image in the layout", look?.images[0]?.src === src);
+  want("ready-made layouts", ED_READY.every((s) => layoutOf("ready-" + s)?.look.shape === s));
   return bad.length ? ["LOST: " + bad.join(", ")] : ["everything is there", await window.__TAURI__.core.invoke("app_version")];
 }, what);
 console.log(said.join(" "));

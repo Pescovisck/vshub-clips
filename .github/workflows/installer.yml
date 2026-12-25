@@ -53,6 +53,7 @@ jobs:
         include:
           - { version: 0.1.0, commit: 270dabd }
           - { version: 0.2.0, commit: c482b7ba6eb9195c07538e96071d480aaa84f42f }
+          - { version: 0.2.1, commit: d478bab0cdcfe98d506be085d8952fe7edae35db }
     steps:
       - uses: actions/cache@v4
         id: kept
@@ -100,7 +101,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        from: [0.1.0, 0.2.0]
+        from: [0.1.0, 0.2.0, 0.2.1]
     steps:
       - uses: actions/checkout@v4
 

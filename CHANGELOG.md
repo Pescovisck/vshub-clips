@@ -5,6 +5,22 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.3.0 (2026-12-25)
+
+- Layouts have their own page. Shape, layers, images, title, banner and background are
+  edited only there, every change is saved, and Undo steps back.
+- The shape is part of the layout. There's a ready-made one for each: vertical 9:16 with
+  every part of the game's display, wide 16:9 with just the game, and square 1:1 and
+  portrait 4:5 with what they would cut off.
+- Layouts saved with 0.2 are still there. A look that was made in the editor but never
+  saved comes along as "My last edit".
+- Editing a clip only changes where it starts and ends. It's a button on every moment and
+  clip, and can add seconds for as long as the match's footage is there. The files stay
+  as they are, so a clip can always be put back.
+- The reel: pick the clips, pick a layout and create the video. The layouts are drawn over
+  your first clip. One clip on its own works the same way.
+- A layout with a title shows the name of the video, so each video gets its own.
+
 ## 0.2.1 (2026-12-25)
 
 - Running a newer installer updates the app in place, from any earlier version. It no
