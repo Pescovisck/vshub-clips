@@ -74,7 +74,7 @@ Check "settings are in the package's private folder" (Test-Path "$private\settin
 Check "settings are not in AppData itself" (-not (Test-Path "$env:APPDATA\VSHUB Clips\settings.json"))
 $own = Get-Content "$private\settings.json" -Raw -ErrorAction Ignore
 Check "Finals Replay's settings carried over" ($own -match "Ranger")
-$run = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run")."VSHUB Clips"
+$run = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction Ignore)."VSHUB Clips"
 Check "no Run entry" ($null -eq $run)
 $task = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\$($pkg.PackageFamilyName)\VshubClipsStartup"
 $state = (Get-ItemProperty $task -ErrorAction Ignore).State
