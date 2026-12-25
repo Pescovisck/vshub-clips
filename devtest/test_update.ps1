@@ -62,11 +62,16 @@ $links = "$([Environment]::GetFolderPath('Desktop'))\VSHUB Clips.lnk", "$([Envir
 $newVersion = (Get-Item $New).VersionInfo.ProductVersion.Trim()
 $name = [IO.Path]::GetFileNameWithoutExtension($New)
 
-function StartApp {
-    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9222"
-    Start-Process $exe
-    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $null
-}
+# WebView2's debugging port, to put data in the app and read it back. Set as a
+# policy, because an app started as administrator, as in CI, ignores the
+# environment variable.
+$policy = "HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+New-Item -Force $policy | Out-Null
+Set-ItemProperty $policy "vshub-clips.exe" "--remote-debugging-port=9222"
+# Every real Windows has this key; the CI machine starts without it.
+if (-not (Test-Path $run)) { New-Item -Force $run | Out-Null }
+
+function StartApp { Start-Process $exe }
 function StopApp { Get-Process vshub-clips -ErrorAction Ignore | Stop-Process -Force; Start-Sleep 4 }
 # Double-clicks an installer, presses OK on what it asks, and returns every text it showed.
 function RunSetup([string]$shot) {
@@ -103,9 +108,14 @@ Check "the old version is installed" ((Test-Path $exe) -and $oldVersion -ne $new
 StartApp
 node "$PSScriptRoot\test_update.mjs" put
 Check "data stored in the old version" ($LASTEXITCODE -eq 0)
+if ($LASTEXITCODE) {
+    Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Select-Object -First 1 | ForEach-Object { Write-Host $_.CommandLine }
+    Get-Content "$conf\logs\app.log" -Tail 20 -ErrorAction Ignore
+}
 Start-Sleep 12 # WebView2 writes to disk a little later
 Screenshot "old"
 Check "the app is open" ($null -ne (Get-Process vshub-clips -ErrorAction Ignore))
+Check "starts with Windows" ((Get-ItemProperty $run)."VSHUB Clips" -match "vshub-clips")
 $made = $links | ForEach-Object { (Get-Item $_).CreationTimeUtc }
 $settings = Get-Content "$conf\settings.json" -Raw | ConvertFrom-Json
 
