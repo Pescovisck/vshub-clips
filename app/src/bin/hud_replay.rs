@@ -1107,6 +1107,22 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        // costs <root>: what cost you each match of every saved game.
+        Some("costs") => {
+            let store = finals_core::store::Store::new(Path::new(args.get(2).context("costs <root>")?))?;
+            for s in store.list_sessions() {
+                println!("{} {}", s.id, s.mode.as_deref().unwrap_or("?"));
+                let costs = finals_core::costs::costs(&s);
+                for (i, m) in s.matches.iter().enumerate() {
+                    println!("  {} {:?}, {} deaths, {} wipes", m.label, m.end_kind, m.stats.deaths, m.lobby.teams.iter().find(|t| t.own).map_or(0, |t| t.wipes));
+                    let clock = |t: i64| format!("{}:{:02}", (t - m.started_ms) / 60_000, (t - m.started_ms) / 1000 % 60);
+                    for c in costs.iter().filter(|c| c.round == i) {
+                        println!("    {:3} {:?} x{}{}{} in {:.0}s, {} elims, at {}", c.score, c.kind, c.count, if c.all { " (all)" } else { "" }, if c.late { " late" } else { "" }, c.span_ms as f32 / 1000.0, c.elims, c.at.iter().map(|t| clock(*t)).collect::<Vec<_>>().join(" "));
+                    }
+                }
+            }
+            Ok(())
+        }
         Some("edit") => {
             // edit <video.mp4> <from ms> <to ms> <edit.json> <out.mp4>: an edited clip, as the
             // interface asks for it (see devtest/edit-quick-cash.json).

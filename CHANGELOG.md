@@ -5,6 +5,14 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.9.0 (2026-12-25)
+
+- Match review: a match page has "What cost you" next to the feed. It lists the moments that
+  hurt most, the worst first, up to five a round: your team wiped, fights you lost, going down
+  in the last minute of a match you lost, deaths back to back, a player who got you three
+  times or more, and deaths nobody on your team answered. Click one to watch it.
+- It's worked out from what the app already read, so matches saved earlier have it too.
+
 ## 0.8.0 (2026-12-25)
 
 - Highlights from your voice: with your microphone in the recording, the app hears when you

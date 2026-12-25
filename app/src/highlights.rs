@@ -103,7 +103,7 @@ fn shown(m: &Moment, footage: &[(i64, i64)]) -> bool {
 }
 
 /// Read off the screen at a known time, and still counted.
-fn counts(e: &&Event) -> bool {
+pub(crate) fn counts(e: &&Event) -> bool {
     matches!(e.status, EventStatus::Confirmed | EventStatus::Unverified)
 }
 

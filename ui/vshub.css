@@ -318,6 +318,18 @@ h1, h2 { font-family: var(--font-title); font-weight: 400; }
 .moments:empty { display: none; }
 .moments b { margin-right: 4px; }
 .moments small { color: var(--muted); font-family: var(--font-mono); }
+.fb-seg { display: flex; flex: none; margin-bottom: 12px; }
+.fb-seg button { flex: 1; font-weight: 600; } .fb-seg button.active { background: var(--fin); color: var(--on-fin); font-weight: 700; }
+.costs, .feedbox.costing > :not(.fb-seg, .costs) { display: none; }
+.feedbox.costing .costs { display: block; flex: 1; min-height: 0; margin: 0 -16px; padding: 0 16px 14px; overflow-y: auto; }
+.costs p { margin: 0 0 10px; color: var(--muted); }
+.cost { margin-bottom: 8px; border: 2px solid transparent; border-radius: 2px; background: var(--panel-2); }
+.cost:hover { background: var(--line-2); } .cost.on { border-color: var(--pick); }
+.co-go { display: block; width: 100%; padding: 10px 14px; border: 0; background: none; text-align: left; cursor: pointer; }
+.co-go span { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.co-go b { font-size: 16px; } .co-go i { color: #FF9D8F; font: 14px var(--font-mono); }
+.co-go small { display: block; margin-top: 2px; color: var(--muted); font-size: 13.5px; overflow-wrap: anywhere; }
+.co-at { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 14px 12px; }
 .rl { position: sticky; top: 0; display: flex; flex-direction: column; max-height: calc(100vh - 114px); background: var(--panel); }
 .rl-h { display: flex; align-items: baseline; gap: 10px; padding: 16px 16px 12px; }
 .page .rl-h h2 { margin: 0; font-size: 20px; }

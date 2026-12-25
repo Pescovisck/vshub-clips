@@ -1142,7 +1142,7 @@ async function renderReport(id) {
   catch (e) { clearTimeout(slow); setPage(`<div class="page"><div class="empty">Couldn't load this game: ${esc(e)}</div></div>`); return; }
   clearTimeout(slow);
   const prev = state.report && state.report.view.session.id === id ? state.report : null;
-  state.report = { view, matchIdx: prev ? prev.matchIdx : (view.session.matches.length === 1 ? 0 : -1), filter: prev && prev.filter === "team" ? "team" : "key", tab: prev ? prev.tab : "replay" };
+  state.report = { view, matchIdx: prev ? prev.matchIdx : (view.session.matches.length === 1 ? 0 : -1), filter: prev && prev.filter === "team" ? "team" : "key", tab: prev ? prev.tab : "replay", side: prev ? prev.side : "feed" };
   // From a highlight: the match opens with it picked.
   const picked = state.pick?.id === id ? state.pick : null; state.pick = null;
   if (picked) { state.report.tab = "replay"; state.report.matchIdx = view.session.matches.length === 1 ? 0 : -1; state.report.clip = { in: picked.in, out: picked.out, title: picked.title }; }
@@ -1573,8 +1573,9 @@ function drawReplay(keep = null, hint = null) {
       </div>
       <div id="board"></div>
     </div>
-    <div class="side panel feedbox">
-      <div class="row fb-head"><h2>Feed</h2>
+    <div class="side panel feedbox ${r.side === "cost" ? "costing" : ""}">
+      ${view.live ? "" : `<div class="seg fb-seg">${[["feed", "Feed"], ["cost", "What cost you"]].map(([k, l]) => `<button data-side="${k}" class="${r.side === k ? "active" : ""}" aria-pressed="${r.side === k}">${l}</button>`).join("")}</div>`}
+      <div class="row fb-head">${view.live ? "<h2>Feed</h2>" : ""}
         <span class="chips viewbar">${["key:You", "team:Team"].map((x) => { const [k, l] = x.split(":"); return `<button class="chip ${r.filter === k ? "active" : ""}" data-f="${k}">${l}</button>`; }).join("")}</span>
         <span class="spacer"></span>
         <span class="menu-wrap"><button class="icon-btn" id="view-menu-btn" title="More options">⋯</button>
@@ -1585,6 +1586,7 @@ function drawReplay(keep = null, hint = null) {
       <div id="rank-strip">${state.rankStrip?.id === s.id ? state.rankStrip.html : ""}</div>
       <div class="side-stats" id="side-stats"></div>
       <div class="events" id="events"></div>
+      <div class="costs" id="costs"></div>
     </div>
   </div>`;
 
@@ -1903,6 +1905,12 @@ function drawReplay(keep = null, hint = null) {
   clipTool.draw();
   drawBoard();
   markPinned(); drawFilters(); restoreSpot();
+  if (!view.live) drawCosts(r, origin);
+  $$("[data-side]").forEach((x) => (x.onclick = () => {
+    r.side = x.dataset.side;
+    $(".feedbox").classList.toggle("costing", r.side === "cost");
+    $$("[data-side]").forEach((y) => { y.classList.toggle("active", y === x); y.setAttribute("aria-pressed", y === x); });
+  }));
 
   // Post-match scoreboard for the selected round (the last one for the whole
   // game). Hovering a player highlights everything involving them.
@@ -2757,7 +2765,7 @@ var MockBackend = (() => {
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
         case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;
-        case "app_version": return "0.8.0-dev";
+        case "app_version": return "0.9.0-dev";
         case "mic_test_start": mockMic = { volume: args.volume, t0: performance.now() }; return null;
         case "mic_test_stop": mockMic = null; return null;
         case "mic_test_volume": if (mockMic) mockMic.volume = args.volume; return null;
@@ -2822,10 +2830,17 @@ var MockBackend = (() => {
           const real = new URLSearchParams(location.search).get("real");
           if (real) {
             const s = await fetch(`${real}/sessions/${args.id}.json`).then((r) => r.json());
-            window.__mockView = { session: s, chunks: s.chunks.map((c) => ({ ...c, path: `${real}/chunks/${c.file}`, exists: true })), live: false };
+            window.__mockView = { session: s, chunks: s.chunks.map((c) => ({ ...c, path: `${real}/chunks/${c.file}`, exists: true })), live: false, costs: s.costs || [] };
             return window.__mockView;
           }
-          return (window.__mockView = { session, chunks: [], live: false });
+          const cost = (kind, round, at, score, more = {}) => ({ kind, round, count: at.length, all: false, elims: 0, span_ms: at[at.length - 1] - at[0], who: [], by: null, late: false, at, from_ms: at[0] - 8000, score, ...more });
+          const r2 = s0 + 13 * 60e3;
+          // Dev hook: ?nocosts = nothing stood out
+          const costs = new URLSearchParams(location.search).has("nocosts") ? [] : [
+            cost("wiped", 1, [r2 + 742e3, r2 + 747e3, r2 + 751e3], 95, { all: true, late: true }), cost("wiped", 0, [s0 + 420e3], 60),
+            cost("lost_fight", 0, [s0 + 143e3, s0 + 150e3], 45, { elims: 1, who: ["Moss"] }), cost("late", 1, [r2 + 770e3], 50, { who: ["BADGUY"], late: true }),
+            cost("same_player", 1, [r2 + 90e3, r2 + 420e3, r2 + 560e3], 38, { who: ["A_very_long_opponent_name"] }), cost("again", 0, [s0 + 300e3, s0 + 331e3], 30), cost("alone", 1, [r2 + 200e3], 15, { who: ["BADGUY"] })].sort((a, b) => b.score - a.score);
+          return (window.__mockView = { session, chunks: [], live: false, costs });
         }
         case "update_event": {
           const v = window.__mockView;

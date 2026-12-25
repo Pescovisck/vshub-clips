@@ -152,6 +152,8 @@ struct SessionView {
     live: bool,
     /// The best moments, best first.
     moments: Vec<SavedMoment>,
+    /// What cost you each match, the worst first.
+    costs: Vec<finals_core::costs::Cost>,
 }
 
 /// A game still being played: ours, or one Finals Replay is recording (its
@@ -171,7 +173,8 @@ fn session_view(store: &Store, s: Session, live_id: Option<&str>) -> SessionView
         .collect();
     let live = is_live(&s, live_id);
     let moments = if live { Vec::new() } else { store.moments(&s) };
-    SessionView { session: s, chunks, live, moments }
+    let costs = if live { Vec::new() } else { finals_core::costs::costs(&s) };
+    SessionView { session: s, chunks, live, moments, costs }
 }
 
 fn live_id(state: &AppState) -> Option<String> {
