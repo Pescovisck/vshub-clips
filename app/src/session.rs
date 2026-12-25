@@ -349,7 +349,7 @@ impl Session {
             self.ranked = None;
         } else if self.mode.is_some() && self.ranked.as_ref().is_some_and(|r| r.table.is_empty() && r.rs_before_manual.is_none() && r.rs_after_manual.is_none()) {
             // Another mode, and no RS table before it: the "rank score" was
-            // some other number on the scoreboard, such as cash ($10,000).
+            // some other number, such as a contract's target (10,000).
             self.ranked = None;
         }
         for m in &mut self.matches {
@@ -1871,13 +1871,10 @@ mod tests {
         assert!(m.session.is_none());
     }
 
-    /// A scrim: the private lobby is read before the game starts, then the
-    /// ranked ruleset. It's played like ranked (three knockout rounds) but
-    /// keeps no RS, and the game after it is public again.
-    /// Quick Cash games were saved with cash (10,000) as the rank score, and
-    /// the Stats page showed a rank made from it.
+    /// Quick Cash games were saved with 10,000 as the rank score (the target of
+    /// a contract, on the Contracts screen), and the Stats page showed a rank.
     #[test]
-    fn cash_in_another_mode_is_not_a_rank_score() {
+    fn a_number_read_in_another_mode_is_not_a_rank_score() {
         let game = |mode: Option<&str>| {
             let mut s = Session::new(0, "P");
             s.mode = mode.map(Into::into);
@@ -1908,6 +1905,9 @@ mod tests {
         assert!(s.ranked.is_some());
     }
 
+    /// A scrim: the private lobby is read before the game starts, then the
+    /// ranked ruleset. It's played like ranked (three knockout rounds) but
+    /// keeps no RS, and the game after it is public again.
     #[test]
     fn private_match_on_the_ranked_ruleset() {
         let mut m = sm();

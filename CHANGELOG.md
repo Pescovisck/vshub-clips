@@ -31,8 +31,8 @@ from Finals Replay 0.5.0.
 - Point Break scoreboards are read row by row like the other modes, with deaths
   and revives in the right columns. Saved games get their deaths back; the
   revives there were never read and show as a dash.
-- Cash on a Quick Cash scoreboard is no longer taken for a rank score. Saved games
-  are corrected.
+- Numbers on the Contracts screen (such as 10,000) are no longer taken for a rank
+  score, or its lines for players. Rank scores saved with other modes are removed.
 - A pinned contract no longer hides the top rows of the scoreboard.
 - Includes fixes made on top of Finals Replay 0.5.0: footage no longer goes
   missing when another program holds the recordings index; Point Break games
