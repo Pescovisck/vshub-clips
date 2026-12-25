@@ -24,7 +24,7 @@ from Finals Replay 0.5.0.
   vertical. Tonight offers one made of your session's best moments.
 - Highlights shows your saved clips: play them in the app, rename them, delete
   them (they go to the Recycle Bin), find them in their folder, or open the match
-  they came from. Finding the best moments for you comes later.
+  they came from.
 - Map pictures are kept as soon as the loading screen shows, so maps whose
   loading screen isn't in the recording get one too.
 - The icon is the plain white logo, redrawn for the small sizes in the tray and

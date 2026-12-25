@@ -2754,7 +2754,7 @@ var MockBackend = (() => {
     .map(([title, map, at_ms, length_ms], i) => ({ title, map, at_ms, length_ms, dated: !!map, bytes: 4.18e7, path: `/devtest/recordings/chunks/c${i % 3 + 1}.webm?${i}` }));
   // Dev hook: ?nomoments = none found
   if (!new URLSearchParams(location.search).has("nomoments")) {
-    const mo = (kind, count, at, span, score, i, more = {}) => ({ kind, count, span_ms: span, who: null, also: [], from_ms: at - span - 8000, to_ms: at + 4000, score, path: `/devtest/recordings/chunks/c${i}.webm`, still_ms: 1000 * i, ...more });
+    const mo = (kind, count, at, span, score, i, more = {}) => ({ kind, count, wipes: kind === "team_wipe" ? 1 : 0, span_ms: span, who: null, also: [], from_ms: at - span - 8000, to_ms: at + 4000, score, path: `/devtest/recordings/chunks/c${i}.webm`, still_ms: 1000 * i, ...more });
     summaries[0].moments = [mo("team_wipe", 3, s0 + 5e5, 13e3, 120, 1, { also: ["elims", "winner"] }), mo("elims", 2, s0 + 9e5, 6e3, 40, 2), mo("payback", 1, s0 + 2e5, 19e3, 30, 3, { who: "BADGUY" })];
     summaries[1].moments = [mo("elims", 4, s0 - 0.5 * 3600e3, 21e3, 90, 2), mo("winner", 1, s0 - 0.4 * 3600e3, 0, 50, 3), mo("revives", 2, s0 - 0.45 * 3600e3, 7e3, 35, 1)];
     summaries[6].moments = [mo("elims", 3, now - 29.9 * 3600e3, 11e3, 70, 1)];

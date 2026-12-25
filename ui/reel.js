@@ -6,7 +6,7 @@
 const MOMENT_ALSO = { team_wipe: "a team wipe", winner: "the win", payback: "a payback", revives: "revives", elims: "" };
 function momentName(m) {
   switch (m.kind) {
-    case "team_wipe": return "Team wipe";
+    case "team_wipe": return ["Double team wipe", "Triple team wipe"][m.wipes - 2] || "Team wipe";
     case "elims": return ["Double elim", "Triple elim"][m.count - 2] || `${m.count} elims in a row`;
     case "winner": return "Match winner";
     case "payback": return "Payback";
@@ -16,7 +16,7 @@ function momentName(m) {
 }
 function momentWhy(m) {
   const secs = Math.max(1, Math.round(m.span_ms / 1000)), took = `in ${plural(secs, "second")}`;
-  const why = { team_wipe: `${m.count} elims by you ${took}`, elims: `${m.count} elims ${took}`, winner: "Last elim before you won", payback: `Back at ${m.who} ${took}`, revives: `${m.count} teammates up ${took}`, marked: "You marked it" }[m.kind];
+  const why = { team_wipe: `${m.count} elims by you ${took}`, elims: `${m.count} elims ${took}${m.wipes ? `, finishing ${m.wipes > 1 ? `${m.wipes} teams` : "a team"}` : ""}`, winner: "Last elim before you won", payback: `Back at ${m.who} ${took}`, revives: `${m.count} teammates up ${took}`, marked: "You marked it" }[m.kind];
   const also = m.also.map((k) => MOMENT_ALSO[k]).filter(Boolean);
   return also.length ? `${why}, with ${also.join(" and ")}` : why;
 }

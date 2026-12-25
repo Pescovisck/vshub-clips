@@ -1549,6 +1549,14 @@ fn own_row_from_stats(m: &mut Match) {
 /// removal), so a rebuild with better evidence can undo them.
 /// Readings of one elim this far apart can still be one killfeed row.
 const ELIM_REREAD_MS: i64 = 8_000;
+/// Two reads of one row, the first with the start of the name missing.
+const CLIPPED_REREAD_MS: i64 = 1_000;
+
+/// One name is the end of the other ("rrow" for "Harrow").
+fn clipped(a: &str, b: &str) -> bool {
+    let (a, b) = (crate::text::norm_alnum(a), crate::text::norm_alnum(b));
+    a != b && a.len().min(b.len()) >= 3 && (a.ends_with(&b) || b.ends_with(&a))
+}
 
 fn reconcile_with_killfeed(m: &mut Match, next_id: &mut u32, player_name: &str) {
     use crate::text::name_similarity;
@@ -1660,8 +1668,15 @@ fn reconcile_with_killfeed(m: &mut Match, next_id: &mut u32, player_name: &str) 
         let t = m.events[i].t_ms;
         // A row stays up ~7 s and its last reads can be garbled into another
         // spelling (Bernal: "EDbkR" 6.5 s after BEN.YEDDER).
-        match clusters.iter_mut().rev().find(|(v, g)| *v == victim && t - m.events[*g.last().unwrap()].t_ms <= ELIM_REREAD_MS) {
-            Some((_, g)) if !revived(&victim, m.events[*g.last().unwrap()].t_ms, t) => g.push(i),
+        // The start of a name can be missing in the row's first read, too.
+        let near = |v: &str, gap: i64| (v == victim && gap <= ELIM_REREAD_MS) || (gap <= CLIPPED_REREAD_MS && clipped(v, &victim));
+        match clusters.iter_mut().rev().find(|(v, g)| near(v, t - m.events[*g.last().unwrap()].t_ms)) {
+            Some((v, g)) if !revived(&victim, m.events[*g.last().unwrap()].t_ms, t) => {
+                g.push(i);
+                if victim.len() > v.len() {
+                    *v = victim;
+                }
+            }
             _ => clusters.push((victim, vec![i])),
         }
     }
@@ -1677,13 +1692,13 @@ fn reconcile_with_killfeed(m: &mut Match, next_id: &mut u32, player_name: &str) 
         let mut keep: Vec<usize> = g.iter().copied().filter(|&i| m.events[i].user_locked).collect();
         // Each row keeps the reading nearest to it.
         for r in &rows {
-            if let Some(&i) = g.iter().filter(|i| !keep.contains(i)).min_by_key(|&&i| (m.events[i].t_ms - r).abs()) {
+            if let Some(&i) = g.iter().filter(|i| !keep.contains(i)).min_by_key(|&&i| (m.events[i].detail.as_ref() != Some(victim), (m.events[i].t_ms - r).abs())) {
                 keep.push(i);
             }
         }
         if keep.is_empty() {
             // No row: keep the most confident reading.
-            let best = *g.iter().max_by(|&&a, &&b| m.events[a].confidence.partial_cmp(&m.events[b].confidence).unwrap_or(std::cmp::Ordering::Equal).then(m.events[b].t_ms.cmp(&m.events[a].t_ms))).unwrap();
+            let best = *g.iter().max_by(|&&a, &&b| (m.events[a].detail.as_ref() == Some(victim)).cmp(&(m.events[b].detail.as_ref() == Some(victim))).then(m.events[a].confidence.partial_cmp(&m.events[b].confidence).unwrap_or(std::cmp::Ordering::Equal)).then(m.events[b].t_ms.cmp(&m.events[a].t_ms))).unwrap();
             keep.push(best);
         }
         dup.extend(g.iter().copied().filter(|i| !keep.contains(i)));
@@ -2314,6 +2329,23 @@ mod tests {
             ], teams: vec![] }],
             chat: vec![], own_wipes: vec![], lobby: Default::default(), map: None,
         }
+    }
+
+    #[test]
+    fn an_elim_first_read_without_the_start_of_the_name_counts_once() {
+        let mut m = kyoto_match();
+        m.events.retain(|e| e.id < 5);
+        let mut whole = m.events[2].clone();
+        (whole.id, whole.t_ms, whole.kind, whole.detail) = (5, 235_400, EventKind::Elim, Some("AbsoluteNift".into()));
+        let mut cut = whole.clone();
+        (cut.id, cut.t_ms, cut.detail) = (6, 235_100, Some("teNift".into()));
+        m.events.extend([cut, whole]);
+        let mut id = 10;
+        m.kills.retain(|k| k.t_ms != 235_400);
+        reconcile_with_killfeed(&mut m, &mut id, "El-Cascadero");
+        let st = |id| m.events.iter().find(|e| e.id == id).unwrap().status;
+        assert_eq!((st(5) == EventStatus::Duplicate, st(6) == EventStatus::Duplicate), (false, true));
+        assert!(clipped("rrow", "Harrow") && !clipped("Harrow", "HARROW") && !clipped("Moss", "Harrow") && !clipped("w", "Harrow"));
     }
 
     #[test]

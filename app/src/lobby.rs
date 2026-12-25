@@ -240,7 +240,7 @@ fn plays_red(m: &Match) -> bool {
     hues.len() >= 6 && red * 3 > hues.len() * 2
 }
 
-const DEAD_MS: i64 = 25_000;
+pub const DEAD_MS: i64 = 25_000;
 
 struct Builder {
     players: Vec<LobbyPlayer>,
@@ -801,8 +801,10 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
         k.team_wipe = false;
         k.duplicate = false;
         if let (Some(ks), Some(vs)) = (is_team_name(&k.killer_raw), is_team_name(&k.victim_raw)) {
-            let by = ks.map(String::from).or_else(|| k.killer_rgb.and_then(slot_of).map(String::from));
-            let team = vs.map(String::from).or_else(|| k.victim_rgb.and_then(slot_of).map(String::from));
+            // The row's own colours, as for any other row; names are read
+            // less surely, and two teams' can be alike.
+            let by = k.killer_rgb.and_then(slot_of).or(ks).map(String::from);
+            let team = k.victim_rgb.and_then(slot_of).or(vs).map(String::from);
             team_wipes.push((k.t_ms, team, by));
             k.team_wipe = true;
         }
