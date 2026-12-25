@@ -32,6 +32,8 @@ at, since it happens with the pre-processed frames while you're playing. The app
 records first and works out what happened as it goes.
 
 Written in Rust on native Windows APIs. No Python, Node, ffmpeg or OCR models are bundled.
+The one model in it is small (3 MB): Google's [YAMNet](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet)
+(Apache 2.0), cut down to the sounds a voice makes, which hears when you laugh or shout.
 
 ![Games list](docs/screenshots/dashboard.png)
 
@@ -103,7 +105,9 @@ text recognition) and WebView2 (included with Windows 11).
 | Games to record | All | All, ranked only, or a custom set of modes |
 | Storage limit | 40 GB | |
 | Recordings folder | `%USERPROFILE%\Videos\Finals Replay` | |
-| Game audio | On | System audio (no microphone) |
+| Game audio | On | System audio |
+| Microphone | Off | Mixed into the recording |
+| Find when you laugh or shout | On | Only with the microphone on. Listens on your PC and keeps only the times |
 | Check for new versions | On | Asks GitHub for the latest release at launch and every 6 hours |
 | Capture engine | Hardware | Standard is the fallback, and is used automatically if Hardware fails or its footage doesn't play back on your graphics card |
 

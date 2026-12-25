@@ -301,7 +301,7 @@ input:focus, select:focus, button:focus-visible { outline: 2px solid var(--pick)
 .ssec-h h2 { margin: 0; border: 0; padding: 0; font-size: 22px; }
 .slist { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
 .srow { display: flex; align-items: center; gap: 16px; padding: 13px 18px; min-height: 56px; }
-.srow + .srow, .srow + .kids, .kids + .srow, .kids + .mon { border-top: 1px solid var(--line); }
+.srow + .srow, .srow + .kids, .kids + .srow, .kids + .mon, .mon + .srow { border-top: 1px solid var(--line); }
 .srow > .k { flex: 1; min-width: 0; font-weight: 700; }
 .srow > .k small { display: block; font-weight: 500; color: var(--muted); font-size: 13px; }
 .srow > .c { display: flex; align-items: center; gap: 10px; }

@@ -84,6 +84,10 @@ pub struct Settings {
     /// Microphone volume in the recording, in percent (up to 200).
     #[serde(default = "full_volume")]
     pub mic_volume: u32,
+    /// Listen to that microphone for laughter and shouting, to suggest those
+    /// moments.
+    #[serde(default = "yes")]
+    pub voice_highlights: bool,
     pub recordings_dir: PathBuf,
     /// Footage of the oldest games is deleted beyond this (stats are kept).
     pub storage_cap_gb: f32,
@@ -139,6 +143,11 @@ impl Settings {
             .then(|| crate::audio::MicSetup { device: self.mic_device.clone(), volume: self.mic_volume })
     }
 
+    /// Whether to listen for reactions: only to a microphone that's recorded.
+    pub fn listens(&self) -> bool {
+        self.voice_highlights && self.mic_choice().is_some()
+    }
+
     /// Whether a game of this mode is recorded. An unknown mode is (the mode
     /// is often only read partway through; footage is kept until then).
     /// Private matches (scrims) go by "Private Match" whatever their ruleset,
@@ -174,6 +183,7 @@ impl Default for Settings {
             mic_device: String::new(),
             mic_device_name: String::new(),
             mic_volume: 100,
+            voice_highlights: true,
             recordings_dir: videos.join("Finals Replay"),
             storage_cap_gb: 40.0,
             game_process: DEFAULT_GAME_PROCESS.into(),

@@ -24,6 +24,7 @@ use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInst
 
 use crate::audio_mix::{MicTimeline, gain_of, packet_ready};
 use crate::clock;
+use crate::ears::Ears;
 use crate::encoder::{AUDIO_BLOCK, AUDIO_CHANNELS, AUDIO_RATE};
 
 /// Continuous PCM (s16 stereo 48k) starting at `qpc_100ns`.
@@ -53,13 +54,14 @@ pub struct MicSetup {
 pub type MicChoice = Arc<Mutex<Option<MicSetup>>>;
 
 /// Runs system-audio capture (and the chosen microphone) until `stop`.
-pub fn spawn(tx: Sender<AudioPacket>, stop: Arc<AtomicBool>, mic: MicChoice) -> std::thread::JoinHandle<()> {
+/// `ears` hear the microphone apart from the rest.
+pub fn spawn(tx: Sender<AudioPacket>, stop: Arc<AtomicBool>, mic: MicChoice, ears: Option<Ears>) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("audio-mix".into())
         .spawn(move || {
             let (raw_tx, raw_rx) = crossbeam_channel::bounded::<AudioPacket>(2_000);
             let loopback = spawn_loopback(raw_tx, stop.clone());
-            let mut m = Mixer::default();
+            let mut m = Mixer { pending: Default::default(), mic: None, ears };
             while !stop.load(Ordering::Relaxed) {
                 m.follow(mic.lock().clone());
                 match raw_rx.recv_timeout(Duration::from_millis(10)) {
@@ -83,10 +85,10 @@ pub fn spawn(tx: Sender<AudioPacket>, stop: Arc<AtomicBool>, mic: MicChoice) -> 
 }
 
 /// Holds system-audio packets until the mic has caught up with them.
-#[derive(Default)]
 struct Mixer {
     pending: std::collections::VecDeque<AudioPacket>,
     mic: Option<MicRun>,
+    ears: Option<Ears>,
 }
 
 struct MicRun {
@@ -117,7 +119,7 @@ impl Mixer {
             let timeline = Arc::new(Mutex::new(MicTimeline::default()));
             let live = Arc::new(AtomicBool::new(false));
             let stop = Arc::new(AtomicBool::new(false));
-            let thread = crate::mic::spawn(device.clone(), timeline.clone(), live.clone(), stop.clone());
+            let thread = crate::mic::spawn(device.clone(), timeline.clone(), live.clone(), stop.clone(), self.ears.clone());
             self.mic = Some(MicRun { device, gain: gain_of(volume), timeline, live, stop, thread });
         }
     }

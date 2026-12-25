@@ -545,7 +545,7 @@ fn cmd_capture_test(args: &[String]) -> Result<()> {
     let cpu0 = process_cpu_100ns();
     let wall0 = Instant::now();
     let audio_stop = Arc::new(AtomicBool::new(false));
-    let audio_thread = audio::spawn(audio_tx, audio_stop.clone(), Arc::new(parking_lot::Mutex::new(mic.clone().map(|device| audio::MicSetup { device, volume: 100 }))));
+    let audio_thread = audio::spawn(audio_tx, audio_stop.clone(), Arc::new(parking_lot::Mutex::new(mic.clone().map(|device| audio::MicSetup { device, volume: 100 }))), None);
     let fps = quality.preset().fps as u64;
     let cs = Settings::new(
         Window::from_raw_hwnd(hwnd.0),
@@ -1075,6 +1075,22 @@ fn main() -> Result<()> {
             eprintln!("{} games in {:.2}s", all.len(), t.elapsed().as_secs_f32());
             for s in all {
                 println!("{}", serde_json::json!({"id": s.id, "mode": s.mode, "map": s.map, "result": s.result, "elims": s.totals.elims, "deaths": s.totals.deaths, "company": s.company}));
+            }
+            Ok(())
+        }
+        // sounds <file> ...: when someone laughs or shouts in a video or a sound file. The
+        // app itself hears only the microphone; in a recording the game is in it too.
+        Some("sounds") => {
+            let model = finals_core::voice::Model::load();
+            for f in args.get(2..).filter(|f| !f.is_empty()).context("sounds <file> ...")? {
+                let t = std::time::Instant::now();
+                let (mut l, mut found) = (finals_core::voice::Listener::new(|s: &[f32]| model.hear(s)), Vec::new());
+                finals_core::render::listen(Path::new(f), |ms, frames| found.extend(l.put(ms, frames)))?;
+                found.extend(l.finish());
+                println!("{f}: usual voice {:?} dBFS, {} found in {:.1}s", l.usual(), found.len(), t.elapsed().as_secs_f32());
+                for r in found {
+                    println!("  {:?} {}:{:04.1} for {:.1}s, {:.2}", r.kind, r.start_ms / 60_000, (r.start_ms % 60_000) as f32 / 1000.0, (r.end_ms - r.start_ms) as f32 / 1000.0, r.strength);
+                }
             }
             Ok(())
         }

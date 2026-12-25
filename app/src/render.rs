@@ -707,6 +707,25 @@ impl Sound {
     }
 }
 
+/// Hands over a file's sound a second at a time, with the ms each starts at.
+pub fn listen(path: &Path, mut put: impl FnMut(i64, &[[i16; 2]])) -> Result<()> {
+    crate::health::mf_start()?;
+    unsafe {
+        let mut s = Sound::open(path, 0)?;
+        if s.r.is_none() {
+            bail!("no sound in {}", path.display());
+        }
+        let mut ms = 0;
+        while s.r.is_some() {
+            let pcm = s.take(SOUND_RATE)?;
+            let frames: Vec<[i16; 2]> = pcm.chunks_exact(SOUND_BLOCK).map(|b| [i16::from_le_bytes([b[0], b[1]]), i16::from_le_bytes([b[2], b[3]])]).collect();
+            put(ms, &frames);
+            ms += 1_000;
+        }
+    }
+    Ok(())
+}
+
 /// Can this file be music: does it play, and is there anything to hear?
 pub fn check_music(path: &Path) -> Result<()> {
     crate::health::mf_start()?;

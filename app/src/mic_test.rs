@@ -113,7 +113,7 @@ fn run(device: String, volume: &AtomicU32, level: &AtomicU32, stop: &Arc<AtomicB
     }
     let timeline = Arc::new(Mutex::new(MicTimeline::default()));
     let live = Arc::new(AtomicBool::new(false));
-    let mic = crate::mic::spawn(device, timeline.clone(), live, stop.clone());
+    let mic = crate::mic::spawn(device, timeline.clone(), live, stop.clone(), None);
     let mut out: Option<Output> = None;
     let mut retry = Instant::now();
     let mut queue = PlayQueue::default();

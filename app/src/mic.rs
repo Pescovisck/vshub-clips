@@ -28,6 +28,7 @@ use windows::core::HSTRING;
 
 use crate::audio_mix::{MicConverter, MicTimeline, SampleFormat};
 use crate::clock;
+use crate::ears::Ears;
 use crate::encoder::{AUDIO_BLOCK, AUDIO_CHANNELS, AUDIO_RATE};
 
 #[derive(Debug, Clone, Serialize)]
@@ -87,8 +88,8 @@ unsafe fn friendly_name(d: &IMMDevice) -> Result<String> {
 }
 
 /// Captures until `stop`, keeping `live` set while samples are flowing.
-/// `device` is a device id, or empty for the default device.
-pub fn spawn(device: String, timeline: Arc<Mutex<MicTimeline>>, live: Arc<AtomicBool>, stop: Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
+/// `device` is a device id, or empty for the default device. `ears` hear it too.
+pub fn spawn(device: String, timeline: Arc<Mutex<MicTimeline>>, live: Arc<AtomicBool>, stop: Arc<AtomicBool>, ears: Option<Ears>) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("audio-mic".into())
         .spawn(move || {
@@ -97,7 +98,7 @@ pub fn spawn(device: String, timeline: Arc<Mutex<MicTimeline>>, live: Arc<Atomic
             }
             let mut last_err = String::new();
             while !stop.load(Ordering::Relaxed) {
-                let r = run(&device, &timeline, &live, &stop);
+                let r = run(&device, &timeline, &live, &stop, ears.as_ref());
                 live.store(false, Ordering::Relaxed);
                 if let Err(e) = r {
                     // A missing mic fails every retry: say so once.
@@ -185,7 +186,7 @@ unsafe fn open(dev: &IMMDevice) -> Result<(IAudioClient, MicConverter, usize, u3
     }
 }
 
-fn run(wanted: &str, timeline: &Mutex<MicTimeline>, live: &AtomicBool, stop: &AtomicBool) -> Result<()> {
+fn run(wanted: &str, timeline: &Mutex<MicTimeline>, live: &AtomicBool, stop: &AtomicBool, ears: Option<&Ears>) -> Result<()> {
     unsafe {
         let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let dev = resolve(&en, wanted)?;
@@ -221,6 +222,9 @@ fn run(wanted: &str, timeline: &Mutex<MicTimeline>, live: &AtomicBool, stop: &At
                     let now = clock::qpc_100ns();
                     let span = frames as i64 * 10_000_000 / rate as i64;
                     let qpc = if (now - qpc as i64).abs() > 10_000_000 { now - span } else { qpc as i64 };
+                    if let Some(e) = ears {
+                        e.put(qpc, &out);
+                    }
                     timeline.lock().push(qpc, &out);
                 }
                 if last_device_check.elapsed() > Duration::from_secs(3) {
