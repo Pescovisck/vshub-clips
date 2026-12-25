@@ -24,7 +24,7 @@ concurrency:
   group: release
 
 jobs:
-  # On Linux, where a minute costs half as much: is there anything to build?
+  # On Linux, where a minute costs less: is there anything to build?
   check:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
