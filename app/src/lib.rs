@@ -71,6 +71,7 @@ pub mod settings;
 pub mod sink_tap;
 pub mod store;
 pub mod text;
+pub mod transition;
 pub mod types;
 pub mod updates;
 pub mod video;

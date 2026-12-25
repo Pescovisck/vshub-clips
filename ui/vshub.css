@@ -340,7 +340,9 @@ h1, h2 { font-family: var(--font-title); font-weight: 400; }
 .rl-lh { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
 .rl-lh h3, .rl-f label { display: block; margin: 0; font-size: 14px; font-weight: 700; }
 .rl-f label { margin: 12px 0 6px; }
-.rl-f input { width: 100%; max-width: none; }
+.rl-f input[type=text] { width: 100%; max-width: none; }
+.rl-f .switch { display: flex; padding: 0; } .rl-f .switch[hidden] { display: none; }
+.rl-f .switch input:checked { background: var(--pick); }
 .rl-f p { margin: 6px 0 0; color: var(--muted); font-size: 13.5px; }
 .rl-lays { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; max-height: 236px; overflow-y: auto; }
 .rl-lays button { padding: 6px 4px; border: 2px solid transparent; border-radius: 2px; background: var(--panel-2); cursor: pointer; }

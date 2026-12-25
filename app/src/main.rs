@@ -261,8 +261,8 @@ enum How {
     /// As it is, which is quick and keeps the quality.
     Copy,
     /// Drawn again. Each part has its scene, by index; the pictures (image
-    /// files) are shared.
-    Draw { scenes: Vec<Scene>, which: Vec<usize>, files: Vec<Vec<u8>> },
+    /// files) are shared. The parts in `joins` come in with a transition.
+    Draw { scenes: Vec<Scene>, which: Vec<usize>, joins: Vec<usize>, files: Vec<Vec<u8>> },
 }
 
 /// The interface's pictures: image files in base64.
@@ -316,14 +316,14 @@ fn run_export(app: AppHandle, state: &AppState, id: String, clip: bool, how: How
         let cancel = &|| stop.load(Ordering::Relaxed);
         let res = match &how {
             How::Copy => finals_core::export::write_parts(&parts, &out, progress, cancel),
-            How::Draw { scenes, which, files } => files
+            How::Draw { scenes, which, joins, files } => files
                 .iter()
                 .map(|f| finals_core::render::picture(f))
                 .collect::<anyhow::Result<Vec<_>>>()
                 .and_then(|pictures| {
                     // One scene is for every part.
                     let shots: Vec<_> = parts.iter().enumerate().map(|(i, p)| (p.clone(), &scenes[which.get(i).copied().unwrap_or(0)])).collect();
-                    finals_core::render::render(&shots, &pictures, &out, progress, cancel)
+                    finals_core::render::render(&shots, joins, &pictures, &out, progress, cancel)
                 }),
         };
         *busy.lock() = None;
@@ -395,7 +395,7 @@ fn render_clip(
     pictures: Vec<String>,
 ) -> Result<(), String> {
     long_enough(from_ms, to_ms)?;
-    let how = How::Draw { scenes: vec![scene], which: Vec::new(), files: picture_files(&pictures)? };
+    let how = How::Draw { scenes: vec![scene], which: Vec::new(), joins: Vec::new(), files: picture_files(&pictures)? };
     match (id, path) {
         (Some(id), _) => start_export(app, &state, id, true, how, |store, s| clip_of(store, s, from_ms, to_ms, &title)),
         (None, Some(path)) => {
@@ -420,14 +420,18 @@ struct ReelItem {
     scene: usize,
 }
 
-/// Saves pieces of games and clips, one after the other, as one video.
+/// Saves pieces of games and clips, one after the other, as one video. With
+/// `transitions`, one becomes the next instead of just ending.
 #[tauri::command(async)]
-fn render_reel(app: AppHandle, state: State<'_, AppState>, items: Vec<ReelItem>, title: String, scenes: Vec<Scene>, pictures: Vec<String>) -> Result<(), String> {
+fn render_reel(app: AppHandle, state: State<'_, AppState>, items: Vec<ReelItem>, title: String, scenes: Vec<Scene>, pictures: Vec<String>, transitions: bool) -> Result<(), String> {
     let files = picture_files(&pictures)?;
     let store = state.store()?;
-    let (mut parts, mut which) = (Vec::new(), Vec::new());
+    let (mut parts, mut which, mut joins) = (Vec::new(), Vec::new(), Vec::new());
     for i in &items {
         long_enough(i.from_ms, i.to_ms)?;
+        if transitions && !parts.is_empty() {
+            joins.push(parts.len());
+        }
         match (&i.id, &i.path) {
             (Some(id), _) => {
                 let s = store.load_session(id).map_err(|_| "One of the matches in the reel is gone. Take it out and try again.")?;
@@ -452,7 +456,7 @@ fn render_reel(app: AppHandle, state: State<'_, AppState>, items: Vec<ReelItem>,
         // A piece can run over several files.
         which.resize(parts.len(), i.scene);
     }
-    let how = How::Draw { scenes, which, files };
+    let how = How::Draw { scenes, which, joins, files };
     let now = chrono::Local::now().format(finals_core::clips::TIME_FORMAT).to_string();
     let out = new_file(&store, finals_core::clips::FOLDER, &finals_core::export::titled(&title, None, Some(&now)))?;
     run_export(app, &state, "reel".into(), true, how, parts, out)

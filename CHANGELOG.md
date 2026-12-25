@@ -5,6 +5,15 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.4.0 (2026-12-25)
+
+- Reels have transitions: one clip whips, swipes, zooms, spins, flashes or glitches into
+  the next, and its sound fades over. They're picked for you, all different before any
+  comes back. The reel has one switch to turn them off, for plain cuts.
+- Transitions use footage from just outside your clips where there is any, so the clips
+  play in full and the video stays as long as before. A title or banner in front of the
+  game stays still.
+
 ## 0.3.3 (2026-12-25)
 
 - Matches no longer use loading screens as map pictures, since they have the game's

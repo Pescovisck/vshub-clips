@@ -24,6 +24,7 @@ use crate::clip::TICKS_PER_MS;
 use crate::export::Part;
 use crate::ocr::Image;
 use crate::scene::{Frame, Layer, Rect, SOUND_BLOCK, Scene, SoundRun, Stretch};
+use crate::transition::{Join, crossfade};
 
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 const AUDIO: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
@@ -48,9 +49,9 @@ pub const CANCELLED: &str = "cancelled";
 pub type Shot<'a> = (Part, &'a Scene);
 
 /// Makes the `shots`, one after the other, into `out`. Their scenes are all
-/// the same size. `pictures` have premultiplied alpha (see `picture`). `progress` gets
-/// 0..1; `cancel` stops early. A file that isn't finished is removed.
-pub fn render(shots: &[Shot], pictures: &[Image], out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
+/// the same size. Those whose index is in `joins` come in with a transition.
+/// `pictures` have premultiplied alpha (see `picture`). `progress` gets 0..1; `cancel` stops early. A file that isn't finished is removed.
+pub fn render(shots: &[Shot], joins: &[usize], pictures: &[Image], out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
     crate::health::mf_start()?;
     let Some((_, first)) = shots.first() else { bail!("no footage to export") };
     for (_, scene) in shots {
@@ -63,7 +64,7 @@ pub fn render(shots: &[Shot], pictures: &[Image], out: &Path, progress: &mut dyn
     let mut res = Err(anyhow!("not started"));
     for hardware in [true, false] {
         let started = Instant::now();
-        res = make(hardware, shots, pictures, &tmp, progress, cancel);
+        res = make(hardware, shots, joins, pictures, &tmp, progress, cancel);
         // Some graphics cards write footage that plays as solid green.
         if hardware && res.is_ok() {
             res = crate::health::check_picture(&tmp).map_err(|e| anyhow!("the picture is broken: {e}"));
@@ -131,7 +132,92 @@ float4 ps(V i) : SV_Target {
     c.a = max(c.a, solid);
     return c * opacity;
 }
+
+// Transitions: `p` goes from 0 (all of the clip before) to 1 (all of the next).
+cbuffer J : register(b1) { float kind; float p; float way; float aspect; };
+Texture2D before : register(t0);
+Texture2D after : register(t1);
+
+// Past an edge the picture goes on mirrored, so there's never an empty corner.
+float2 mirrored(float2 u) { return 1 - abs(1 - fmod(abs(u), 2)); }
+float3 from_before(float2 u) { return before.SampleLevel(smp, mirrored(u), 0).rgb; }
+float3 from_after(float2 u) { return after.SampleLevel(smp, mirrored(u), 0).rgb; }
+float hash(float2 v) { return frac(sin(dot(v, float2(12.9898, 78.233))) * 43758.5453); }
+
+#define TAPS 24
+float4 join(V i) : SV_Target {
+    // Slow, fast, slow; `speed` is how fast it goes now.
+    float q = p * p * p * (p * (p * 6 - 15) + 10);
+    float speed = 30 * p * p * (1 - p) * (1 - p);
+    // Taps start a little apart from pixel to pixel: grain instead of steps.
+    float grain = hash(i.pos.xy) - 0.5;
+    float3 sum = 0;
+    if (kind < 1.5) {
+        // Whip and swipe: the two pictures side by side, blurred by the motion.
+        float2 along = kind < 0.5 ? float2(1, 0) : float2(0, 1);
+        [loop] for (int n = 0; n < TAPS; n++) {
+            float at = q + ((n + 0.5 + grain) / TAPS - 0.5) * speed * 0.13;
+            float2 u = i.uv + along * way * at;
+            float x = dot(u, along) * way + (way < 0 ? 1 : 0);
+            sum += x < 1 ? from_before(u) : from_after(u - along * way);
+        }
+        return float4(sum / TAPS, 1);
+    }
+    if (kind < 3.5) {
+        // Zoom and spin, around the middle.
+        bool turn = kind > 2.5;
+        float mixed = smoothstep(0.4, 0.6, p);
+        float2 c = (i.uv - 0.5) * float2(aspect, 1);
+        [loop] for (int m = 0; m < TAPS; m++) {
+            float at = q + ((m + 0.5 + grain) / TAPS - 0.5) * speed * 0.13;
+            float2 a, b;
+            if (turn) {
+                float t = way * at * 1.5708;
+                float closer = 1 / (1 + 0.35 * sin(3.14159 * p));
+                float2 r = float2(c.x * cos(t) - c.y * sin(t), c.x * sin(t) + c.y * cos(t)) * closer;
+                a = r;
+                b = float2(r.y, -r.x) * way; // a quarter turn back
+            } else {
+                a = c * exp2(-1.6 * at);
+                b = c * exp2(-1.6 * (at - 1));
+            }
+            float2 whole = float2(aspect, 1);
+            sum += lerp(from_before(a / whole + 0.5), from_after(b / whole + 0.5), mixed);
+        }
+        return float4(sum / TAPS, 1);
+    }
+    if (kind < 4.5) {
+        // Flash: quickly up, slowly down, never all the way to white.
+        float d = p - 0.4;
+        float light = 0.8 * exp(-d * d / (d < 0 ? 0.012 : 0.05));
+        light *= smoothstep(0, 0.1, p) * smoothstep(1, 0.8, p);
+        float2 u = (i.uv - 0.5) * (1 - 0.06 * (1 - p) * smoothstep(0.3, 0.5, p)) + 0.5;
+        float3 c = lerp(from_before(i.uv), from_after(u), smoothstep(0.3, 0.5, p));
+        return float4(c + (1 - c) * light, 1);
+    }
+    // Glitch: each band changes over once, at its own time.
+    float beat = floor(p * 10);
+    float amount = sin(3.14159 * p);
+    float band = floor(i.uv.y * 9) + floor(frac(i.uv.y * 9) * 3) * 0.31 * floor(hash(float2(floor(i.uv.y * 9), 3)) * 2);
+    float aside = (hash(float2(band, beat)) - 0.5) * (hash(float2(band, beat + 40)) > 0.45 ? 1 : 0) * amount * 0.3;
+    float split = 0.014 * amount * way;
+    bool next = hash(float2(band, 11)) * 0.6 + 0.2 < p;
+    float2 u = i.uv + float2(aside, 0);
+    float2 s = float2(split, 0);
+    if (next) {
+        return float4(from_after(u + s).r, from_after(u).g, from_after(u - s).b, 1);
+    }
+    return float4(from_before(u + s).r, from_before(u).g, from_before(u - s).b, 1);
+}
 "#;
+
+#[repr(C)]
+struct JoinConsts {
+    kind: f32,
+    p: f32,
+    way: f32,
+    aspect: f32,
+}
 
 #[repr(C)]
 struct Consts {
@@ -177,6 +263,12 @@ struct Card {
     /// Shares the device with the decoder and encoder. None in software.
     manager: Option<IMFDXGIDeviceManager>,
     consts: ID3D11Buffer,
+    /// What layers are drawn with, and the transitions.
+    layer_ps: Option<ID3D11PixelShader>,
+    join_ps: Option<ID3D11PixelShader>,
+    join_consts: ID3D11Buffer,
+    /// The two clips of a transition, each drawn whole. Made when needed.
+    sides: Vec<(Texture, ID3D11RenderTargetView)>,
     target: ID3D11Texture2D,
     target_view: ID3D11RenderTargetView,
     /// The current frame of the recording.
@@ -225,10 +317,14 @@ impl Card {
             let (mut vs, mut ps) = (None, None);
             device.CreateVertexShader(bytes_of(&vsb), None, Some(&mut vs))?;
             device.CreatePixelShader(bytes_of(&psb), None, Some(&mut ps))?;
-            let mut consts = None;
-            let size = std::mem::size_of::<Consts>() as u32;
-            device.CreateBuffer(&D3D11_BUFFER_DESC { ByteWidth: size, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() }, None, Some(&mut consts))?;
-            let consts = consts.context("no buffer")?;
+            let mut join_ps = None;
+            device.CreatePixelShader(bytes_of(&compile(b"join\0", b"ps_4_0\0")?), None, Some(&mut join_ps))?;
+            let buffer = |size: usize| -> Result<ID3D11Buffer> {
+                let mut b = None;
+                device.CreateBuffer(&D3D11_BUFFER_DESC { ByteWidth: size as u32, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() }, None, Some(&mut b))?;
+                b.context("no buffer")
+            };
+            let (consts, join_consts) = (buffer(std::mem::size_of::<Consts>())?, buffer(std::mem::size_of::<JoinConsts>())?);
             let mut smp = None;
             let edge = D3D11_TEXTURE_ADDRESS_CLAMP;
             device.CreateSamplerState(&D3D11_SAMPLER_DESC { Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR, AddressU: edge, AddressV: edge, AddressW: edge, MaxLOD: f32::MAX, ..Default::default() }, Some(&mut smp))?;
@@ -258,12 +354,12 @@ impl Card {
             ctx.VSSetShader(vs.as_ref(), None);
             ctx.PSSetShader(ps.as_ref(), None);
             ctx.VSSetConstantBuffers(0, Some(&[Some(consts.clone())]));
-            ctx.PSSetConstantBuffers(0, Some(&[Some(consts.clone())]));
+            ctx.PSSetConstantBuffers(0, Some(&[Some(consts.clone()), Some(join_consts.clone())]));
             ctx.PSSetSamplers(0, Some(&[smp]));
             ctx.OMSetBlendState(over.as_ref(), None, u32::MAX);
             ctx.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: scene.width as f32, Height: scene.height as f32, MaxDepth: 1.0, ..Default::default() }]));
 
-            let mut card = Self { device, ctx, manager, consts, target, target_view, frame: None, pictures: Vec::new() };
+            let mut card = Self { device, ctx, manager, consts, layer_ps: ps, join_ps, join_consts, sides: Vec::new(), target, target_view, frame: None, pictures: Vec::new() };
             for p in pictures {
                 if p.bgra.len() < p.width as usize * p.height as usize * 4 || p.width == 0 || p.height == 0 {
                     bail!("a picture is damaged");
@@ -343,12 +439,61 @@ impl Card {
         }
     }
 
+    /// Draws the scene with the current frame.
     unsafe fn draw(&self, scene: &Scene) {
+        unsafe { self.draw_to(&self.target_view, scene, scene.layers.len()) }
+    }
+
+    /// The same, as one side of a transition: 0 for the clip before, 1 for the
+    /// next. Leaves out the last `steady` layers.
+    unsafe fn draw_side(&mut self, side: usize, scene: &Scene, steady: usize) -> Result<()> {
+        unsafe {
+            while self.sides.len() < 2 {
+                let mut tex = None;
+                let bind = D3D11_BIND_FLAG(D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0);
+                self.device.CreateTexture2D(&texture_desc(scene.width, scene.height, DXGI_FORMAT_B8G8R8A8_UNORM, bind), None, Some(&mut tex))?;
+                let tex = tex.context("no texture")?;
+                let (mut view, mut target) = (None, None);
+                self.device.CreateShaderResourceView(&tex, None, Some(&mut view))?;
+                self.device.CreateRenderTargetView(&tex, None, Some(&mut target))?;
+                let t = Texture { tex, view: view.context("no view")?, w: scene.width, h: scene.height, format: DXGI_FORMAT_B8G8R8A8_UNORM };
+                self.sides.push((t, target.context("no view")?));
+            }
+            self.draw_to(&self.sides[side].1, scene, scene.layers.len() - steady);
+            Ok(())
+        }
+    }
+
+    /// Draws a transition between the two sides, `p` (0..1) of the way, and the
+    /// last `steady` layers of the scene over it.
+    unsafe fn draw_join(&self, join: &Join, p: f32, scene: &Scene, steady: usize) {
+        unsafe {
+            let c = JoinConsts { kind: join.kind as u32 as f32, p: p.clamp(0.0, 1.0), way: join.way, aspect: scene.width as f32 / scene.height as f32 };
+            self.ctx.UpdateSubresource(&self.join_consts, 0, None, &c as *const JoinConsts as _, 0, 0);
+            let whole = Consts { place: rect4(&Rect::FULL), crop: rect4(&Rect::FULL), opacity: 1.0, solid: 1.0, unused: [0.0; 2] };
+            self.ctx.UpdateSubresource(&self.consts, 0, None, &whole as *const Consts as _, 0, 0);
+            self.ctx.OMSetRenderTargets(Some(&[Some(self.target_view.clone())]), None);
+            self.ctx.PSSetShader(self.join_ps.as_ref(), None);
+            self.ctx.PSSetShaderResources(0, Some(&[Some(self.sides[0].0.view.clone()), Some(self.sides[1].0.view.clone())]));
+            self.ctx.Draw(4, 0);
+            self.ctx.PSSetShaderResources(0, Some(&[None, None]));
+            self.ctx.PSSetShader(self.layer_ps.as_ref(), None);
+            self.layers(&scene.layers[scene.layers.len() - steady..]);
+        }
+    }
+
+    unsafe fn draw_to(&self, target: &ID3D11RenderTargetView, scene: &Scene, layers: usize) {
         unsafe {
             let [r, g, b] = scene.background.map(|c| c as f32 / 255.0);
-            self.ctx.ClearRenderTargetView(&self.target_view, &[r, g, b, 1.0]);
-            self.ctx.OMSetRenderTargets(Some(&[Some(self.target_view.clone())]), None);
-            for l in &scene.layers {
+            self.ctx.ClearRenderTargetView(target, &[r, g, b, 1.0]);
+            self.ctx.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
+            self.layers(&scene.layers[..layers]);
+        }
+    }
+
+    unsafe fn layers(&self, layers: &[Layer]) {
+        unsafe {
+            for l in layers {
                 let (t, c) = match l {
                     Layer::Video { crop, place } => {
                         let Some(f) = &self.frame else { continue };
@@ -706,41 +851,130 @@ impl Output {
         }
     }
 
-    /// Writes sound up to the time `t`.
-    unsafe fn sound_to(&mut self, sound: &mut Sound, t: i64) -> Result<()> {
+    /// Writes sound up to the time `t`. With a clip coming in, its sound is
+    /// mixed in from the time it `start`s, over `len`.
+    unsafe fn sound_to(&mut self, sound: &mut Sound, mut into: Option<(&mut Sound, i64, i64)>, t: i64) -> Result<()> {
         unsafe {
             let Some(stream) = self.sound else { return Ok(()) };
-            let n = sound_frames(t) - self.sound_at;
-            if n <= 0 {
-                return Ok(());
+            let to = sound_frames(t);
+            while self.sound_at < to {
+                let (mut n, mut pcm) = (to - self.sound_at, None);
+                if let Some((next, start, len)) = &mut into {
+                    let (start, len) = (sound_frames(*start), sound_frames(*len));
+                    if self.sound_at < start {
+                        n = n.min(start - self.sound_at);
+                    } else {
+                        let mut mixed = sound.take(n)?;
+                        crossfade(&mut mixed, &next.take(n)?, self.sound_at - start, len);
+                        pcm = Some(mixed);
+                    }
+                }
+                let pcm = match pcm {
+                    Some(p) => p,
+                    None => sound.take(n)?,
+                };
+                let buf = MFCreateMemoryBuffer(pcm.len() as u32)?;
+                let mut p = std::ptr::null_mut();
+                buf.Lock(&mut p, None, None)?;
+                std::ptr::copy_nonoverlapping(pcm.as_ptr(), p, pcm.len());
+                buf.Unlock()?;
+                buf.SetCurrentLength(pcm.len() as u32)?;
+                let s = MFCreateSample()?;
+                s.AddBuffer(&buf)?;
+                let at = sound_time(self.sound_at);
+                self.sound_at += n;
+                s.SetSampleTime(at)?;
+                s.SetSampleDuration(sound_time(self.sound_at) - at)?;
+                self.w.WriteSample(stream, &s).context("write the sound")?;
             }
-            let pcm = sound.take(n)?;
-            let buf = MFCreateMemoryBuffer(pcm.len() as u32)?;
-            let mut p = std::ptr::null_mut();
-            buf.Lock(&mut p, None, None)?;
-            std::ptr::copy_nonoverlapping(pcm.as_ptr(), p, pcm.len());
-            buf.Unlock()?;
-            buf.SetCurrentLength(pcm.len() as u32)?;
-            let s = MFCreateSample()?;
-            s.AddBuffer(&buf)?;
-            let at = sound_time(self.sound_at);
-            self.sound_at += n;
-            s.SetSampleTime(at)?;
-            s.SetSampleDuration(sound_time(self.sound_at) - at)?;
-            self.w.WriteSample(stream, &s).context("write the sound")
+            Ok(())
         }
     }
 }
 
-fn make(hardware: bool, shots: &[Shot], pictures: &[Image], tmp: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
-    let stretches: Vec<Stretch> = shots
-        .iter()
-        .map(|(p, _)| {
-            let to = p.to_ms.or_else(|| crate::store::mp4_duration_ms(&p.path)).with_context(|| format!("no video in {}", p.path.display()))?;
-            Ok(Stretch { from: p.from_ms.max(0) * TICKS_PER_MS, to: to * TICKS_PER_MS })
-        })
-        .collect::<Result<_>>()?;
-    let total = stretches.iter().map(|s| s.to - s.from).sum::<i64>().max(1);
+/// A shot being played, from `start` in the video.
+struct Playing<'a> {
+    scene: &'a Scene,
+    video: Picture,
+    sound: Sound,
+    stretch: Stretch,
+    start: i64,
+    /// Read, but not shown yet.
+    waiting: Option<(i64, i64, IMFSample)>,
+}
+
+impl<'a> Playing<'a> {
+    unsafe fn open((part, scene): &Shot<'a>, stretch: Stretch, start: i64, card: &Card) -> Result<Self> {
+        unsafe {
+            let video = Picture::open(&part.path, card)?;
+            if stretch.from > 0 {
+                seek(&video.r, stretch.from)?;
+            }
+            Ok(Self { scene, video, sound: Sound::open(&part.path, stretch.from)?, stretch, start, waiting: None })
+        }
+    }
+
+    fn end(&self) -> i64 {
+        self.start + self.stretch.to - self.stretch.from
+    }
+
+    /// The next frame, with its time in the video and its length.
+    unsafe fn next(&mut self) -> Result<Option<(i64, i64, IMFSample)>> {
+        unsafe {
+            if let Some(f) = self.waiting.take() {
+                return Ok(Some(f));
+            }
+            while let Some((ts, dur, s)) = self.video.next()? {
+                match self.stretch.place(ts, dur) {
+                    Frame::Before => {}
+                    Frame::After => return Ok(None),
+                    Frame::At(t) => return Ok(Some((self.start + t, dur, s))),
+                }
+            }
+            Ok(None)
+        }
+    }
+
+    /// The frame to show at the time `t`, if it isn't the one shown already.
+    unsafe fn frame_at(&mut self, t: i64) -> Result<Option<IMFSample>> {
+        unsafe {
+            let mut found = None;
+            while let Some((at, dur, s)) = self.next()? {
+                if at > t {
+                    self.waiting = Some((at, dur, s));
+                    break;
+                }
+                found = Some(s);
+            }
+            Ok(found)
+        }
+    }
+}
+
+/// How many of the last layers stay as they are from one scene to the other: a
+/// title or a banner in front of the footage. Transitions leave those alone.
+fn steady_layers(a: &Scene, b: &Scene, pictures: &[Image]) -> usize {
+    let same = |x: &Layer, y: &Layer| match (x, y) {
+        (Layer::Picture { index: i, place: p, opacity: o }, Layer::Picture { index: j, place: q, opacity: r }) => {
+            let (m, n) = (&pictures[*i], &pictures[*j]);
+            (p, o) == (q, r) && (i == j || (m.width, m.height) == (n.width, n.height) && m.bgra == n.bgra)
+        }
+        _ => false,
+    };
+    a.layers.iter().rev().zip(b.layers.iter().rev()).take_while(|(x, y)| same(x, y)).count()
+}
+
+fn make(hardware: bool, shots: &[Shot], joins: &[usize], pictures: &[Image], tmp: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
+    let mut ends = Vec::new();
+    let mut stretches = Vec::new();
+    for (p, _) in shots {
+        let file = crate::store::mp4_duration_ms(&p.path);
+        let to = p.to_ms.or(file).with_context(|| format!("no video in {}", p.path.display()))?;
+        stretches.push(Stretch { from: p.from_ms.max(0) * TICKS_PER_MS, to: to * TICKS_PER_MS });
+        ends.push(file.unwrap_or(to) * TICKS_PER_MS);
+    }
+    let joins = crate::transition::plan(&mut stretches, &ends, joins, TICKS_PER_MS);
+    let total = (stretches.iter().map(|s| s.to - s.from).sum::<i64>() - joins.iter().flatten().map(|j| j.len).sum::<i64>()).max(1);
     unsafe {
         let mut card = Card::new(hardware, shots[0].1, pictures)?;
         let mut has_sound = false;
@@ -748,39 +982,60 @@ fn make(hardware: bool, shots: &[Shot], pictures: &[Image], tmp: &Path, progress
             has_sound |= Sound::reader(&p.path)?.is_some();
         }
         let mut out: Option<Output> = None;
-        let mut offset = 0i64;
         let mut drawn = 0u64;
-        for ((part, scene), stretch) in shots.iter().zip(&stretches) {
-            let mut video = Picture::open(&part.path, &card)?;
-            if stretch.from > 0 {
-                seek(&video.r, stretch.from)?;
-            }
-            let mut sound = Sound::open(&part.path, stretch.from)?;
+        let mut coming: Option<Playing> = None;
+        let mut offset = 0i64;
+        for (i, shot) in shots.iter().enumerate() {
+            let mut now = match coming.take() {
+                Some(p) => p,
+                None => Playing::open(shot, stretches[i], offset, &card)?,
+            };
             let out = match &mut out {
                 Some(o) => o,
-                None => out.insert(Output::create(tmp, &card, scene, video.rate, has_sound)?),
+                None => out.insert(Output::create(tmp, &card, now.scene, now.video.rate, has_sound)?),
             };
-            let end = offset + stretch.to - stretch.from;
-            while let Some((ts, dur, s)) = video.next()? {
+            let end = now.end();
+            offset = end;
+            // The transition into the next shot: how, when, and what's in front of it.
+            let join = joins.get(i + 1).copied().flatten().map(|j| (j, end - j.len, steady_layers(now.scene, shots[i + 1].1, pictures)));
+            // Has the next shot shown anything yet?
+            let mut arrived = false;
+            while let Some((t, dur, s)) = now.next()? {
                 if cancel() {
                     bail!(CANCELLED);
                 }
-                let t = match stretch.place(ts, dur) {
-                    Frame::Before => continue,
-                    Frame::After => break,
-                    // The clip opens with a picture, whatever the footage does.
-                    Frame::At(_) if drawn == 0 => 0,
-                    Frame::At(t) => offset + t,
-                };
-                card.load(&s, &video.size)?;
-                card.draw(scene);
-                out.picture(&card, scene, t, dur)?;
+                // The clip opens with a picture, whatever the footage does.
+                let t = if drawn == 0 { 0 } else { t };
+                card.load(&s, &now.video.size)?;
+                let ahead = (t + SOUND_AHEAD).min(end);
+                if let Some((_, start, _)) = join.filter(|(_, start, _)| coming.is_none() && ahead.max(t + dur) >= *start) {
+                    coming = Some(Playing::open(&shots[i + 1], stretches[i + 1], start, &card)?);
+                }
+                match (&join, &mut coming) {
+                    (Some((j, start, steady)), Some(next)) if t >= *start => {
+                        card.draw_side(0, now.scene, *steady)?;
+                        if let Some(s) = next.frame_at(t + dur / 2)? {
+                            card.load(&s, &next.video.size)?;
+                            card.draw_side(1, next.scene, *steady)?;
+                            arrived = true;
+                        }
+                        if arrived {
+                            card.draw_join(j, (t + dur / 2 - start) as f32 / j.len as f32, next.scene, *steady);
+                        } else {
+                            card.draw_join(j, 0.0, now.scene, *steady);
+                        }
+                    }
+                    _ => card.draw(now.scene),
+                }
+                out.picture(&card, now.scene, t, dur)?;
                 drawn += 1;
-                out.sound_to(&mut sound, (t + SOUND_AHEAD).min(end))?;
+                out.sound_to(&mut now.sound, coming.as_mut().zip(join).map(|(n, (j, start, _))| (&mut n.sound, start, j.len)), ahead)?;
                 progress((t as f64 / total as f64).min(0.99) as f32);
             }
-            out.sound_to(&mut sound, end)?;
-            offset = end;
+            if let Some((_, start, _)) = join.filter(|_| coming.is_none()) {
+                coming = Some(Playing::open(&shots[i + 1], stretches[i + 1], start, &card)?);
+            }
+            out.sound_to(&mut now.sound, coming.as_mut().zip(join).map(|(n, (j, start, _))| (&mut n.sound, start, j.len)), end)?;
         }
         let Some(out) = out.filter(|_| drawn > 0) else { bail!("no footage in that range") };
         out.w.Finalize().context("finish the output file")?;
@@ -811,7 +1066,7 @@ mod tests {
         crate::health::mf_start().unwrap();
         let out = temp(name);
         let shots: Vec<Shot> = parts.iter().map(|p| (p.clone(), scene)).collect();
-        make(false, &shots, pictures, &out, &mut |_| {}, &|| false).unwrap();
+        make(false, &shots, &[], pictures, &out, &mut |_| {}, &|| false).unwrap();
         out
     }
 
@@ -921,7 +1176,7 @@ mod tests {
         let (plain, mut covered) = (Scene::plain(1280, 720), Scene::plain(1280, 720));
         covered.layers.push(Layer::Picture { index: 0, place: Rect::FULL, opacity: 1.0 });
         let out = temp("ways");
-        make(false, &[(part(1, 0, Some(500)), &plain), (part(1, 0, Some(500)), &covered)], &[red], &out, &mut |_| {}, &|| false).unwrap();
+        make(false, &[(part(1, 0, Some(500)), &plain), (part(1, 0, Some(500)), &covered)], &[], &[red], &out, &mut |_| {}, &|| false).unwrap();
         // Inside the fourth bar: blue in the footage, red under the picture.
         let px = |ms| {
             let f = frame(&out, ms);
@@ -931,7 +1186,7 @@ mod tests {
         let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) <= 20);
         assert!(near(px(100), [0, 0, 255]), "{:?}", px(100));
         assert!(near(px(700), [255, 0, 0]), "{:?}", px(700));
-        let sizes = render(&[(part(1, 0, None), &plain), (part(1, 0, None), &Scene::plain(320, 180))], &[], &out, &mut |_| {}, &|| false);
+        let sizes = render(&[(part(1, 0, None), &plain), (part(1, 0, None), &Scene::plain(320, 180))], &[], &[], &out, &mut |_| {}, &|| false);
         assert!(sizes.is_err());
         let _ = std::fs::remove_file(&out);
     }
@@ -939,9 +1194,9 @@ mod tests {
     #[test]
     fn a_stopped_or_failed_render_leaves_nothing() {
         let out = temp("stopped");
-        let e = render(&[(part(1, 0, None), &Scene::plain(320, 180))], &[], &out, &mut |_| {}, &|| true).unwrap_err();
+        let e = render(&[(part(1, 0, None), &Scene::plain(320, 180))], &[], &[], &out, &mut |_| {}, &|| true).unwrap_err();
         assert_eq!(e.to_string(), CANCELLED);
-        assert!(render(&[(part(1, 60_000, Some(61_000)), &Scene::plain(320, 180))], &[], &out, &mut |_| {}, &|| false).is_err());
+        assert!(render(&[(part(1, 60_000, Some(61_000)), &Scene::plain(320, 180))], &[], &[], &out, &mut |_| {}, &|| false).is_err());
         assert!(!out.exists() && !out.with_extension("mp4.part").exists());
     }
 
@@ -950,7 +1205,7 @@ mod tests {
     fn renders_with_what_the_pc_has() {
         let out = temp("any");
         let mut last = 0.0;
-        render(&[(part(1, 500, Some(2_500)), &Scene::plain(1280, 720))], &[], &out, &mut |p| last = p, &|| false).unwrap();
+        render(&[(part(1, 500, Some(2_500)), &Scene::plain(1280, 720))], &[], &[], &out, &mut |p| last = p, &|| false).unwrap();
         assert_eq!(last, 1.0);
         let h = crate::health::check_file(&out);
         assert!(h.ok(), "{h:?}");
@@ -966,5 +1221,44 @@ mod tests {
         assert_eq!(img.bgra[..4], [255, 255, 255, 255]);
         assert!(img.bgra.chunks(4).any(|p| p == [0, 0, 0, 0]));
         assert!(picture(b"not a picture").is_err());
+    }
+
+    #[test]
+    fn transitions_keep_the_length_and_end_on_the_next_clip() {
+        crate::health::mf_start().unwrap();
+        let scene = Scene::plain(320, 180);
+        let out = temp("joined");
+        // The files go on past the cut, so nothing gets shorter.
+        let shots = [(part(1, 1_000, Some(3_000)), &scene), (part(2, 2_000, Some(4_000)), &scene), (part(1, 2_000, Some(4_000)), &scene)];
+        make(false, &shots, &[1, 2], &[], &out, &mut |_| {}, &|| false).unwrap();
+        let h = crate::health::check_file(&out);
+        assert!(h.ok(), "{h:?}");
+        assert!(h.video_frames.abs_diff(180) <= 2, "{h:?}");
+        assert!((h.audio_s.unwrap() - 6.0).abs() < 0.06, "{h:?}");
+        // Outside the transitions each clip is where it would be without them.
+        for (ms, file, at) in [(1_500, 1, 2_500), (2_500, 2, 2_500), (3_500, 2, 3_500), (4_500, 1, 2_500), (5_900, 1, 3_900)] {
+            let d = difference(&frame(&out, ms), (0, 0), &frame(&media(file), at), (0, 0), (320, 180));
+            assert!(d < 6.0, "at {ms} ms the picture is {d:.1} off");
+        }
+        let _ = std::fs::remove_file(&out);
+    }
+
+    #[test]
+    fn transitions_leave_the_title_alone() {
+        crate::health::mf_start().unwrap();
+        let red = || Image { width: 2, height: 2, bgra: [0, 0, 255, 255].repeat(4) };
+        let title = |index| Layer::Picture { index, place: Rect { x: 0.0, y: 0.0, w: 1.0, h: 0.2 }, opacity: 1.0 };
+        let (mut a, mut b) = (Scene::plain(320, 180), Scene::plain(320, 180));
+        a.layers.push(title(0));
+        b.layers.push(title(1));
+        assert_eq!(steady_layers(&a, &b, &[red(), red()]), 1);
+        let out = temp("title");
+        make(false, &[(part(1, 0, Some(1_500)), &a), (part(2, 0, Some(1_500)), &b)], &[1], &[red(), red()], &out, &mut |_| {}, &|| false).unwrap();
+        for ms in [1_300, 1_400, 1_500, 1_600] {
+            let f = frame(&out, ms);
+            let o = ((f.height / 10 * f.width + f.width / 2) * 4) as usize;
+            assert!(f.bgra[o + 2] > 235 && f.bgra[o] < 20, "at {ms} ms: {:?}", &f.bgra[o..o + 3]);
+        }
+        let _ = std::fs::remove_file(&out);
     }
 }

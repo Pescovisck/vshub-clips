@@ -225,7 +225,7 @@ async function editClip(item) {
 // items: { key, id | path, mode, from, to, name, why, still, stillMs, base }
 const REEL_KEY = "vs.reel", REEL_MOST = 8, REEL_MS = 150000;
 function getReel() {
-  if (!state.reel) { state.reel = { title: "", layout: null, items: [] }; try { Object.assign(state.reel, JSON.parse(localStorage.getItem(REEL_KEY) || "{}")); } catch {} state.reel.items = state.reel.items.filter((i) => !i.off); }
+  if (!state.reel) { state.reel = { title: "", layout: null, transitions: true, items: [] }; try { Object.assign(state.reel, JSON.parse(localStorage.getItem(REEL_KEY) || "{}")); } catch {} state.reel.items = state.reel.items.filter((i) => !i.off); }
   return state.reel;
 }
 const keepReel = () => { try { localStorage.setItem(REEL_KEY, JSON.stringify(state.reel)); } catch {} };
@@ -276,12 +276,14 @@ function reelSaving() {
 const reelPanel = () => `<aside class="rl" aria-label="Your reel"><div class="rl-h"><h2>Your reel</h2><span id="rl-sum"></span><button class="btn small" id="rl-clear">Clear</button></div>
     <div class="rl-list" id="rl-list" role="list"></div>
     <div class="rl-f"><div class="rl-lh"><h3 id="rl-lt">Layout</h3><a href="#/layouts">Edit layouts</a></div><div class="rl-lays" id="rl-lays" role="group" aria-labelledby="rl-lt"></div>
+      <label class="switch" id="rl-trans"><input type="checkbox"><span>Transitions between clips</span></label>
       <label for="rl-title">Name</label><input type="text" id="rl-title" maxlength="60"><p id="rl-note" hidden>This layout shows it as the title.</p>
       <div class="row"><button class="btn primary" id="rl-save"></button><button class="btn" id="rl-stop" hidden>Stop</button></div></div></aside>`;
 async function wireReel() {
   await edOpened;
   const r = getReel(); if (!$("#rl-list")) return;
   $("#rl-title").oninput = (e) => { r.title = e.target.value; keepReel(); reelThumbs(); };
+  $("#rl-trans input").checked = r.transitions; $("#rl-trans input").onchange = (e) => { r.transitions = e.target.checked; keepReel(); };
   $("#rl-clear").onclick = () => setReel([], "Reel cleared.");
   $("#rl-save").onclick = saveReel;
   $("#rl-stop").onclick = () => invoke("cancel_export").catch(() => {});
@@ -311,7 +313,7 @@ function paintReel(focus) {
   const el = $("#rl-list"); if (!el) return;
   const { items } = getReel(), top = el.scrollTop, more = items.length > (el._n ?? items.length); el._n = items.length;
   $("#rl-sum").textContent = items.length ? `${plural(items.length, "clip")}, ${clock(reelMs(items))}` : "";
-  $("#rl-clear").hidden = !items.length;
+  $("#rl-clear").hidden = !items.length; $("#rl-trans").hidden = items.length < 2;
   el.innerHTML = items.map((i, n) => `<div class="rl-row" role="listitem" tabindex="0" data-n="${n}" aria-label="${n + 1}, ${esc(i.name)}. Up and down arrows move it, Enter edits it, Delete takes it out" title="Click to edit, drag to move"><span class="rl-i">${n + 1}</span><span class="cc-v">${stillTag(i.still, i.stillMs)}</span>
       <div class="rl-n"><b>${esc(i.name)}</b><small title="${esc(i.why)}">${clock(i.to - i.from)}, ${esc(i.why)}</small></div><button class="rl-x" aria-label="Take ${esc(i.name)} out of the reel" title="Take out">✕</button></div>`).join("")
     || `<p class="rl-none">Click the clips you want and they line up here. Drag them to change the order, or click one to change where it starts and ends.</p>`;
@@ -368,7 +370,7 @@ function reelLayout() {
   r.layout = it.id; keepReel(); return it;
 }
 async function saveReel() {
-  const on = getReel().items;
+  const r = getReel(), on = r.items;
   if (state.exporting || !on.length) return;
   state.exporting = { id: "reel", clip: true, reel: true, p: 0 }; reelSaving();
   try {
@@ -385,6 +387,6 @@ async function saveReel() {
     }
     // One clip keeps its map and time in the name of the file.
     if (on.length === 1) { const [i] = on; await invoke("render_clip", { id: i.id || null, path: i.path || null, fromMs: Math.round(i.from), toMs: Math.round(i.to), title, scene: scenes[0], pictures }); return; }
-    await invoke("render_reel", { items: on.map((i) => ({ id: i.id || null, path: i.path || null, from_ms: Math.round(i.from), to_ms: Math.round(i.to), scene: huds.indexOf(hudOf(i.mode)) })), title: title || "Reel", scenes, pictures });
+    await invoke("render_reel", { items: on.map((i) => ({ id: i.id || null, path: i.path || null, from_ms: Math.round(i.from), to_ms: Math.round(i.to), scene: huds.indexOf(hudOf(i.mode)) })), title: title || "Reel", scenes, pictures, transitions: r.transitions });
   } catch (e) { state.exporting = null; reelSaving(); toast(esc(e?.message || e)); }
 }

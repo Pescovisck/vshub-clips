@@ -851,6 +851,30 @@ fn cmd_health(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Draws `clips` (file, from ms, to ms, and again) into one video.
+fn draw(edit: &str, out: &str, clips: &[String], transitions: bool) -> Result<()> {
+    use base64::Engine;
+    #[derive(serde::Deserialize)]
+    struct Edit {
+        scene: finals_core::scene::Scene,
+        pictures: Vec<String>,
+    }
+    let e: Edit = serde_json::from_str(&std::fs::read_to_string(edit)?)?;
+    let pictures = e.pictures.iter().map(|p| finals_core::render::picture(&base64::engine::general_purpose::STANDARD.decode(p)?)).collect::<Result<Vec<_>>>()?;
+    let shots = clips
+        .chunks(3)
+        .map(|c| {
+            let [video, from, to] = c else { anyhow::bail!("each clip is <video.mp4> <from ms> <to ms>") };
+            Ok((finals_core::export::Part { path: video.into(), from_ms: from.parse()?, to_ms: Some(to.parse()?) }, &e.scene))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let joins: Vec<usize> = if transitions { (1..shots.len()).collect() } else { Vec::new() };
+    let t = Instant::now();
+    finals_core::render::render(&shots, &joins, &pictures, out.as_ref(), &mut |_| {}, &|| false)?;
+    println!("made in {:.1} s: {:?}", t.elapsed().as_secs_f32(), finals_core::health::check_file(out.as_ref()));
+    Ok(())
+}
+
 fn main() -> Result<()> {
     finals_core::logging::init(None);
     unsafe {
@@ -1070,20 +1094,16 @@ fn main() -> Result<()> {
         Some("edit") => {
             // edit <video.mp4> <from ms> <to ms> <edit.json> <out.mp4>: an edited clip, as the
             // interface asks for it (see devtest/edit-quick-cash.json).
-            use base64::Engine;
-            #[derive(serde::Deserialize)]
-            struct Edit {
-                scene: finals_core::scene::Scene,
-                pictures: Vec<String>,
-            }
             let [_, _, video, from, to, edit, out] = args.as_slice() else { anyhow::bail!("usage: edit <video.mp4> <from ms> <to ms> <edit.json> <out.mp4>") };
-            let e: Edit = serde_json::from_str(&std::fs::read_to_string(edit)?)?;
-            let pictures = e.pictures.iter().map(|p| finals_core::render::picture(&base64::engine::general_purpose::STANDARD.decode(p)?)).collect::<Result<Vec<_>>>()?;
-            let part = finals_core::export::Part { path: video.into(), from_ms: from.parse()?, to_ms: Some(to.parse()?) };
-            let t = Instant::now();
-            finals_core::render::render(&[(part, &e.scene)], &pictures, out.as_ref(), &mut |_| {}, &|| false)?;
-            println!("made in {:.1} s: {:?}", t.elapsed().as_secs_f32(), finals_core::health::check_file(out.as_ref()));
-            Ok(())
+            draw(edit, out, &[video.clone(), from.clone(), to.clone()], false)
+        }
+        // reel <edit.json> <out.mp4> [--cuts] <video.mp4> <from ms> <to ms> ...: several, with
+        // transitions between them, or plain cuts.
+        Some("reel") => {
+            let cuts = args.iter().any(|a| a == "--cuts");
+            let args: Vec<String> = args.iter().filter(|a| *a != "--cuts").cloned().collect();
+            let [_, _, edit, out, clips @ ..] = args.as_slice() else { anyhow::bail!("usage: reel <edit.json> <out.mp4> [--cuts] <video.mp4> <from ms> <to ms> ...") };
+            draw(edit, out, clips, !cuts)
         }
         Some("clip") => {
             let [root, id, from, to, out] = args.get(2..7).context("clip <root> <id> <from s> <to s> <out.mp4>")? else { unreachable!() };
