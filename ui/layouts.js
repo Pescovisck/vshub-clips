@@ -91,7 +91,14 @@ const copyLook = (v) => (Array.isArray(v) ? v.map(copyLook) : v && typeof v === 
 // The first time: the ready-made layouts, after the ones saved with 0.2. The
 // last clip's look comes along if something was made there and not saved.
 function carryOver() {
-  if (edStore.layouts.some((x) => x.id)) return;
+  // 0.3.0 made square and portrait without the clock and the objectives, which
+  // the kill feed then covered. Once, if they're still like that.
+  const fixed = localStorage.getItem("vs.ready"); try { localStorage.setItem("vs.ready", "1"); } catch {}
+  if (edStore.layouts.some((x) => x.id)) {
+    const odd = fixed ? [] : edStore.layouts.filter((x) => ["ready-square", "ready-post"].includes(x.id) && x.look.off.tall.join() === "timer,bar" && !Object.keys(x.look.own).length);
+    odd.forEach((x) => { x.look.off.tall = []; }); if (odd.length) keepLayouts();
+    return;
+  }
   const old = edStore.layouts.map((x) => ({ id: x.name, name: x.name, look: { ...freshLook(), ...x.look } }));
   let last = edStore.look;
   // From before layers.

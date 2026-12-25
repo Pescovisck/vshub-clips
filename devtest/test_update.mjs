@@ -18,7 +18,7 @@ await page.waitForFunction(() => (typeof newLook === "function" || typeof render
 
 const said = await page.evaluate(async (what) => {
   const src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
-  const image = { id: "img1", name: "Channel", src, w: 1, h: 1 }, layers = typeof edKeep === "function";
+  const image = { id: "img1", name: "Channel", src, w: 1, h: 1 }, pages = typeof renderLayouts === "function", layers = pages || typeof edKeep === "function";
   const reel = { title: "Kept reel", shape: "tall", items: [{ key: "a@1", id: "a", from: 1000, to: 9000, name: "Kept", why: "", still: "x", stillMs: 0 }] };
   if (what === "put") {
     localStorage.setItem("vs.colour", "#FF5722");
@@ -26,8 +26,12 @@ const said = await page.evaluate(async (what) => {
     if (!layers) localStorage.setItem("vs.editor", JSON.stringify({ banner: true, bannerText: "Kestrel Cup", images: [image] }));
     else {
       await edOpened;
-      const look = { ...newLook(""), banner: true, bannerText: "Kestrel Cup", images: [image], name: "My channel" };
-      if (!(await edKeep("layouts", [{ name: "My channel", look }])) || !(await edKeep("first", "My channel"))) throw new Error("the layout wasn't stored");
+      const look = { ...(pages ? freshLook() : newLook("")), banner: true, bannerText: "Kestrel Cup", images: [image], name: "My channel" };
+      if (pages) {
+        localStorage.setItem("vs.reel", JSON.stringify({ ...reel, layout: "My channel" }));
+        edStore.layouts.unshift({ id: "My channel", name: "My channel", look });
+        if (!(await keepLayouts())) throw new Error("the layout wasn't stored");
+      } else if (!(await edKeep("layouts", [{ name: "My channel", look }])) || !(await edKeep("first", "My channel"))) throw new Error("the layout wasn't stored");
       localStorage.setItem("test.layout", "1");
     }
     return ["stored"];
