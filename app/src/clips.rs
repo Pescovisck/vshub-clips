@@ -100,12 +100,17 @@ pub fn checked(root: &Path, path: &Path) -> Result<PathBuf> {
     Ok(dir.join(name))
 }
 
+/// The file name for an edited copy of a clip: a new title, the same map and
+/// time.
+pub fn edited_name(clip: &Path, title: &str) -> String {
+    let old = parse(&clip.file_stem().unwrap_or_default().to_string_lossy());
+    crate::export::titled(title, old.map.as_deref(), old.at.as_ref().map(|(t, _)| t.as_str()))
+}
+
 /// Gives a clip a new title, keeping the map and time in its name.
 pub fn rename(root: &Path, path: &Path, title: &str) -> Result<PathBuf> {
     let from = checked(root, path)?;
-    let old = parse(&from.file_stem().unwrap_or_default().to_string_lossy());
-    let time = old.at.as_ref().map(|(t, _)| t.as_str());
-    let name = crate::export::titled(title, old.map.as_deref(), time);
+    let name = edited_name(&from, title);
     // The same name (or only a change of case) isn't another file in the way.
     if from.file_name().is_some_and(|n| n.to_string_lossy() == name) {
         return Ok(from);
@@ -166,6 +171,13 @@ mod tests {
         // Named by hand.
         let n = parse("best one (2)");
         assert_eq!((n.title.as_str(), n.map, n.at), ("best one (2)", None, None));
+    }
+
+    #[test]
+    fn an_edited_copy_keeps_the_map_and_time() {
+        let of = |f: &str| edited_name(Path::new(f), "Tall one");
+        assert_eq!(of("Clip - Seoul - 2026-12-24 01-38-35 (2).mp4"), "Tall one - Seoul - 2026-12-24 01-38-35.mp4");
+        assert_eq!(of("best one.mp4"), "Tall one.mp4");
     }
 
     #[test]

@@ -15,6 +15,9 @@ from Finals Replay 0.5.0.
   the `clips` folder inside the recordings folder, in the original quality.
 - The Versus Hub look, with pages for tonight's matches, every match by session,
   and your stats by rank, map and mode. Community is marked as still being built.
+- Edit a clip before saving it: vertical (9:16) or wide, with the kill feed, health
+  and other parts of the game's display cut out and placed where you like, a title,
+  a banner and your own images. Edited clips are cut exactly where you choose.
 - Highlights shows your saved clips: play them in the app, rename them, delete
   them (they go to the Recycle Bin), find them in their folder, or open the match
   they came from. Finding the best moments for you comes later.

@@ -180,3 +180,54 @@ h1, h2 { font-family: var(--font-title); font-weight: 400; }
 #board .bt.picked .sb-pos { background: #FFE600; color: #0D0D0D; }
 #board .rel:hover { background: #0D0D0D; }
 #board .rel.on { background: #FFE600; color: #0D0D0D; }
+
+/* ---------- clip editor ---------- */
+.ed-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; }
+.ed-h > div { flex: 1 1 260px; }
+.ed-h p { margin: 4px 0 0; color: var(--muted); }
+.ed { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 18px; }
+.ed-main { flex: 999 1 480px; min-width: 0; position: sticky; top: 0; padding: 16px; background: var(--panel); }
+/* As big as fits the width and what the window leaves in height. */
+.ed-stage { --ar: .5625; position: relative; width: min(100%, calc(max(320px, 100vh - 290px) * var(--ar))); aspect-ratio: var(--ar); margin: 0 auto; overflow: hidden; background: #0D0D0D; }
+.ed-stage video { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: contain; }
+.ed-stage .hold { display: none; }
+.ed-stage > canvas:not(.hold) { position: absolute; inset: 0; width: 100%; height: 100%; }
+#ed-over { position: absolute; inset: 0; touch-action: none; }
+.cutting #ed-over { cursor: crosshair; }
+#ed-over button { position: absolute; padding: 0; border: 0; background: none; cursor: move; touch-action: none; outline: 0; }
+#ed-over button.fixed { cursor: pointer; }
+#ed-over button:hover { box-shadow: 0 0 0 1px rgba(255,255,255,.7); }
+#ed-over button.on { box-shadow: 0 0 0 2px var(--pick); z-index: 1; }
+#ed-over button i { display: none; position: absolute; right: -7px; bottom: -7px; width: 16px; height: 16px; background: var(--pick); border: 2px solid #0D0D0D; cursor: nwse-resize; }
+#ed-over button.on i { display: block; }
+.ed-box { position: absolute; box-shadow: 0 0 0 2px var(--pick), 0 0 0 9999px rgba(0,0,0,.55); }
+#ed-gap { position: absolute; inset: auto 0 0; padding: 10px; background: rgba(13,13,13,.85); text-align: center; }
+.ed-time { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
+.ed-time #ed-play { width: 68px; }
+.ed-track { position: relative; flex: 1 1 160px; display: flex; align-items: center; height: 28px; }
+.ed-track::before { content: ""; position: absolute; left: 0; right: 0; height: 6px; background: var(--line-2); }
+.ed-track > i { position: absolute; height: 14px; background: var(--fin); }
+.ed-track input { position: relative; width: 100%; margin: 0; appearance: none; background: none; height: 28px; cursor: pointer; }
+.ed-track input::-webkit-slider-thumb { appearance: none; width: 4px; height: 24px; background: #fff; }
+.ed-side { flex: 1 1 340px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.ed-side section { padding: 16px 18px; background: var(--panel); }
+.page .ed-side h2 { margin: 0; font-size: 18px; }
+.ed-side h3, .ed-side label { display: block; margin: 14px 0 6px; font-size: 14px; font-weight: 700; }
+.ed-side p { margin: 6px 0 10px; color: var(--muted); }
+.ed-side .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.ed-side input[type=range] { width: 100%; margin: 0; accent-color: var(--pick); }
+.ed-side input[type=text] { max-width: none; }
+.ed-seg { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.ed-seg button { flex: 1 1 auto; min-height: 38px; padding: 0 12px; border: 1px solid #525252; border-radius: 2px; background: none; font-weight: 600; cursor: pointer; }
+.ed-seg button:hover, .ed-parts button:hover { background: var(--panel-2); }
+.ed-seg button[aria-pressed=true] { background: var(--fin); border-color: var(--fin); color: #fff; }
+.ed-parts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.ed-parts button { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 0 12px; border: 1px solid #525252; border-radius: 2px; background: none; font-weight: 600; text-align: left; cursor: pointer; }
+.ed-parts button.on { border-color: var(--pick); }
+.ed-parts span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-parts i { flex: none; width: 14px; height: 14px; border: 2px solid #fff; }
+.ed-parts [aria-pressed=true] i { background: var(--pick); }
+.ed-cols { display: flex; flex-wrap: wrap; gap: 8px; }
+.ed-cols button, .ed-cols input { width: 36px; height: 32px; padding: 0; border: 1px solid #525252; border-radius: 2px; cursor: pointer; }
+.ed-cols input { background: none; }
+.ed-cols [aria-pressed=true] { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--pick); }

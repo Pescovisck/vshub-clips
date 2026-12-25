@@ -436,13 +436,14 @@ function renderPill() {
 }
 
 // ------------------------------------------------------------- routing
-const ROUTES = [["#/settings", "settings"], ["#/ranked", "stats"], ["#/stats", "stats"], ["#/highlights", "highlights"], ["#/community", "community"], ["#/matches", "matches"], ["#/game", "matches"]];
+const ROUTES = [["#/settings", "settings"], ["#/ranked", "stats"], ["#/stats", "stats"], ["#/highlights", "highlights"], ["#/edit", "highlights"], ["#/community", "community"], ["#/matches", "matches"], ["#/game", "matches"]];
 function route() {
   const h = location.hash || "#/";
   const at = ROUTES.find(([p]) => h.startsWith(p))?.[1] || "tonight";
   $$(".topbar [data-route]").forEach((a) => { const on = a.dataset.route === at; a.classList.toggle("active", on); if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
   const m = h.match(/^#\/game\/([^/?]+)/);
   if (m) return renderReport(decodeURIComponent(m[1]));
+  if (h.startsWith("#/edit")) return renderEditor();
   switch (at) {
     case "settings": return renderSettings();
     case "stats": return h.startsWith("#/stats/") ? renderRecord(h.slice(8)) : renderRanked();
@@ -666,7 +667,7 @@ function playClip(c, at = 0, play = true) {
   box.innerHTML = `<video controls playsinline src="${esc(fileSrc(c.path))}"></video>
     <div class="cn-b"><form id="cn-form"><input id="cn-title" type="text" maxlength="60" value="${esc(c.title)}" aria-label="Clip title"><button class="btn primary" id="cn-save" hidden>Rename</button></form>
       <p>${c.map ? esc(mapLook(c.map).title) + ", " : ""}${w.day} ${w.time}. ${c.length_ms == null ? "" : clock(c.length_ms) + ", "}${gb(c.bytes)}.</p>
-      <div class="row">${m ? `<a class="btn" href="#/game/${encodeURIComponent(m.id)}">Open the match</a>` : ""}<button class="btn" id="cn-show">Show in folder</button><button class="btn" id="cn-del">Delete</button><button class="btn" id="cn-close">Close</button></div></div>`;
+      <div class="row">${c.length_ms == null ? "" : `<button class="btn" id="cn-edit">Edit</button>`}${m ? `<a class="btn" href="#/game/${encodeURIComponent(m.id)}">Open the match</a>` : ""}<button class="btn" id="cn-show">Show in folder</button><button class="btn" id="cn-del">Delete</button><button class="btn" id="cn-close">Close</button></div></div>`;
   const v = $("video", box);
   if (at) v.currentTime = at;
   if (play) v.play().catch(() => {});
@@ -687,6 +688,7 @@ function playClip(c, at = 0, play = true) {
   };
   $("#cn-show").onclick = () => invoke("reveal_file", { path: c.path }).catch((e) => toast(esc(e)));
   $("#cn-close").onclick = closeClip;
+  if ($("#cn-edit")) $("#cn-edit").onclick = () => openEditor({ path: c.path, name: c.title, title: c.title, where: c.map ? mapLook(c.map).title : "", chunks: [{ path: c.path, start_ms: 0, end_ms: c.length_ms }], in: 0, out: c.length_ms, back: "#/highlights" });
   $("#cn-del").onclick = async () => {
     if (!confirm(`Delete "${c.title}"? It goes to the Recycle Bin.`)) return;
     closeClip();
@@ -1069,9 +1071,10 @@ function makeClipTool(r, { origin, pct, items }) {
         <span class="spacer"></span>
         <input type="text" id="ct-title" maxlength="60" placeholder="Name this clip" aria-label="Clip name" value="${esc(c.title)}"/>
         <button class="btn small ghost" id="ct-x">Cancel</button>
+        <button class="btn small" id="ct-edit" title="Vertical or wide, with a title and images">Edit</button>
         <button class="btn small primary" id="ct-save" ${state.exporting ? "disabled" : ""}>${clipLabel()}</button>
       </div>
-      <div class="note">Saving copies the original quality. To do that quickly, a clip can start up to 2 seconds before the point you pick.</div>`;
+      <div class="note">Saving copies the original quality. To do that quickly, a clip can start up to 2 seconds before the point you pick. Edit cuts exactly there, and can make the clip vertical.</div>`;
     const strip = $(".ct-strip", el);
     const at = (ev) => { const b = strip.getBoundingClientRect(); return win[0] + ((ev.clientX - b.left) / b.width) * (win[1] - win[0]); };
     strip.onclick = (ev) => { if (!ev.target.closest(".ct-h")) { preview = false; footage.seek(at(ev)); } };
@@ -1097,6 +1100,7 @@ function makeClipTool(r, { origin, pct, items }) {
     $("#ct-title").onkeydown = (ev) => { if (ev.key === "Enter") $("#ct-save").click(); };
     $("#ct-x").onclick = close;
     $("#ct-save").onclick = save;
+    $("#ct-edit").onclick = () => openEditor({ id: s.id, name: c.title, title: c.title, where: [s.map && mapLook(s.map).title, clock(c.in - origin)].filter(Boolean).join(", "), chunks, in: c.in, out: c.out, back: `#/game/${encodeURIComponent(s.id)}` });
     rewindow();
   }
   async function save() {
@@ -1137,6 +1141,8 @@ async function renderReport(id) {
   clearTimeout(slow);
   const prev = state.report && state.report.view.session.id === id ? state.report : null;
   state.report = { view, matchIdx: prev ? prev.matchIdx : (view.session.matches.length === 1 ? 0 : -1), filter: prev && prev.filter === "team" ? "team" : "key", tab: prev ? prev.tab : "replay" };
+  // Back from the editor: the same part of the match is still picked.
+  if (state.edit?.id === id) { state.report.tab = "replay"; state.report.clip = { in: state.edit.in, out: state.edit.out, title: state.edit.title }; state.edit = null; }
   drawReport();
   alignReport(id);
 }
@@ -2635,14 +2641,16 @@ async function boot() {
   listen("export", (e) => {
     const ev = e.payload, btn = $("#export-btn");
     const done = ev.path != null || ev.error != null;
-    state.exporting = done ? null : { id: ev.id, clip: ev.clip, p: ev.progress };
+    state.exporting = done ? null : { ...state.exporting, id: ev.id, clip: ev.clip, p: ev.progress };
+    edSaving();
     if (btn && btn.dataset.id === ev.id) { btn.textContent = exportLabel(ev.id); btn.disabled = !done; }
     const cb = $("#ct-save"); if (cb) { cb.textContent = clipLabel(); cb.disabled = !done; }
     if (ev.path) {
       toast(`${ev.clip ? "Clip" : "Video"} saved. ${ev.clip ? '<a class="btn small primary" href="#/highlights">See your clips</a> ' : ""}<button class="btn small ${ev.clip ? "" : "primary"}" id="export-show">Show in folder</button>`, 15000);
       if (ev.clip) loadClips();
       const b = $("#export-show"); if (b) b.onclick = () => invoke("reveal_file", { path: ev.path });
-    } else if (ev.error) toast(`Couldn't save the ${ev.clip ? "clip" : "video"}: ${esc(ev.error)}`, 10000);
+    } else if (ev.error === "cancelled") toast("Stopped. Nothing was saved.");
+    else if (ev.error) toast(`Couldn't save the ${ev.clip ? "clip" : "video"}: ${esc(ev.error)}`, 10000);
   });
   listen("session-saved", (e) => {
     const id = e.payload;
@@ -2723,15 +2731,18 @@ var MockBackend = (() => {
           await new Promise((done) => { const t = setInterval(() => { p = Math.min(1, p + 0.25); (mockListeners["update-progress"] || []).forEach((cb) => cb({ payload: p })); if (p >= 1) { clearInterval(t); done(); } }, 300); });
           return null;
         }
-        case "export_game": case "export_clip": {
+        case "cancel_export": window.__stopExport = true; return null;
+        case "export_game": case "export_clip": case "render_clip": {
           window.__lastExport = args;
-          const clip = cmd === "export_clip";
+          const clip = cmd !== "export_game", id = args.id || args.path;
+          window.__stopExport = false;
           let p = 0;
           const emit = (payload) => (mockListeners.export || []).forEach((cb) => cb({ payload }));
           const t = setInterval(() => {
             p = Math.min(1, p + 0.2);
-            if (p < 1) emit({ id: args.id, clip, progress: p, path: null, error: null });
-            else { clearInterval(t); emit({ id: args.id, clip, progress: 1, path: `C:\\Users\\you\\Videos\\Finals Replay\\exports\\${args.id}.mp4`, error: null }); }
+            if (window.__stopExport) { clearInterval(t); emit({ id, clip, progress: 0, path: null, error: "cancelled" }); }
+            else if (p < 1) emit({ id, clip, progress: p, path: null, error: null });
+            else { clearInterval(t); emit({ id, clip, progress: 1, path: `C:\\Users\\you\\Videos\\Finals Replay\\exports\\${args.id}.mp4`, error: null }); }
           }, 300);
           return null;
         }

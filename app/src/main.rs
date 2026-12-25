@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use finals_core::engine::{self, Command, EngineEvent, EngineHandle, Status};
 use finals_core::export::Part;
+use finals_core::scene::Scene;
 use finals_core::session::{EventKind, EventStatus, Session};
 use finals_core::settings::{Settings, config_dir};
 use finals_core::store::{SessionSummary, Store};
@@ -22,6 +24,8 @@ struct AppState {
     open_game: Mutex<Option<String>>,
     /// The game being exported to a single video, if any.
     exporting: Arc<Mutex<Option<String>>>,
+    /// Set to stop the video being saved.
+    stop_export: Arc<AtomicBool>,
     /// A newer release, once a check has found one.
     update: Mutex<Option<UpdateInfo>>,
     updating: std::sync::atomic::AtomicBool,
@@ -249,14 +253,22 @@ struct ExportEvent {
     error: Option<String>,
 }
 
-/// Writes a video from a game's footage in the background, one at a time.
-/// `prep` picks the parts and the file to write. Progress, then the saved
-/// path or an error, arrive as "export" events.
+/// How the footage becomes the video.
+enum How {
+    /// As it is, which is quick and keeps the quality.
+    Copy,
+    /// Drawn again as the scene says, with its pictures (image files).
+    Draw(Scene, Vec<Vec<u8>>),
+}
+
+/// Writes a video from a game's footage; `prep` picks the parts and the file
+/// to write. See `run_export`.
 fn start_export(
     app: AppHandle,
     state: &AppState,
     id: String,
     clip: bool,
+    how: How,
     prep: impl FnOnce(&Store, &Session) -> Result<(Vec<Part>, std::path::PathBuf), String>,
 ) -> Result<(), String> {
     let store = state.store()?;
@@ -265,6 +277,12 @@ fn start_export(
         return Err("This game is still recording.".into());
     }
     let (parts, out) = prep(&store, &s)?;
+    run_export(app, state, id, clip, how, parts, out)
+}
+
+/// Writes `parts` to `out` in the background, one video at a time. Progress,
+/// then the saved path or an error, arrive as "export" events.
+fn run_export(app: AppHandle, state: &AppState, id: String, clip: bool, how: How, parts: Vec<Part>, out: std::path::PathBuf) -> Result<(), String> {
     {
         let mut busy = state.exporting.lock();
         if busy.is_some() {
@@ -273,20 +291,26 @@ fn start_export(
         *busy = Some(id.clone());
     }
     let busy = state.exporting.clone();
+    let stop = state.stop_export.clone();
+    stop.store(false, Ordering::Relaxed);
     std::thread::spawn(move || {
         let ev = |progress: f32, path: Option<String>, error: Option<String>| ExportEvent { id: id.clone(), clip, progress, path, error };
         let mut last = -1.0f32;
-        let res = finals_core::export::write_parts(
-            &parts,
-            &out,
-            &mut |p| {
-                if p - last >= 0.01 {
-                    last = p;
-                    let _ = app.emit("export", ev(p, None, None));
-                }
-            },
-            &|| false,
-        );
+        let progress = &mut |p| {
+            if p - last >= 0.01 {
+                last = p;
+                let _ = app.emit("export", ev(p, None, None));
+            }
+        };
+        let cancel = &|| stop.load(Ordering::Relaxed);
+        let res = match &how {
+            How::Copy => finals_core::export::write_parts(&parts, &out, progress, cancel),
+            How::Draw(scene, files) => files
+                .iter()
+                .map(|f| finals_core::render::picture(f))
+                .collect::<anyhow::Result<Vec<_>>>()
+                .and_then(|pictures| finals_core::render::render(&parts, scene, &pictures, &out, progress, cancel)),
+        };
         *busy.lock() = None;
         let done = match res {
             Ok(()) => ev(1.0, Some(out.to_string_lossy().into_owned()), None),
@@ -310,7 +334,7 @@ fn new_file(store: &Store, folder: &str, name: &str) -> Result<std::path::PathBu
 /// Merges a game's footage into one MP4 in `<recordings>\exports`.
 #[tauri::command]
 fn export_game(app: AppHandle, state: State<AppState>, id: String) -> Result<(), String> {
-    start_export(app, &state, id, false, |store, s| {
+    start_export(app, &state, id, false, How::Copy, |store, s| {
         let parts: Vec<_> = store.footage(s).into_iter().map(|(path, _)| Part { path, from_ms: 0, to_ms: None }).collect();
         if parts.is_empty() {
             return Err("This game has no footage.".into());
@@ -322,16 +346,60 @@ fn export_game(app: AppHandle, state: State<AppState>, id: String) -> Result<(),
 /// Saves the footage between two moments of a game to `<recordings>\clips`.
 #[tauri::command]
 fn export_clip(app: AppHandle, state: State<AppState>, id: String, from_ms: i64, to_ms: i64, title: String) -> Result<(), String> {
-    if to_ms - from_ms < finals_core::clip::MIN_CLIP_MS {
-        return Err("That clip is too short.".into());
+    long_enough(from_ms, to_ms)?;
+    start_export(app, &state, id, true, How::Copy, |store, s| clip_of(store, s, from_ms, to_ms, &title))
+}
+
+fn long_enough(from_ms: i64, to_ms: i64) -> Result<(), String> {
+    if to_ms - from_ms < finals_core::clip::MIN_CLIP_MS { Err("That clip is too short.".into()) } else { Ok(()) }
+}
+
+/// The footage between two moments of a game, and the clip file for it.
+fn clip_of(store: &Store, s: &Session, from_ms: i64, to_ms: i64, title: &str) -> Result<(Vec<Part>, std::path::PathBuf), String> {
+    let parts = finals_core::export::clip_parts(&store.footage(s), from_ms, to_ms);
+    if parts.is_empty() {
+        return Err("There's no footage in that part of the game.".into());
     }
-    start_export(app, &state, id, true, |store, s| {
-        let parts = finals_core::export::clip_parts(&store.footage(s), from_ms, to_ms);
-        if parts.is_empty() {
-            return Err("There's no footage in that part of the game.".into());
+    Ok((parts, new_file(store, finals_core::clips::FOLDER, &finals_core::export::clip_name(s, title, from_ms))?))
+}
+
+/// Saves an edited clip: the footage between two moments of a game (`id`), or
+/// of a saved clip (`path`, counted from its start), drawn as `scene` says.
+/// `pictures` are image files in base64.
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
+fn render_clip(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: Option<String>,
+    path: Option<String>,
+    from_ms: i64,
+    to_ms: i64,
+    title: String,
+    scene: Scene,
+    pictures: Vec<String>,
+) -> Result<(), String> {
+    use base64::Engine;
+    long_enough(from_ms, to_ms)?;
+    let files = pictures.iter().map(|p| base64::engine::general_purpose::STANDARD.decode(p)).collect::<Result<Vec<_>, _>>().map_err(|_| "A picture couldn't be read.")?;
+    let how = How::Draw(scene, files);
+    match (id, path) {
+        (Some(id), _) => start_export(app, &state, id, true, how, |store, s| clip_of(store, s, from_ms, to_ms, &title)),
+        (None, Some(path)) => {
+            let store = state.store()?;
+            let file = finals_core::clips::checked(&store.root, path.as_ref()).map_err(|e| e.to_string())?;
+            let out = new_file(&store, finals_core::clips::FOLDER, &finals_core::clips::edited_name(&file, &title))?;
+            let parts = vec![Part { path: file, from_ms, to_ms: Some(to_ms) }];
+            run_export(app, &state, path, true, how, parts, out)
         }
-        Ok((parts, new_file(store, finals_core::clips::FOLDER, &finals_core::export::clip_name(s, &title, from_ms))?))
-    })
+        _ => Err("There's nothing to save.".into()),
+    }
+}
+
+/// Stops the video being saved, if there is one.
+#[tauri::command]
+fn cancel_export(state: State<AppState>) {
+    state.stop_export.store(true, Ordering::Relaxed);
 }
 
 /// The game the window should open on, if it was created to show one.
@@ -907,7 +975,7 @@ fn main() {
             if std::env::args().any(|a| a == "--overhead-test") {
                 let _ = eng.tx.send(Command::OverheadTest);
             }
-            app.manage(AppState { settings: Mutex::new(settings.clone()), engine: eng, open_game: Mutex::new(None), exporting: Arc::new(Mutex::new(None)), update: Mutex::new(None), updating: Default::default(), mic_test: Mutex::new(None) });
+            app.manage(AppState { settings: Mutex::new(settings.clone()), engine: eng, open_game: Mutex::new(None), exporting: Arc::new(Mutex::new(None)), stop_export: Default::default(), update: Mutex::new(None), updating: Default::default(), mic_test: Mutex::new(None) });
             listen_for_show(handle.clone());
             if finals_core::updates::ENABLED {
                 watch_for_updates(handle.clone());
@@ -975,6 +1043,8 @@ fn main() {
             take_open_game,
             export_game,
             export_clip,
+            render_clip,
+            cancel_export,
             list_clips,
             rename_clip,
             delete_clip,
