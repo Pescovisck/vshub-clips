@@ -104,6 +104,16 @@ pub enum EngineEvent {
 pub struct EngineHandle {
     pub tx: Sender<Command>,
     pub status: Arc<Mutex<Option<Status>>>,
+    /// Disconnects when the engine's thread has ended.
+    ended: Receiver<()>,
+}
+
+impl EngineHandle {
+    /// Stops the engine and waits, up to `max`, until it has finished writing.
+    pub fn stop(&self, max: Duration) {
+        let _ = self.tx.send(Command::Shutdown);
+        let _ = self.ended.recv_timeout(max);
+    }
 }
 
 struct CaptureRun {
@@ -158,25 +168,31 @@ fn claim(name: windows::core::PCWSTR) -> bool {
 /// An engine that takes commands and does nothing with them.
 pub fn idle() -> EngineHandle {
     let (tx, rx) = unbounded::<Command>();
+    let (running, ended) = bounded::<()>(0);
     std::thread::Builder::new()
         .name("engine-idle".into())
-        .spawn(move || while !matches!(rx.recv(), Ok(Command::Shutdown) | Err(_)) {})
+        .spawn(move || {
+            let _running = running;
+            while !matches!(rx.recv(), Ok(Command::Shutdown) | Err(_)) {}
+        })
         .expect("spawn engine");
-    EngineHandle { tx, status: Arc::new(Mutex::new(None)) }
+    EngineHandle { tx, status: Arc::new(Mutex::new(None)), ended }
 }
 
 pub fn start(settings: Settings, on_event: Arc<dyn Fn(EngineEvent) + Send + Sync>) -> EngineHandle {
     let (tx, rx) = unbounded::<Command>();
+    let (running, ended) = bounded::<()>(0);
     let status = Arc::new(Mutex::new(None));
     let st2 = status.clone();
     std::thread::Builder::new()
         .name("engine".into())
         .spawn(move || {
+            let _running = running;
             let mut e = Engine::new(settings, on_event, st2);
             e.run(rx);
         })
         .expect("spawn engine");
-    EngineHandle { tx, status }
+    EngineHandle { tx, status, ended }
 }
 
 struct Engine {

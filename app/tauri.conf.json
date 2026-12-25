@@ -58,7 +58,10 @@
   "plugins": {
     "updater": {
       "pubkey": "",
-      "endpoints": [],
+      "endpoints": [
+        "https://github.com/Pescovisck/vshub-clips/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true,
       "windows": {
         "installMode": "passive"
       }

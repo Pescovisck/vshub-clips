@@ -5,6 +5,12 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## Unreleased
+
+- Ready for in-app updates: a new version shows as a button at the top, with what's
+  changed, and installs when you say so. It waits until THE FINALS is closed and no video
+  is being saved. Still off until the first public release.
+
 ## 0.3.2 (2026-12-25)
 
 - Resizing a layer with the slider keeps it centered; it used to grow to the right and

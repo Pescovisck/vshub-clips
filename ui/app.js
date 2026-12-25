@@ -2544,14 +2544,20 @@ function showUpdate() {
     <h1 id="upd-title">VSHUB Clips ${esc(u.version)}</h1>
     <div class="sub from">Installed: ${esc(u.current)}</div>
     ${u.notes && u.notes.trim() ? `<div class="update-notes">${esc(u.notes.trim())}</div>` : ""}
+    <p class="sub upd-why" id="upd-why" aria-live="polite"></p>
     <div class="row setup-actions"><button class="btn ghost" id="upd-notes">Release notes</button><span class="spacer"></span><button class="btn ghost" id="upd-later">Later</button><button class="btn primary" id="upd-go">Update now</button></div>
   </div>`;
   document.body.appendChild(el);
   const close = () => { el.classList.add("out"); setTimeout(() => el.parentNode && el.parentNode.removeChild(el), 180); };
   const go = $("#upd-go");
-  const busy = () => { const p = state.updateP; go.disabled = p != null; go.textContent = p == null ? "Update now" : p >= 1 ? "Restarting…" : `Downloading ${Math.round(p * 100)}%`; };
+  // What it's waiting for (THE FINALS is open, a video is being saved), if anything.
+  let why = null;
+  const busy = () => { const p = state.updateP; $("#upd-why").textContent = p == null && why || "The app closes, updates and opens again. Your recordings, clips, layouts and settings stay as they are."; go.disabled = p != null || !!why; go.textContent = p == null ? "Update now" : p >= 1 ? "Restarting…" : `Downloading ${Math.round(p * 100)}%`; };
   showUpdate.refresh = () => { if (go.isConnected) busy(); };
   busy();
+  const ask = async () => { try { why = await invoke("update_blocked"); } catch { why = null; } if (go.isConnected) busy(); };
+  ask();
+  const asking = setInterval(() => (go.isConnected ? ask() : clearInterval(asking)), 1000);
   $("#upd-notes").onclick = () => invoke("open_release_notes", { version: u.version }).catch(() => {});
   $("#upd-later").onclick = close;
   el.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
@@ -2752,6 +2758,7 @@ var MockBackend = (() => {
         case "list_mics": return [{ id: "{0.0.1.00000000}.{mic-array}", name: "Microphone Array (Realtek Audio)" }, { id: "{0.0.1.00000000}.{headset}", name: "Headset Microphone (USB Audio)" }];
         case "get_update": case "check_update":
           return new URLSearchParams(location.search).has("update") ? { version: "0.3.0", current: "0.2.0", notes: "- Update from inside the app\n- Faster exports" } : null;
+        case "update_blocked": return new URLSearchParams(location.search).get("update") === "wait" ? "Close THE FINALS first, so no match is cut off." : null; // Dev hook: ?update=wait
         case "install_update": {
           let p = 0;
           await new Promise((done) => { const t = setInterval(() => { p = Math.min(1, p + 0.25); (mockListeners["update-progress"] || []).forEach((cb) => cb({ payload: p })); if (p >= 1) { clearInterval(t); done(); } }, 300); });
