@@ -169,8 +169,15 @@ pub fn strip_tag_fuzzy(s: &str) -> String {
         d -= 1;
     }
     let digits = end - d;
-    if !(2..=4).contains(&digits) || d == 0 {
+    if !(1..=4).contains(&digits) || d == 0 {
         return s.to_string();
+    }
+    // A single digit left of the tag ("WALLABYt*5"): only after a star,
+    // which no name can have.
+    if digits == 1 {
+        let name = chars[..d - 1].iter().collect::<String>();
+        let name = name.strip_suffix(['t', 'T']).unwrap_or(&name);
+        return if chars[d - 1] == '*' && name.chars().count() >= 3 { name.trim().to_string() } else { s.to_string() };
     }
     // What precedes the digits must look like a misread "#".
     let mut k = d;
@@ -313,6 +320,9 @@ mod tag_w_tests {
         assert_eq!(strip_tag_fuzzy("CHICKENPARMW8678"), "CHICKENPARM");
         assert_eq!(strip_tag_fuzzy("THEK4BOOMW1189"), "THEK4BOOM");
         assert_eq!(strip_tag_fuzzy("SNOW12"), "SNOW12");
+        assert_eq!(strip_tag_fuzzy("WALLABYt*5"), "WALLABY");
+        assert_eq!(strip_tag_fuzzy("WALLABY*5"), "WALLABY");
+        assert_eq!(strip_tag_fuzzy("Lucky7"), "Lucky7");
         // Fangwai ranked, 2026-12-01: the name is Anput777.
         assert_eq!(strip_tag_fuzzy("Anput777"), "Anput777");
         assert_eq!(strip_tag_fuzzy("ANPUT777"), "ANPUT777");

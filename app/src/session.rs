@@ -197,7 +197,12 @@ pub struct Session {
 }
 
 /// Bump whenever recompute logic changes in a way saved games should get.
-pub const LOGIC_VERSION: u32 = 19;
+pub const LOGIC_VERSION: u32 = 24;
+
+/// Modes with one side against the other. Event modes are told by the red of
+/// their opponents (`lobby::rebuild`). Ranked and Cashout finals have two
+/// teams as well, but named ones.
+const TWO_SIDED_MODES: [&str; 5] = ["Point Break", "Power Shift", "Team Deathmatch", "Terminal Attack", "Head 2 Head"];
 
 /// Merge round `m` (later) into `prev`: one round covering both.
 fn absorb_round(prev: &mut Match, m: Match) {
@@ -342,6 +347,10 @@ impl Session {
         } else if self.ranked.as_ref().is_some_and(|r| r.table.is_empty() && r.placement_read.is_none() && r.rs_before.is_none() && r.rs_after_read.is_none()) {
             // Taken for ranked from a menu reading, but it wasn't.
             self.ranked = None;
+        } else if self.mode.is_some() && self.ranked.as_ref().is_some_and(|r| r.table.is_empty() && r.rs_before_manual.is_none() && r.rs_after_manual.is_none()) {
+            // Another mode, and no RS table before it: the "rank score" was
+            // some other number, such as a contract's target (10,000).
+            self.ranked = None;
         }
         for m in &mut self.matches {
             // Older reports stored a duplicate death as removed, over the
@@ -352,8 +361,10 @@ impl Session {
                     e.detail = e.raw_detail.clone();
                 }
             }
+            lobby::repair_sides_columns(m);
             calibrate::recalibrate(m);
             lobby::rebuild(m, &self.player_name);
+            m.lobby.two_sides |= self.mode.as_deref().is_some_and(|x| TWO_SIDED_MODES.contains(&x));
             reconcile_with_killfeed(m, &mut self.next_event_id, &self.player_name);
             // The lobby pass can drop misreads (a revive read as an elim):
             // count again without them.
@@ -1538,6 +1549,14 @@ fn own_row_from_stats(m: &mut Match) {
 /// removal), so a rebuild with better evidence can undo them.
 /// Readings of one elim this far apart can still be one killfeed row.
 const ELIM_REREAD_MS: i64 = 8_000;
+/// Two reads of one row, the first with the start of the name missing.
+const CLIPPED_REREAD_MS: i64 = 1_000;
+
+/// One name is the end of the other ("rrow" for "Harrow").
+fn clipped(a: &str, b: &str) -> bool {
+    let (a, b) = (crate::text::norm_alnum(a), crate::text::norm_alnum(b));
+    a != b && a.len().min(b.len()) >= 3 && (a.ends_with(&b) || b.ends_with(&a))
+}
 
 fn reconcile_with_killfeed(m: &mut Match, next_id: &mut u32, player_name: &str) {
     use crate::text::name_similarity;
@@ -1649,8 +1668,15 @@ fn reconcile_with_killfeed(m: &mut Match, next_id: &mut u32, player_name: &str) 
         let t = m.events[i].t_ms;
         // A row stays up ~7 s and its last reads can be garbled into another
         // spelling (Bernal: "EDbkR" 6.5 s after BEN.YEDDER).
-        match clusters.iter_mut().rev().find(|(v, g)| *v == victim && t - m.events[*g.last().unwrap()].t_ms <= ELIM_REREAD_MS) {
-            Some((_, g)) if !revived(&victim, m.events[*g.last().unwrap()].t_ms, t) => g.push(i),
+        // The start of a name can be missing in the row's first read, too.
+        let near = |v: &str, gap: i64| (v == victim && gap <= ELIM_REREAD_MS) || (gap <= CLIPPED_REREAD_MS && clipped(v, &victim));
+        match clusters.iter_mut().rev().find(|(v, g)| near(v, t - m.events[*g.last().unwrap()].t_ms)) {
+            Some((v, g)) if !revived(&victim, m.events[*g.last().unwrap()].t_ms, t) => {
+                g.push(i);
+                if victim.len() > v.len() {
+                    *v = victim;
+                }
+            }
             _ => clusters.push((victim, vec![i])),
         }
     }
@@ -1666,13 +1692,13 @@ fn reconcile_with_killfeed(m: &mut Match, next_id: &mut u32, player_name: &str) 
         let mut keep: Vec<usize> = g.iter().copied().filter(|&i| m.events[i].user_locked).collect();
         // Each row keeps the reading nearest to it.
         for r in &rows {
-            if let Some(&i) = g.iter().filter(|i| !keep.contains(i)).min_by_key(|&&i| (m.events[i].t_ms - r).abs()) {
+            if let Some(&i) = g.iter().filter(|i| !keep.contains(i)).min_by_key(|&&i| (m.events[i].detail.as_ref() != Some(victim), (m.events[i].t_ms - r).abs())) {
                 keep.push(i);
             }
         }
         if keep.is_empty() {
             // No row: keep the most confident reading.
-            let best = *g.iter().max_by(|&&a, &&b| m.events[a].confidence.partial_cmp(&m.events[b].confidence).unwrap_or(std::cmp::Ordering::Equal).then(m.events[b].t_ms.cmp(&m.events[a].t_ms))).unwrap();
+            let best = *g.iter().max_by(|&&a, &&b| (m.events[a].detail.as_ref() == Some(victim)).cmp(&(m.events[b].detail.as_ref() == Some(victim))).then(m.events[a].confidence.partial_cmp(&m.events[b].confidence).unwrap_or(std::cmp::Ordering::Equal)).then(m.events[b].t_ms.cmp(&m.events[a].t_ms))).unwrap();
             keep.push(best);
         }
         dup.extend(g.iter().copied().filter(|i| !keep.contains(i)));
@@ -1860,6 +1886,40 @@ mod tests {
         assert!(m.session.is_none());
     }
 
+    /// Quick Cash games were saved with 10,000 as the rank score (the target of
+    /// a contract, on the Contracts screen), and the Stats page showed a rank.
+    #[test]
+    fn a_number_read_in_another_mode_is_not_a_rank_score() {
+        let game = |mode: Option<&str>| {
+            let mut s = Session::new(0, "P");
+            s.mode = mode.map(Into::into);
+            let mut r = crate::ranked::Ranked::default();
+            r.add_rs_before_read(10_000);
+            s.ranked = Some(r);
+            s
+        };
+        let mut s = game(Some("Quick Cash"));
+        s.recompute();
+        assert!(s.ranked.is_none());
+        assert!(crate::ranked::HistoryEntry::from_session(&s).is_none());
+        // Ranked, or a mode that was never read: it counts.
+        for mode in [Some("Ranked"), None] {
+            let mut s = game(mode);
+            s.recompute();
+            assert_eq!(s.ranked.unwrap().rs_before, Some(10_000), "{mode:?}");
+        }
+        // The RS table only shows before a ranked match, and what the player
+        // typed in stays.
+        let mut s = game(Some("Cashout"));
+        s.ranked.as_mut().unwrap().table = vec![Some(1_194), Some(863)];
+        s.recompute();
+        assert!(s.ranked.is_some());
+        let mut s = game(Some("Quick Cash"));
+        s.ranked.as_mut().unwrap().rs_before_manual = Some(27_000);
+        s.recompute();
+        assert!(s.ranked.is_some());
+    }
+
     /// A scrim: the private lobby is read before the game starts, then the
     /// ranked ruleset. It's played like ranked (three knockout rounds) but
     /// keeps no RS, and the game after it is public again.
@@ -1949,7 +2009,7 @@ mod tests {
     fn a_team_of_one_is_not_a_team() {
         use crate::lobby::{Lobby, LobbyTeam};
         let team = |slot: &str, n: usize| LobbyTeam { slot: slot.into(), players: (0..n).map(|i| format!("{slot}{i}")).collect(), ..Default::default() };
-        let lobby = |teams| Lobby { players: Vec::new(), teams, events: Vec::new(), team_count: 0 };
+        let lobby = |teams| Lobby { players: Vec::new(), teams, events: Vec::new(), team_count: 0, two_sides: false };
         assert_eq!(real_team_count(&lobby(vec![team("blue", 6), team("pink", 7), team("orange", 1)])), 2);
         assert_eq!(real_team_count(&lobby(vec![team("blue", 3), team("pink", 3), team("orange", 2)])), 3);
     }
@@ -2269,6 +2329,23 @@ mod tests {
             ], teams: vec![] }],
             chat: vec![], own_wipes: vec![], lobby: Default::default(), map: None,
         }
+    }
+
+    #[test]
+    fn an_elim_first_read_without_the_start_of_the_name_counts_once() {
+        let mut m = kyoto_match();
+        m.events.retain(|e| e.id < 5);
+        let mut whole = m.events[2].clone();
+        (whole.id, whole.t_ms, whole.kind, whole.detail) = (5, 235_400, EventKind::Elim, Some("AbsoluteNift".into()));
+        let mut cut = whole.clone();
+        (cut.id, cut.t_ms, cut.detail) = (6, 235_100, Some("teNift".into()));
+        m.events.extend([cut, whole]);
+        let mut id = 10;
+        m.kills.retain(|k| k.t_ms != 235_400);
+        reconcile_with_killfeed(&mut m, &mut id, "El-Cascadero");
+        let st = |id| m.events.iter().find(|e| e.id == id).unwrap().status;
+        assert_eq!((st(5) == EventStatus::Duplicate, st(6) == EventStatus::Duplicate), (false, true));
+        assert!(clipped("rrow", "Harrow") && !clipped("Harrow", "HARROW") && !clipped("Moss", "Harrow") && !clipped("w", "Harrow"));
     }
 
     #[test]

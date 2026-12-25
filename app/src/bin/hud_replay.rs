@@ -12,6 +12,8 @@
 //!                [--engine standard|hardware] [--chunk SECS] [--no-audio] [--mic[=ID]]
 //!       Record a window through the real capture/encode/audio path, printing
 //!       per-chunk capture/encode cost and the process's CPU use.
+//!   hud-replay edit <video.mp4> <from ms> <to ms> <edit.json> <out.mp4>
+//!       Make an edited clip the way the editor does (devtest/edit-quick-cash.json).
 //!   hud-replay health <chunks_dir|file.mp4> [--json]
 //!       Footage health check: timestamps, gaps, keyframes, A/V drift.
 
@@ -1040,6 +1042,49 @@ fn main() -> Result<()> {
         }
         // clip <root> <id> <from s> <to s> <out.mp4>: part of a game, timed
         // from its start.
+        // company <root>: your build, teammates and opponents in every saved
+        // game, as the Stats page gets them.
+        Some("company") => {
+            let store = finals_core::store::Store::new(Path::new(args.get(2).context("company <root>")?))?;
+            let t = std::time::Instant::now();
+            let all = store.summaries();
+            eprintln!("{} games in {:.2}s", all.len(), t.elapsed().as_secs_f32());
+            for s in all {
+                println!("{}", serde_json::json!({"id": s.id, "mode": s.mode, "map": s.map, "result": s.result, "elims": s.totals.elims, "deaths": s.totals.deaths, "company": s.company}));
+            }
+            Ok(())
+        }
+        // moments <root>: the best moments of every saved game.
+        Some("moments") => {
+            let store = finals_core::store::Store::new(Path::new(args.get(2).context("moments <root>")?))?;
+            for s in store.list_sessions() {
+                let clock = |t: i64| format!("{}:{:02}", (t - s.started_ms) / 60_000, (t - s.started_ms) / 1000 % 60);
+                println!("{} {} {:?}", s.id, s.mode.as_deref().unwrap_or("?"), s.result);
+                for m in store.moments(&s) {
+                    let x = &m.moment;
+                    println!("  {:3} {:?} x{} in {:.1}s, also {:?}: {} to {} | {} @ {:.1}s", x.score, x.kind, x.count, x.span_ms as f32 / 1000.0, x.also, clock(x.from_ms), clock(x.to_ms), m.path.display(), m.still_ms as f32 / 1000.0);
+                }
+            }
+            Ok(())
+        }
+        Some("edit") => {
+            // edit <video.mp4> <from ms> <to ms> <edit.json> <out.mp4>: an edited clip, as the
+            // interface asks for it (see devtest/edit-quick-cash.json).
+            use base64::Engine;
+            #[derive(serde::Deserialize)]
+            struct Edit {
+                scene: finals_core::scene::Scene,
+                pictures: Vec<String>,
+            }
+            let [_, _, video, from, to, edit, out] = args.as_slice() else { anyhow::bail!("usage: edit <video.mp4> <from ms> <to ms> <edit.json> <out.mp4>") };
+            let e: Edit = serde_json::from_str(&std::fs::read_to_string(edit)?)?;
+            let pictures = e.pictures.iter().map(|p| finals_core::render::picture(&base64::engine::general_purpose::STANDARD.decode(p)?)).collect::<Result<Vec<_>>>()?;
+            let part = finals_core::export::Part { path: video.into(), from_ms: from.parse()?, to_ms: Some(to.parse()?) };
+            let t = Instant::now();
+            finals_core::render::render(&[(part, &e.scene)], &pictures, out.as_ref(), &mut |_| {}, &|| false)?;
+            println!("made in {:.1} s: {:?}", t.elapsed().as_secs_f32(), finals_core::health::check_file(out.as_ref()));
+            Ok(())
+        }
         Some("clip") => {
             let [root, id, from, to, out] = args.get(2..7).context("clip <root> <id> <from s> <to s> <out.mp4>")? else { unreachable!() };
             let store = finals_core::store::Store::new(Path::new(root))?;

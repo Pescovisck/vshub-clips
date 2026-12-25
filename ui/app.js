@@ -425,7 +425,7 @@ function setPage(html) {
 function renderPill() {
   const p = $("#status-pill"); const s = state.status;
   let cls = "pill-idle", label = "Waiting for THE FINALS";
-  if (!state.records) label = "Finals Replay is recording for now";
+  if (!state.records) { cls = state.recorder ? "pill-ready" : "pill-off"; label = state.recorder ? "Finals Replay is on" : "Finals Replay is off"; p.title = state.recorder ? "Finals Replay is recording your matches" : "Your matches aren't being recorded"; }
   else if (s) {
     if (!s.game_running) { cls = "pill-idle"; label = "Waiting for THE FINALS"; }
     else if (s.recording) { cls = "pill-rec"; label = s.phase === "in_match" ? "Recording · in match" : s.live ? "Recording · between rounds" : "Recording"; }
@@ -436,66 +436,309 @@ function renderPill() {
 }
 
 // ------------------------------------------------------------- routing
+const ROUTES = [["#/settings", "settings"], ["#/ranked", "stats"], ["#/stats", "stats"], ["#/highlights", "highlights"], ["#/edit", "highlights"], ["#/reel", "highlights"], ["#/community", "community"], ["#/matches", "matches"], ["#/game", "matches"]];
 function route() {
   const h = location.hash || "#/";
-  $$(".nav a").forEach((a) => a.classList.toggle("active", (h.startsWith("#/settings") && a.dataset.route === "settings") || ((h === "#/" || h.startsWith("#/game")) && a.dataset.route === "dashboard")));
-  if (h.startsWith("#/settings")) return renderSettings();
-  if (h.startsWith("#/ranked")) return renderRanked();
+  const at = ROUTES.find(([p]) => h.startsWith(p))?.[1] || "tonight";
+  $$(".topbar [data-route]").forEach((a) => { const on = a.dataset.route === at; a.classList.toggle("active", on); if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
   const m = h.match(/^#\/game\/([^/?]+)/);
   if (m) return renderReport(decodeURIComponent(m[1]));
-  return renderDashboard();
+  if (h.startsWith("#/edit")) return renderEditor();
+  if (h.startsWith("#/reel")) return renderReel();
+  switch (at) {
+    case "settings": return renderSettings();
+    case "stats": return renderStats(h.startsWith("#/ranked") ? "rank" : h.slice(8).replace(/[/?].*/, ""));
+    case "matches": return renderMatches();
+    case "highlights": return renderHighlights();
+    case "community": return renderCommunity();
+    default: return renderTonight();
+  }
 }
 window.addEventListener("hashchange", () => { footage?.v.pause(); route(); });
 
-// ------------------------------------------------------------- dashboard
-async function renderDashboard() {
-  setPage(`<div class="page stack">
+// ------------------------------------------------------------- tonight
+// Matches in play sessions: a break of three hours or more starts a new one.
+const BREAK_MS = 3 * 3600e3;
+const hhmm = (ms) => new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+function playSessions(list) {
+  const out = [];
+  for (const s of [...list].sort((a, b) => b.started_ms - a.started_ms)) {
+    const g = out[out.length - 1], next = g?.[g.length - 1];
+    if (next && next.started_ms - (s.ended_ms ?? s.started_ms) < BREAK_MS) g.push(s); else out.push([s]);
+  }
+  return out; // newest first, and so are the matches in each
+}
+// Won, lost, or null when the report doesn't know (still running, unread).
+function won(s) {
+  if (s.ranked?.placement) return s.ranked.placement === 1;
+  return s.result === "victory" ? true : s.result === "out" || s.result === "defeat" ? false : null;
+}
+const plural = (n, one, many = one + "s") => `${fmt(n)} ${n === 1 ? one : many}`;
+function sumUp(list) {
+  const t = { n: list.length, won: 0, decided: 0, elims: 0, deaths: 0, assists: 0, revives: 0, rs: null };
+  for (const s of list) {
+    const w = won(s); if (w != null) { t.decided++; if (w) t.won++; }
+    for (const k of ["elims", "deaths", "assists", "revives"]) t[k] += s.totals[k] || 0;
+    if (s.ranked?.total != null) t.rs = (t.rs ?? 0) + s.ranked.total;
+  }
+  return t;
+}
+// "Tonight" while the last match is fresh, otherwise the day it was.
+function sessionName(g) {
+  const last = g[0], first = g[g.length - 1], end = last.ended_ms ?? last.started_ms;
+  const d = when(first.started_ms).day;
+  return { fresh: Date.now() - end < 8 * 3600e3, day: d, span: g.length > 1 ? `${hhmm(first.started_ms)} to ${hhmm(last.started_ms)}` : hhmm(first.started_ms) };
+}
+const rsInk = (v) => (v > 0 ? "var(--elim)" : v < 0 ? "var(--death)" : "var(--muted)");
+const rsText = (v) => (v == null ? "" : `<b style="color:${rsInk(v)}">${signed(v)} RS</b>`);
+// A match's picture, or its map's colour with the name when there is none.
+function thumb(s, cls = "") {
+  const look = mapLook(s.map, s.id);
+  return `<span class="thumb ${cls} ${look?.img ? "" : "plain"}" style="${mapVars(look)}">${look?.img ? "" : `<i class="h">${esc(look?.title || "Unknown map")}</i>`}</span>`;
+}
+const openGame = (el) => $$("[data-open]", el).forEach((b) => (b.onclick = (e) => { if (!e.target.closest(".del")) location.hash = "#/game/" + encodeURIComponent(b.dataset.open); }));
+
+async function loadSessions() {
+  try { state.sessions = (await invoke("list_sessions")) || []; } catch { state.sessions = []; }
+  try { state.mapArt = (await invoke("map_art")) || {}; } catch { state.mapArt = {}; }
+  return state.sessions;
+}
+// Reports changed: redraw whichever list is showing.
+async function refreshLists() {
+  if (!$("#tonight") && !$("#matches")) return;
+  await loadSessions();
+  paintTonight(); paintMatches();
+}
+
+async function renderTonight() {
+  setPage(`<div class="page wide">
     <div id="dash-banner"></div>
-    <div class="grid-2" ${state.records ? "" : "hidden"}>
+    <div id="dash-live"></div>
+    <div id="tonight"></div>
+    <div class="grid-2 recorder" ${state.records ? "" : "hidden"}>
       <div class="panel" id="dash-status"></div>
       <div class="panel" id="dash-storage"></div>
     </div>
-    <div id="dash-ranked"></div>
-    <div id="dash-live"></div>
-    <div>
-      <div class="row" style="margin-bottom:10px"><h2 style="margin:0">Games</h2><span class="spacer"></span></div>
-      <div id="dash-games"><div class="empty">${state.sessions ? "" : "Loading…"}</div></div>
-    </div>
+    <section class="hubstrip"><div><h2>Part of Versus Hub</h2><p>The home for esports communities and their tournaments.</p></div><button class="btn" id="open-hub">Open Versus Hub</button></section>
   </div>`);
+  $("#open-hub").onclick = () => invoke("open_hub").catch(() => {});
   updateDashboardLive();
-  drawDashRanked();
-  await loadGames();
+  if (state.sessions) paintTonight();
+  await Promise.all([loadSessions(), loadRanked()]);
+  paintTonight();
 }
 
-// Ranked progress on the home page: collapsible; click through to the dashboard.
-async function drawDashRanked() {
-  if (state.dashRankedHtml && $("#dash-ranked") && !$("#dash-ranked").innerHTML) { $("#dash-ranked").innerHTML = state.dashRankedHtml; const b = $("#rank-collapse"); if (b) b.onclick = () => { viewPrefs.set("rankCollapsed", !viewPrefs.get("rankCollapsed")); drawDashRanked(); }; }
-  await loadRanked();
-  const el = $("#dash-ranked"); if (!el) return;
-  const rs = currentRs();
-  if (rs == null) { el.innerHTML = ""; return; }
-  const collapsed = viewPrefs.get("rankCollapsed");
-  const r = rankAt(rs);
-  const paint = (top) => {
-    el.innerHTML = `<div class="panel rank-panel ${collapsed ? "collapsed" : ""}">
-      <div class="row rank-head"><h2 style="margin:0">Ranked</h2>${collapsed ? `<a class="rank-mini" href="#/ranked"><img src="${top?.ruby ? RUBY.icon : r.icon}" alt=""> ${top?.ruby ? `Ruby #${fmt(top.position)}` : esc(r.name)} <span class="note">${fmt(rs)} RS</span></a>` : ""}<span class="spacer"></span>
-        <button class="icon-btn" id="rank-collapse" title="${collapsed ? "Expand" : "Collapse"}">${collapsed ? "▾" : "▴"}</button></div>
-      ${collapsed ? "" : `<a class="rank-link" href="#/ranked" title="Open the ranked dashboard">${rankWidget(rs, { top })}</a>`}</div>`;
-    $("#rank-collapse").onclick = () => { viewPrefs.set("rankCollapsed", !collapsed); const cap = Motion.capture("#dash-ranked"); drawDashRanked().then(() => Motion.crossfade(cap)); };
-    state.dashRankedHtml = el.innerHTML;
+function paintTonight() {
+  const el = $("#tonight"); if (!el) return;
+  const liveId = state.status?.live?.id;
+  const done = (state.sessions || []).filter((s) => s.id !== liveId);
+  const key = JSON.stringify([done, Object.keys(state.mapArt || {}), state.ranked?.length]);
+  if (el._key === key) return; el._key = key;
+  if (!done.length) {
+    el.innerHTML = `<div class="empty"><h2>No matches yet</h2>Play THE FINALS with VSHUB Clips running and your matches show up here.</div>`;
+    return;
+  }
+  const g = playSessions(done)[0], t = sumUp(g), name = sessionName(g), last = g[0], look = mapLook(last.map, last.id);
+  const head = name.fresh ? `${plural(t.n, "match", "matches")} tonight` : `${plural(t.n, "match", "matches")}, ${name.day.toLowerCase() === "today" ? "earlier today" : name.day === "Yesterday" ? "yesterday" : name.day}`;
+  const best = bestOf(g), len = best.reduce((n, m) => n + momentMs(m), 0);
+  el.innerHTML = `<div class="tn-top">
+      <section class="hero ${look?.img ? "" : "plain"}" style="${mapVars(look)}">
+        <div><h1>${esc(head)}</h1><p>${best.length ? `A reel of your best ${best.length === 1 ? "moment" : `${best.length} moments`} is ready, ${clock(len)} long.` : "Open one, find the moment and press C to cut a clip."}</p></div>
+        <div class="row">${best.length ? `<button class="btn primary" id="tn-reel">Open the reel</button>` : ""}<button class="btn${best.length ? "" : " primary"}" data-open="${esc(last.id)}">Open last match</button><a class="btn" href="#/matches">All matches</a></div>
+      </section>
+      ${rankCard(g, t)}
+    </div>
+    <h2 class="sect">${name.fresh ? "Tonight's matches" : "Your last session"}</h2>
+    <div class="cards">${g.map((s) => `<button class="mcard" data-open="${esc(s.id)}">${thumb(s, "big")}
+      <span class="mc-b"><span class="mc-t"><b>${esc(mapLook(s.map, s.id)?.title || "Unknown map")}</b>${rsText(s.ranked?.total)}</span>
+      <span class="sub">${s.private ? "Private Match" : modeName(s)}, ${hhmm(s.started_ms)}</span>
+      <span class="mc-r">${resultBadge(s)}<span>${plural(s.totals.elims, "elim")}, ${plural(s.totals.deaths, "death")}</span></span></span></button>`).join("")}</div>`;
+  openGame(el);
+  if (best.length) $("#tn-reel").onclick = () => openReelOf(g, `Best of ${name.fresh ? "tonight" : name.day.toLowerCase()}`);
+}
+
+// The yellow card: what the session did to your rank, or how it went.
+function rankCard(g, t) {
+  const rs = currentRs(), r = rs == null ? null : rankAt(rs);
+  const top = t.rs != null ? [`${signed(t.rs)} RS`, r ? `You're at ${r.name}` : "Ranked this session"] : r ? [r.name, `${fmt(rs)} RS`] : [kd(t.elims, t.deaths), "K/D this session"];
+  const ids = new Set(g.map((s) => s.id));
+  const pts = (state.ranked || []).filter((e) => ids.has(e.id));
+  const vals = pts.length ? [pts[0].rs_before, ...pts.map(rsAfter)].filter((v) => v != null) : [];
+  let chart = "";
+  if (vals.length > 1) {
+    const lo = Math.min(...vals), hi = Math.max(...vals), y = (v) => 88 - ((v - lo) / (hi - lo || 1)) * 80, x = (i) => 6 + (i / (vals.length - 1)) * 288;
+    chart = `<svg viewBox="0 0 300 96" role="img" aria-label="Rank score this session, from ${fmt(vals[0])} to ${fmt(vals[vals.length - 1])}"><path d="${vals.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join("")}" fill="none" stroke="var(--card-line)" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+  }
+  return `<section class="rankcard"><div><h1>${esc(top[0])}</h1><div>${esc(top[1])}</div></div>${chart}
+    <div class="rc-n"><div><b>${t.won} of ${t.decided}</b>won</div><div><b>${kd(t.elims, t.deaths)}</b>K/D</div><div><b>${fmt(t.revives)}</b>revive${t.revives === 1 ? "" : "s"}</div></div>
+    <a class="btn" href="#/stats">See your stats</a></section>`;
+}
+
+// ------------------------------------------------------------- matches
+async function renderMatches() {
+  setPage(`<div class="page wide"><h1>Every match you've played</h1><p class="sub lead">Grouped by session, newest first</p><div id="matches"></div></div>`);
+  if (state.sessions) paintMatches();
+  await loadSessions();
+  paintMatches();
+}
+function paintMatches() {
+  const el = $("#matches"); if (!el) return;
+  const liveId = state.status?.live?.id;
+  const key = JSON.stringify([state.sessions, Object.keys(state.mapArt || {}), liveId]);
+  if (el._key === key) return;
+  const cap = el._key ? Motion.capture(el) : null;
+  el._key = key;
+  if (!state.sessions.length) { el.innerHTML = `<div class="empty">No matches yet.</div>`; return; }
+  el.innerHTML = playSessions(state.sessions).map((g) => {
+    const t = sumUp(g), n = sessionName(g);
+    return `<section class="night"><div class="night-h"><h2>${esc(n.day)}</h2><span class="sub">${n.span}</span>${rsText(t.rs)}<span class="sub">${t.won} of ${t.decided} won, ${kd(t.elims, t.deaths)} K/D</span></div>
+      ${g.map((s) => { const live = s.id === liveId, dur = s.ended_ms ? clock(s.ended_ms - s.started_ms) : "";
+        return `<div class="mrow" role="link" tabindex="0" data-fk="${esc(s.id)}" data-open="${esc(s.id)}">${thumb(s)}
+          <span class="mr-n"><b>${esc(mapLook(s.map, s.id)?.title || "Unknown map")}</b><small>${modeOnly(s)}</small></span>
+          <span class="mr-r">${resultBadge(s, live)}</span>
+          <span class="mr-s">${plural(s.totals.elims, "elim")}, ${plural(s.totals.deaths, "death")}, ${plural(s.totals.assists, "assist")}</span>
+          <span class="mr-rs">${rsText(s.ranked?.total)}</span>
+          <span class="mr-w">${hhmm(s.started_ms)}<small>${s.footage_deleted ? "video expired" : dur}</small></span>
+          ${state.records ? `<button class="icon-btn del" title="Delete this match" aria-label="Delete this match">✕</button>` : ""}</div>`; }).join("")}</section>`;
+  }).join("");
+  Motion.flip(cap);
+  openGame(el);
+  $$(".mrow", el).forEach((row) => {
+    row.onkeydown = (e) => { if (e.key === "Enter" && e.target === row) row.click(); };
+    const del = $(".del", row);
+    if (del) del.onclick = async (e) => {
+      e.stopPropagation();
+      if (!confirm("Delete this match's report and footage? This can't be undone.")) return;
+      try { await invoke("delete_session", { id: row.dataset.open }); } catch (err) { toast(esc(err)); }
+      refreshLists();
+    };
+  });
+}
+
+// ------------------------------------------------------------- highlights, community
+// Your saved clips. The best moments of a match get found later, and the page
+// says so.
+const clipName = (p) => p.split(/[\\/]/).pop();
+const clipMatch = (c) => (c.dated ? (state.sessions || []).find((s) => c.at_ms >= s.started_ms && c.at_ms <= (s.ended_ms ?? s.started_ms)) : null);
+async function renderHighlights() {
+  setPage(`<div class="page wide" id="clips-page">
+    <div id="moments"></div>
+    <div class="clips-h"><div><h2>Your clips</h2><p id="clips-sum"></p></div><button class="btn" id="open-clips">Open clips folder</button></div>
+    <section id="clip-now" class="clip-now" aria-label="Clip playing" hidden></section>
+    <div id="clip-grid" class="clip-grid"></div></div>`);
+  $("#open-clips").onclick = async () => {
+    const dir = (await getSettingsCached().catch(() => null))?.recordings_dir;
+    if (dir) invoke("open_path", { path: `${dir.replace(/[\\/]+$/, "")}\\clips` }).catch((e) => toast(esc(e)));
   };
-  paint(null);
-  if (rs >= 19 * DIV) { const top = await top500(rs); if (top && $("#dash-ranked")) paint(top); }
+  await loadSessions();
+  paintMoments();
+  await loadClips();
+}
+// The best moments of recent matches, the newest play session first.
+function paintMoments(all = false) {
+  const el = $("#moments"); if (!el) return;
+  const groups = playSessions(state.sessions || []).filter((g) => momentsOf(g).length);
+  const reel = getReel().items.length ? `<a class="btn" href="#/reel">Open your reel</a>` : "";
+  if (!groups.length) { el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Your best moments show up here after a match: multiple elims, team wipes, paybacks and wins.</p></div>${reel}</div>`; return; }
+  const shown = groups.slice(0, all ? groups.length : 2);
+  el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>The best moments of your matches. Open one to trim, edit or save it.</p></div>${reel}</div>` + shown.map((g, i) => `<section class="night" data-g="${i}"><div class="night-h"><h2>${esc(sessionName(g).day)}</h2><span class="sub">${plural(momentsOf(g).length, "moment")}</span><button class="btn small" data-best="${i}">Make a reel of the best</button></div><div class="clip-grid"></div></section>`).join("")
+    + (groups.length > shown.length ? `<div class="row more"><button class="btn" id="mo-more">Show older moments</button></div>` : "");
+  shown.forEach((g, i) => {
+    const grid = $(`[data-g="${i}"] .clip-grid`, el), list = momentsOf(g).sort((a, b) => b.score - a.score);
+    const draw = (n) => { grid.innerHTML = momentCards(list.slice(0, n)) + (list.length > n ? `<button class="ccard mo-all">${plural(list.length - n, "more moment")}</button>` : ""); wireMoments(grid, list); const b = $(".mo-all", grid); if (b) b.onclick = () => draw(list.length); };
+    draw(list.length > 8 ? 7 : 8);
+    $(`[data-best="${i}"]`, el).onclick = () => openReelOf(g, `Best of ${sessionName(g).day.toLowerCase()}`);
+  });
+  if ($("#mo-more")) $("#mo-more").onclick = () => paintMoments(true);
+}
+// Reads the folder again and redraws the list. A clip that is playing goes on.
+async function loadClips() {
+  if (!$("#clips-page")) return;
+  let list;
+  try { list = (await invoke("list_clips")) || []; } catch (e) { toast(`Couldn't read your clips: ${esc(e)}`); return; }
+  const grid = $("#clip-grid"); if (!grid) return; // another page by now
+  state.clips = list;
+  $("#clips-sum").textContent = list.length ? `${plural(list.length, "clip")}, ${gb(list.reduce((n, c) => n + c.bytes, 0))}.` : "";
+  grid.innerHTML = list.map((c, i) => {
+    const w = when(c.at_ms);
+    return `<button class="ccard" data-clip="${i}"><span class="cc-v"><video muted playsinline preload="none" tabindex="-1" aria-hidden="true"></video><i>${c.length_ms == null ? "Can't be read" : clock(c.length_ms)}</i></span>
+      <span class="cc-b"><b>${esc(c.title)}</b><small>${c.map ? esc(mapLook(c.map).title) + ", " : ""}${w.day} ${w.time}</small></span></button>`;
+  }).join("") || `<section class="soon"><p>No clips yet. Open a match and press C to cut one.</p><div class="row"><a class="btn primary" href="#/matches">Pick a match</a></div></section>`;
+  $$("[data-clip]", grid).forEach((b) => (b.onclick = () => playClip(state.clips[+b.dataset.clip])));
+  // A still from each clip, only once it scrolls into view.
+  const seen = new IntersectionObserver((es) => es.forEach((e) => {
+    if (!e.isIntersecting) return;
+    seen.unobserve(e.target);
+    const v = $("video", e.target), c = list[+e.target.dataset.clip];
+    if (c.length_ms != null) { v.preload = "metadata"; v.src = `${fileSrc(c.path)}#t=${Math.min(2, c.length_ms / 2000)}`; }
+  }), { root: document.querySelector("main"), rootMargin: "200px" });
+  $$("[data-clip]", grid).forEach((b) => seen.observe(b));
+  markClip();
+}
+const markClip = () => { const on = $("#clip-now")?.dataset.path; $$("[data-clip]").forEach((b) => b.classList.toggle("on", state.clips[+b.dataset.clip].path === on)); };
+function closeClip() {
+  const box = $("#clip-now"); if (!box) return;
+  // Lets go of the file, so it can be renamed or deleted.
+  const v = $("video", box); if (v) { v.pause(); v.removeAttribute("src"); v.load(); }
+  box.hidden = true; box.innerHTML = ""; delete box.dataset.path; markClip();
+}
+function playClip(c, at = 0, play = true) {
+  closeClip();
+  const box = $("#clip-now"), w = when(c.at_ms), m = clipMatch(c);
+  box.dataset.path = c.path; box.hidden = false;
+  box.innerHTML = `<video controls playsinline src="${esc(fileSrc(c.path))}"></video>
+    <div class="cn-b"><form id="cn-form"><input id="cn-title" type="text" maxlength="60" value="${esc(c.title)}" aria-label="Clip title"><button class="btn primary" id="cn-save" hidden>Rename</button></form>
+      <p>${c.map ? esc(mapLook(c.map).title) + ", " : ""}${w.day} ${w.time}. ${c.length_ms == null ? "" : clock(c.length_ms) + ", "}${gb(c.bytes)}.</p>
+      <div class="row">${c.length_ms == null ? "" : `<button class="btn" id="cn-edit">Edit</button><button class="btn" id="cn-reel">Add to reel</button>`}${m ? `<a class="btn" href="#/game/${encodeURIComponent(m.id)}">Open the match</a>` : ""}<button class="btn" id="cn-show">Show in folder</button><button class="btn" id="cn-del">Delete</button><button class="btn" id="cn-close">Close</button></div></div>`;
+  const v = $("video", box);
+  if (at) v.currentTime = at;
+  if (play) v.play().catch(() => {});
+  v.onerror = () => { if (v.getAttribute("src")) toast("This clip can't be played. The file may be damaged or gone."); };
+  const title = $("#cn-title"), save = $("#cn-save");
+  title.oninput = () => (save.hidden = !title.value.trim() || title.value.trim() === c.title);
+  title.onkeydown = (e) => { if (e.key === "Escape") { title.value = c.title; save.hidden = true; title.blur(); } };
+  $("#cn-form").onsubmit = async (e) => {
+    e.preventDefault();
+    if (save.hidden) return;
+    const t = v.currentTime, going = !v.paused, name = title.value.trim();
+    closeClip();
+    let path = c.path;
+    try { path = await invoke("rename_clip", { path, title: name }); } catch (err) { toast(esc(err)); }
+    await loadClips();
+    const now = state.clips.find((x) => clipName(x.path) === clipName(path));
+    if (now && $("#clip-now")) playClip(now, t, going);
+  };
+  $("#cn-show").onclick = () => invoke("reveal_file", { path: c.path }).catch((e) => toast(esc(e)));
+  $("#cn-close").onclick = closeClip;
+  if ($("#cn-reel")) $("#cn-reel").onclick = () => addToReel({ key: c.path, mode: m?.mode, path: c.path, from: 0, to: c.length_ms, name: c.title, why: [c.map && mapLook(c.map).title, "Your clip"].filter(Boolean).join(", "), still: c.path, stillMs: Math.min(2000, c.length_ms / 2) });
+  if ($("#cn-edit")) $("#cn-edit").onclick = () => openEditor({ path: c.path, name: c.title, title: c.title, mode: m?.mode, where: c.map ? mapLook(c.map).title : "", chunks: [{ path: c.path, start_ms: 0, end_ms: c.length_ms }], in: 0, out: c.length_ms, back: "#/highlights" });
+  $("#cn-del").onclick = async () => {
+    if (!confirm(`Delete "${c.title}"? It goes to the Recycle Bin.`)) return;
+    closeClip();
+    try { await invoke("delete_clip", { path: c.path }); toast("Clip moved to the Recycle Bin."); } catch (err) { toast(esc(err)); }
+    loadClips();
+  };
+  markClip();
+  document.querySelector("main").scrollTo({ top: 0, behavior: "smooth" });
+}
+
+// Sections still being built say so.
+function renderCommunity() {
+  setPage(`<div class="page wide"><section class="soon"><h1>Community comes later</h1>
+    <p>Leaderboards, and win rates for maps, weapons and gadgets, will go here once there is real data to show.</p>
+    <p>Nothing about you is shared from this version.</p></section></div>`);
 }
 
 function updateDashboardLive() {
   if (!$("#dash-status")) return;
   const s = state.status;
   const banner = [];
+  if (!state.records && state.recorder === false) banner.push(`<div class="banner err"><div><b>Finals Replay was closed, so your matches aren't being recorded.</b> <span class="sub">VSHUB Clips can take over. It restarts to do that.</span></div><span class="spacer"></span><button class="btn primary" id="take-over">Record with VSHUB Clips</button></div>`);
   if (s?.player_name_missing) banner.push(`<div class="banner"><div><b>Set your in-game name.</b></div><span class="spacer"></span><a class="btn primary" href="#/settings">Open settings</a></div>`);
   if (s && !s.ocr_ok) banner.push(`<div class="banner err"><div><b>Text recognition unavailable.</b> <span class="sub">Install the English language pack in Windows.</span></div></div>`);
   if (s?.profile_warning) banner.push(`<div class="banner err"><div>${esc(s.profile_warning)}</div></div>`);
   $("#dash-banner").innerHTML = banner.join("");
+  if ($("#take-over")) $("#take-over").onclick = () => invoke("restart_app").catch((e) => toast(esc(e)));
 
   // Laid out like the Storage card beside it: heading, the state in big type,
   // a three-step track where the meter is, and one plain-language line.
@@ -573,11 +816,12 @@ function updateDashboardLive() {
 // the loading screen's block colour, and a still of its promo picture (grabbed
 // from footage after each game; colours below are for maps not seen yet).
 const MAP_TITLE = { "Nozomi Citadel": "Nozomi/Citadel", "Kyoto 1568": "Kyoto" };
-const MAP_COLOUR = { "Fangwai City": [186, 23, 68], "Kyoto 1568": [186, 23, 68], "Galaxy Estates": [214, 127, 35], "Nozomi Citadel": [165, 99, 196] };
+const MAP_COLOUR = { "Bernal": [25, 145, 58], "Fangwai City": [186, 23, 68], "Kyoto 1568": [186, 23, 68], "Galaxy Estates": [214, 127, 35], "Las Vegas Stadium": [186, 23, 68], "Monaco": [223, 179, 56], "Nozomi Citadel": [165, 99, 196], "Seoul": [47, 156, 189], "Starlight Hollow": [186, 23, 68], "SYS$HORIZON": [161, 90, 194] };
+const BLUE = [56, 34, 255]; // a map whose colour isn't known yet
 function mapLook(map, seed = "") {
   if (!map) return null;
   const art = state.mapArt?.[map];
-  const rgb = art?.colour || MAP_COLOUR[map] || null;
+  const rgb = art?.colour || MAP_COLOUR[map] || BLUE;
   let img = null;
   if (art?.images?.length) {
     // Different games of a map show different stills (time of day, weather).
@@ -601,63 +845,6 @@ function setVideoAspect(v) {
   if (Math.abs((parseFloat(root.style.getPropertyValue("--va")) || 16 / 9) - a) < 0.01) return;
   const go = () => root.style.setProperty("--va", a.toFixed(4));
   if ($("#player")) Motion.layout(["#player"], go, ["#player"]); else go();
-}
-
-// The games list: the last list known draws straight away (no "Loading"
-// pop-in on the way back to it); a fresh list redraws only if it differs.
-async function loadGames() {
-  if (state.sessions && $("#dash-games")?.querySelector(":scope > .empty")) paintGames();
-  try { state.sessions = await invoke("list_sessions"); } catch (e) { state.sessions = []; }
-  try { state.mapArt = (await invoke("map_art")) || {}; } catch { state.mapArt = {}; }
-  paintGames();
-}
-function paintGames() {
-  const el = $("#dash-games"); if (!el) return;
-  const liveId = state.status?.live?.id;
-  const key = JSON.stringify([state.sessions, Object.keys(state.mapArt || {}), liveId]);
-  if (el._key === key && !el.querySelector(":scope > .empty")) return;
-  const cap = el.querySelector(".game") ? Motion.capture(el) : null;
-  el._key = key;
-  if (!state.sessions.length) {
-    el.innerHTML = `<div class="empty">No games yet. Play a match of THE FINALS with this app running and the report shows up here.</div>`;
-    return;
-  }
-  el.innerHTML = `<div class="games-head"><span>Map</span><span>When</span><span>Mode</span><span>Result</span><span class="r">Elims</span><span class="r">Deaths</span><span class="r">Assists</span><span class="r">K/D</span><span class="r">Footage</span><span></span></div>
-    <div class="games ${state.gamesShown ? "" : "stagger"}">${state.sessions.map((s, gi) => {
-      const w = when(s.started_ms); const t = s.totals; const live = s.id === liveId;
-      const dur = s.ended_ms ? clock(s.ended_ms - s.started_ms) : "";
-      const look = mapLook(s.map, s.id);
-      const vars = mapVars(look);
-      return `<div class="game ${look?.rgb ? "styled" : ""} ${look?.img ? "has-art" : ""}" data-fk="${esc(s.id)}" data-id="${esc(s.id)}" style="${vars};--i:${Math.min(gi, 12)}">
-        <div class="mapcell"><span class="mapname ${s.map ? "" : "none"}">${s.map ? esc(look.title) : "Unknown map"}</span><small>${s.matches} round${s.matches === 1 ? "" : "s"}${dur ? " · " + dur : ""}</small></div>
-        <div class="when">${w.day}, ${w.time}</div>
-        <div class="mode">${modeOnly(s)}</div>
-        <div class="result">${resultBadge(s, live)}${rsHtml(s.ranked)}</div>
-        <div class="stat" style="color:var(--elim)">${t.elims}</div>
-        <div class="stat" style="color:var(--death)">${t.deaths}</div>
-        <div class="stat">${t.assists}</div>
-        <div class="stat">${kd(t.elims, t.deaths)}</div>
-        <div class="stat">${s.footage_deleted ? `<span class="note">expired</span>` : gb(s.footage_bytes)}</div>
-        <div><button class="icon-btn del" title="Delete this game">✕</button></div>
-      </div>`;
-    }).join("")}</div>`;
-  // Measured again once the bundled fonts are in: until then the names are
-  // laid out in the fallback face, which is wider.
-  state.gamesShown = true;
-  Motion.flip(cap);
-  fitMapNames(el); document.fonts.ready.then(() => { if (el.isConnected) fitMapNames(el); });
-  $$(".game", el).forEach((row) => {
-    row.onclick = (e) => {
-      if (e.target.closest(".del")) return;
-      location.hash = "#/game/" + encodeURIComponent(row.dataset.id);
-    };
-    $(".del", row).onclick = async (e) => {
-      e.stopPropagation();
-      if (!confirm("Delete this game's report and footage? This can't be undone.")) return;
-      try { await invoke("delete_session", { id: row.dataset.id }); } catch (err) { toast(esc(err)); }
-      loadGames();
-    };
-  });
 }
 
 // ------------------------------------------------------------- report
@@ -880,9 +1067,11 @@ function makeClipTool(r, { origin, pct, items }) {
         <span class="spacer"></span>
         <input type="text" id="ct-title" maxlength="60" placeholder="Name this clip" aria-label="Clip name" value="${esc(c.title)}"/>
         <button class="btn small ghost" id="ct-x">Cancel</button>
+        <button class="btn small" id="ct-reel">Add to reel</button>
+        <button class="btn small" id="ct-edit" title="Vertical or wide, with a title and images">Edit</button>
         <button class="btn small primary" id="ct-save" ${state.exporting ? "disabled" : ""}>${clipLabel()}</button>
       </div>
-      <div class="note">Saving copies the original quality. To do that quickly, a clip can start up to 2 seconds before the point you pick.</div>`;
+      <div class="note">Saving copies the original quality. To do that quickly, a clip can start up to 2 seconds before the point you pick. Edit cuts exactly there, and can make the clip vertical.</div>`;
     const strip = $(".ct-strip", el);
     const at = (ev) => { const b = strip.getBoundingClientRect(); return win[0] + ((ev.clientX - b.left) / b.width) * (win[1] - win[0]); };
     strip.onclick = (ev) => { if (!ev.target.closest(".ct-h")) { preview = false; footage.seek(at(ev)); } };
@@ -908,6 +1097,11 @@ function makeClipTool(r, { origin, pct, items }) {
     $("#ct-title").onkeydown = (ev) => { if (ev.key === "Enter") $("#ct-save").click(); };
     $("#ct-x").onclick = close;
     $("#ct-save").onclick = save;
+    $("#ct-reel").onclick = () => {
+      const mid = chunks.find((k) => k.end_ms > (c.in + c.out) / 2) || chunks[0];
+      addToReel({ key: `${s.id}@${Math.round(c.in)}-${Math.round(c.out)}`, id: s.id, mode: s.mode, from: c.in, to: c.out, name: c.title.trim() || "Your clip", why: [s.map && mapLook(s.map).title, `from ${clock(c.in - origin)}`].filter(Boolean).join(", "), still: mid.path, stillMs: Math.max(0, (c.in + c.out) / 2 - mid.start_ms) });
+    };
+    $("#ct-edit").onclick = () => openEditor({ id: s.id, name: c.title, title: c.title, mode: s.mode, where: [s.map && mapLook(s.map).title, clock(c.in - origin)].filter(Boolean).join(", "), chunks, in: c.in, out: c.out, back: `#/game/${encodeURIComponent(s.id)}` });
     rewindow();
   }
   async function save() {
@@ -925,6 +1119,11 @@ function makeClipTool(r, { origin, pct, items }) {
     if (r.clip.out - r.clip.in < CLIP_MIN) r.clip.in = clamp(r.clip.out - CLIP_MIN);
     draw();
   }
+  // Picks a moment the app found, and plays it.
+  function pick(m) {
+    r.clip = { in: clamp(m.from_ms), out: clamp(m.to_ms), title: momentName(m) };
+    draw(); preview = true; footage.seek(r.clip.in, true);
+  }
   function close() { r.clip = null; preview = false; draw(); }
   function onTime(abs) {
     if (!r.clip || !win) return;
@@ -934,7 +1133,7 @@ function makeClipTool(r, { origin, pct, items }) {
       else if (abs < r.clip.in - 1000) preview = false;
     }
   }
-  return { toggle, close, set, draw, band, onTime };
+  return { toggle, close, set, pick, draw, band, onTime };
 }
 
 async function renderReport(id) {
@@ -943,12 +1142,18 @@ async function renderReport(id) {
   const slow = setTimeout(() => setPage(`<div class="page"><div class="empty">Loading report…</div></div>`), 400);
   let view;
   if (!state.mapArt) { try { state.mapArt = (await invoke("map_art")) || {}; } catch { state.mapArt = {}; } }
-  try { view = await invoke("get_session", { id }); }
+  try { view = blueVsRed(await invoke("get_session", { id })); }
   catch (e) { clearTimeout(slow); setPage(`<div class="page"><div class="empty">Couldn't load this game: ${esc(e)}</div></div>`); return; }
   clearTimeout(slow);
   const prev = state.report && state.report.view.session.id === id ? state.report : null;
   state.report = { view, matchIdx: prev ? prev.matchIdx : (view.session.matches.length === 1 ? 0 : -1), filter: prev && prev.filter === "team" ? "team" : "key", tab: prev ? prev.tab : "replay" };
+  // Back from the editor: the same part of the match is still picked.
+  if (state.edit?.id === id) { state.report.tab = "replay"; state.report.clip = { in: state.edit.in, out: state.edit.out, title: state.edit.title }; state.edit = null; }
+  // From a highlight: the match opens with it picked.
+  const picked = state.pick?.id === id ? state.pick : null; state.pick = null;
+  if (picked) { state.report.tab = "replay"; state.report.matchIdx = view.session.matches.length === 1 ? 0 : -1; state.report.clip = { in: picked.in, out: picked.out, title: picked.title }; }
   drawReport();
+  if (picked) footage?.seek(picked.in, false);
   alignReport(id);
 }
 
@@ -978,7 +1183,7 @@ function reportRange() {
 
 // Team colours are fixed in THE FINALS (your team is always blue), so the
 // palette is too; a colour measured off the screen can be thrown by lighting.
-const DEFAULT_TEAM = { blue: [26, 140, 185], orange: [211, 116, 28], pink: [208, 58, 150], purple: [140, 82, 214] };
+const DEFAULT_TEAM = { blue: [26, 140, 185], orange: [211, 116, 28], pink: [208, 58, 150], purple: [140, 82, 214], red: [214, 48, 74] };
 function teamRgbArr(slot) { return DEFAULT_TEAM[slot] || null; }
 function teamRgb(slot) { const c = teamRgbArr(slot); return c ? `rgb(${c[0]},${c[1]},${c[2]})` : "#9a96a1"; }
 // Lighter variant for text on the dark background.
@@ -986,6 +1191,51 @@ function teamText(slot) {
   const c = teamRgbArr(slot); if (!c) return "var(--text)";
   const m = (v) => Math.round(v + (255 - v) * 0.28);
   return `rgb(${m(c[0])},${m(c[1])},${m(c[2])})`;
+}
+// One side against the other (Point Break, Power Shift, Team Deathmatch) is
+// blue against red: the team names say nothing there, and any other colour
+// is the same opponents misread.
+function blueVsRed(view) {
+  const side = (slot) => (slot && slot !== "blue" ? "red" : slot);
+  for (const m of view?.session?.matches || []) {
+    if (!m.lobby?.two_sides) continue;
+    for (const t of m.lobby.teams) { t.slot = side(t.slot); t.name = null; }
+    for (const x of [...m.lobby.players, ...m.lobby.events, ...m.events]) x.team = side(x.team);
+    for (const e of m.lobby.events) e.by_team = side(e.by_team);
+    for (const k of m.kills || []) { k.killer_team = side(k.killer_team); k.victim_team = side(k.victim_team); }
+  }
+  return view;
+}
+// The in-game scoreboard's own shades: team block, player rows, place column.
+const BOARD = { blue: ["#1191CB", "#14506F", "#17384A"], orange: ["#FF7A00", "#7A4010", "#3B2310"], pink: ["#FF2FA8", "#74215A", "#3E1733"], purple: ["#9B45EE", "#4B2B75", "#2B1B41"], red: ["#D0213F", "#7A1C30", "#3E131C"] };
+// A round's scoreboard, laid out like the game's: your team, VS, the rest by
+// cash. `on` adds what the replay page needs (classes, handles, versus counts).
+function boardHtml(s, m, on = {}) {
+  const teams = [...m.lobby.teams].sort((x, y) => (y.own - x.own) || ((y.cash ?? -1) - (x.cash ?? -1)));
+  // Places follow the cash, so only when every team's was read.
+  const place = teams.every((t) => t.cash != null) ? (t) => 1 + teams.filter((x) => x.cash > t.cash).length : () => "";
+  // Builds can't change mid-match in Ranked and World Tour, so they're worth showing there.
+  const fixedBuilds = /rank|world tour|cashout/i.test(s.mode || "") && !/quick/i.test(s.mode || "");
+  // A column nobody else has a number in was never read (revives in older Point Break games).
+  const read = {};
+  for (const p of m.lobby.players) if (!p.is_player) for (const k in p.stats || {}) if (p.stats[k] != null) read[k] = true;
+  const team = (t, ti) => {
+    const [c, row, dark] = BOARD[t.slot] || ["#6B6B6B", "#3A3A3A", "#262626"];
+    const name = t.name || teamLabel(m, t.slot);
+    const rows = t.players.map((n) => {
+      const p = m.lobby.players.find((x) => x.name === n) || {}, st = p.stats || {};
+      // On the scoreboard, an unread cell is a 0 (lone zeros are often
+      // missed); "—" only means the player was never on a scoreboard read.
+      const v = (x) => (x == null ? (p.stats ? 0 : "—") : fmt(x));
+      const flags = `${p.left_ms ? `<small>left ${clock(p.left_ms - m.started_ms)}</small>` : ""}${p.joined_ms ? `<small>joined ${clock(p.joined_ms - m.started_ms)}</small>` : ""}`;
+      return `<div class="sb-row bp ${p.is_player ? "you" : ""} ${p.left_ms ? "gone" : ""} ${on.player?.(n) || ""}" data-fk="p:${esc(n)}" data-p="${esc(n)}" ${on.player ? `title="Click to step through everything involving ${esc(n)}. Right-click for only them"` : ""}>
+        <span class="bld" ${fixedBuilds && p.build ? `title="${{ L: "Light", M: "Medium", H: "Heavy" }[p.build]}"` : ""}>${fixedBuilds && p.build ? p.build : ""}</span><span class="nm"><b>${esc(n)}</b>${flags}${p.is_player ? "" : on.versus?.(n) || ""}</span>
+        ${["elims", "assists", "deaths", "revives", "combat", "support", "objective"].map((k) => `<span>${read[k] || st[k] != null ? v(st[k]) : "—"}</span>`).join("")}</div>`;
+    }).join("");
+    return `<div class="sb-team" data-fk="t:${esc(t.name || t.slot)}" style="--c:${c};--row:${row};--dark:${dark}"><div class="bt ${on.team?.(t) || ""}" data-ti="${ti}" title="${esc(name)}${on.team ? ". Click to step through everything involving this team, right-click for only this team" : ""}"><span class="sb-pos">${place(t)}</span><span class="sb-name"><b>${esc(name)}</b>${t.cash != null ? `<i>${money(t.cash)}</i>` : ""}</span></div><div class="sb-rows">${rows}</div></div>`;
+  };
+  const html = teams.map(team), own = teams.filter((t) => t.own).length;
+  return { teams, html: `<div class="sb-scroll"><div class="sb"><div class="sb-head"><h2>Scoreboard</h2><div class="sb-cols"><span></span><span>${on.title || ""}</span>${["E", "A", "D", "R", "Combat", "Support", "Objective"].map((x) => `<span>${x}</span>`).join("")}</div></div>${html.slice(0, own).join("")}${own && own < teams.length ? `<div class="sb-vs">VS</div>` : ""}${html.slice(own).join("")}</div></div>` };
 }
 const nameHtml = (n, slot) => (n ? `<b class="tn" style="color:${teamText(slot)}">${esc(n)}</b>` : `<span class="note">someone</span>`);
 const tIcon = (kind, slot, cls = "") => `<span class="ti ${kind} ${cls}" style="color:${teamRgb(slot)}"></span>`;
@@ -999,31 +1249,6 @@ const viewPrefs = {
   get(k) { try { return localStorage.getItem("fr." + k) === "1"; } catch { return false; } },
   set(k, v) { try { localStorage.setItem("fr." + k, v ? "1" : "0"); } catch {} },
 };
-// Long map names (LAS VEGAS STADIUM) in the games list: the colour block
-// keeps its fixed width, so the name gets smaller until it sits inside the
-// block, clear of its slanted edge.
-function fitMapNames(root) {
-  for (const row of $$(".game.styled", root)) {
-    const name = $(".mapname", row);
-    if (!name) continue;
-    name.style.fontSize = "";
-    name.style.maxWidth = "";
-    const box = row.getBoundingClientRect(), r = name.getBoundingClientRect();
-    if (!r.width) continue;
-    const bw = parseFloat(getComputedStyle(row).getPropertyValue("--bw")) || 214;
-    // The edge leans 15° over the row's height; keep the text left of it.
-    const slant = box.height * Math.tan((15 * Math.PI) / 180);
-    const room = Math.floor(bw - (r.left - box.left) - slant - 6);
-    name.style.maxWidth = `${room}px`;
-    let size = parseFloat(getComputedStyle(name).fontSize);
-    while (name.scrollWidth > room && size > 16) {
-      size -= 1;
-      name.style.fontSize = `${size}px`;
-    }
-  }
-}
-addEventListener("resize", () => { const g = document.querySelector(".games"); if (g) fitMapNames(g.parentElement); });
-
 // Removed by hand, or the same event read twice.
 const gone = (e) => e.status === "removed" || e.status === "duplicate" || e.status === "misread";
 
@@ -1228,13 +1453,13 @@ function drawReport(hint) {
     const after = rsAfter(e), before = e?.rs_before ?? null;
     const el = $("#rank-strip"); if (!el || after == null) return;
     const top = after >= 19 * DIV ? await top500(after) : null;
-    const html = `<a class="rank-strip" href="#/ranked" title="Open the ranked dashboard">${rankWidget(after, { before, top, size: "feed", placement: e?.placement })}</a>`;
+    const html = `<a class="rank-strip" href="#/stats/rank" title="Open your rank">${rankWidget(after, { before, top, size: "feed", placement: e?.placement })}</a>`;
     state.rankStrip = { id: s.id, html };
     if (el.innerHTML !== html) el.innerHTML = html;
   });
   $("#app").innerHTML = `<div class="page" style="max-width:1500px">
     <div class="report-head ${look?.rgb ? "styled" : ""} ${look?.img ? "has-art" : ""}" style="${mapVars(look)}">
-      <a class="btn ghost" href="#/">← Games</a>
+      <a class="btn ghost" href="#/matches">← Matches</a>
       <div><h1>${modeLabel(s)}</h1>
         <div class="sub">${resultBadge(s, view.live)} &nbsp;${w.day}, ${w.time} · ${s.matches.length} round${s.matches.length === 1 ? "" : "s"}${s.ended_ms ? " · " + clock(s.ended_ms - s.started_ms) : ""}</div></div>
       <div class="totals">
@@ -1328,6 +1553,7 @@ function drawReplay(keep = null, hint = null) {
       <div class="hud" id="hud">
       <div class="timeline" id="tl"></div>
       <div class="cliptool" id="clip" hidden></div>
+      <div class="moments" id="game-moments"></div>
       <div class="legend" id="legend"></div>
       <div class="filters" id="filters" hidden></div>
       <div class="controls">
@@ -1623,7 +1849,7 @@ function drawReplay(keep = null, hint = null) {
         const act = ev.target.closest("[data-act]");
         if (act) {
           ev.stopPropagation();
-          try { r.view = await invoke("update_event", { sessionId: s.id, eventId: Number(row.dataset.id), action: act.dataset.act }); }
+          try { r.view = blueVsRed(await invoke("update_event", { sessionId: s.id, eventId: Number(row.dataset.id), action: act.dataset.act })); }
           catch (err) { toast(esc(err)); return; }
           const t = footage?.abs(); if (!drawReport("edit") && t) footage.seek(t, false);
           return;
@@ -1664,7 +1890,7 @@ function drawReplay(keep = null, hint = null) {
       const b = ev.target.closest("[data-n], [data-auto]"); if (!b) return;
       const name = b.dataset.auto ? null : b.dataset.n;
       closeWho();
-      try { r.view = await invoke("set_event_who", { sessionId: s.id, eventId: e.id, who: name }); }
+      try { r.view = blueVsRed(await invoke("set_event_who", { sessionId: s.id, eventId: e.id, who: name })); }
       catch (err) { toast(esc(err)); return; }
       const t = footage?.abs(); const playing = footage && !footage.v.paused;
       if (!drawReport("edit") && t != null) footage.seek(t, playing);
@@ -1727,29 +1953,19 @@ function drawReplay(keep = null, hint = null) {
     if (!m || !m.lobby?.teams?.length) { el.innerHTML = ""; return; }
     const mine = m.events.filter((e) => !gone(e) && e.status !== "inferred" && e.status !== "disputed");
     const vs = (n) => ({ e: mine.filter((e) => e.kind === "elim" && e.detail === n).length, d: mine.filter((e) => e.kind === "death" && e.detail === n).length });
-    // Like the in-game scoreboard: your team first, then the rest by cash.
-    const teams = [...m.lobby.teams].sort((x, y) => (y.own - x.own) || ((y.cash ?? -1) - (x.cash ?? -1)));
     const teamF = (t) => ({ type: "team", val: t.name || teamLabel(m, t.slot), slot: t.slot, mi: idx, members: [...t.players] });
-    const rows = teams.map((t, ti) => {
-      // Builds can't change mid-match in Ranked and World Tour, so they're worth showing there.
-      const fixedBuilds = /rank|world tour|cashout/i.test(s.mode || "") && !/quick/i.test(s.mode || "");
-      const head = `<tr class="bt ${filterOn(teamF(t)) ? "picked" : ""}" data-fk="t:${esc(t.name || t.slot)}" data-ti="${ti}" title="Click to step through everything involving this team. Right-click for only this team" style="--tc:${teamRgb(t.slot)}"><td colspan="9"><b style="color:${teamText(t.slot)}">${esc(t.name || teamLabel(m, t.slot))}</b>${t.own ? ' <span class="note">your team</span>' : ""}<span class="bt-r">${t.cash != null ? money(t.cash) : ""}</span></td></tr>`;
-      const ps = t.players.map((n) => {
-        const p = m.lobby.players.find((x) => x.name === n) || {}; const st = p.stats || {};
-        // On the scoreboard, an unread cell is a 0 (lone zeros are often
-        // missed); "—" only means the player was never on a scoreboard read.
-        const v = (x) => (x == null ? (p.stats ? 0 : "—") : x);
-        const c = vs(n);
-        const relOn = (kind) => filterOn({ type: "vs", kind, val: n }) ? " on" : "";
-        const rel = p.is_player ? "" : `${c.e ? `<span class="rel${relOn("elim")}" data-vs="elim" title="You eliminated them ${c.e}×. Click to step through these, right-click for only these">${tIcon("elim", t.slot)}${c.e}</span>` : ""}${c.d ? `<span class="rel${relOn("death")}" data-vs="death" title="They eliminated you ${c.d}×. Click to step through these, right-click for only these">${tIcon("death", t.slot)}${c.d}</span>` : ""}`;
-        const picked = filterOn({ type: "player", val: n });
-        const flags = `${p.left_ms ? `<span class="st removed">left ${clock(p.left_ms - m.started_ms)}</span>` : ""}${p.joined_ms ? `<span class="st inferred">joined ${clock(p.joined_ms - m.started_ms)}</span>` : ""}`;
-        return `<tr class="bp ${p.is_player ? "you" : ""} ${picked ? "picked" : ""} ${p.left_ms ? "gone" : ""}" data-fk="p:${esc(n)}" data-p="${esc(n)}" title="Click to step through everything involving ${esc(n)}. Right-click for only them" style="--tc:${teamRgb(t.slot)}"><td class="nm">${fixedBuilds && p.build ? `<span class="bld" title="${{ L: "Light", M: "Medium", H: "Heavy" }[p.build]}">${p.build}</span>` : ""}${nameHtml(n, t.slot)}${p.is_player ? ' <span class="note">you</span>' : ""} ${flags}</td><td class="rl">${rel}</td><td>${v(st.elims)}</td><td>${v(st.assists)}</td><td>${v(st.deaths)}</td><td>${v(st.revives)}</td><td>${v(st.combat)}</td><td>${v(st.support)}</td><td>${v(st.objective)}</td></tr>`;
-      }).join("");
-      return head + ps;
-    }).join("");
-    el.innerHTML = `<div class="panel board"><div class="row"><h2 style="margin:0">Scoreboard</h2><span class="note">${s.matches.length > 1 ? esc(m.label) + " · " : ""}${m.map ? esc(m.map) : ""}</span></div>
-      <table class="stats compact sb"><colgroup><col class="c-nm"><col class="c-vs"><col span="4" class="c-n"><col span="3" class="c-s"></colgroup><thead><tr><th>Player</th><th title="Your elims on / deaths to this player">You vs</th><th>E</th><th>A</th><th>D</th><th>R</th><th>Combat</th><th>Support</th><th>Objective</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    const versus = (n) => {
+      const c = vs(n);
+      const one = (kind, k, tip) => (k ? `<button class="rel ${filterOn({ type: "vs", kind, val: n }) ? "on" : ""}" data-vs="${kind}" title="${tip} ${k}×. Click to step through these, right-click for only these"><i class="ti ${kind}"></i>${k}</button>` : "");
+      return one("elim", c.e, "You eliminated them") + one("death", c.d, "They eliminated you");
+    };
+    const { teams, html } = boardHtml(s, m, {
+      title: esc([s.matches.length > 1 ? m.label : "", m.map || ""].filter(Boolean).join(" · ")),
+      player: (n) => (filterOn({ type: "player", val: n }) ? "picked" : ""),
+      team: (t) => (filterOn(teamF(t)) ? "picked" : ""),
+      versus,
+    });
+    el.innerHTML = `<div class="board">${html}</div>`;
     $$(".bp", el).forEach((row) => {
       row.onmouseenter = () => { focus = row.dataset.p; row.classList.add("on"); applyFocus(); };
       row.onmouseleave = () => { focus = null; row.classList.remove("on"); applyFocus(); };
@@ -1817,9 +2033,14 @@ function drawReplay(keep = null, hint = null) {
     video._off = () => { video.removeEventListener("pause", wake); video.removeEventListener("play", wake); clearTimeout(idleT); };
   }
   $("#b-clip").onclick = () => clipTool.toggle();
+  {
+    const [a, b] = reportRange(), list = (view.moments || []).filter((m) => m.to_ms > a && m.from_ms < b), box = $("#game-moments");
+    box.innerHTML = list.length ? `<b>Best moments</b>${list.slice(0, 8).map((m, i) => `<button class="chip" data-mo="${i}" title="${esc(momentWhy(m))}">${esc(momentName(m))} <small>${clock(m.from_ms - origin)}</small></button>`).join("")}` : "";
+    $$("[data-mo]", box).forEach((x) => (x.onclick = () => clipTool.pick(list[+x.dataset.mo])));
+  }
   const addAt = async (kind) => {
     const t = footage.abs(); if (t == null) { toast("Start playback first, then add at the playhead."); return; }
-    try { r.view = await invoke("add_event", { sessionId: s.id, tMs: Math.round(t), kind }); } catch (err) { toast(esc(err)); return; }
+    try { r.view = blueVsRed(await invoke("add_event", { sessionId: s.id, tMs: Math.round(t), kind })); } catch (err) { toast(esc(err)); return; }
     if (!drawReport("edit")) footage.seek(t, false);
   };
   $("#b-add").onclick = (ev) => { ev.stopPropagation(); $("#speed-menu").hidden = true; $("#add-menu").hidden = !$("#add-menu").hidden; };
@@ -1868,25 +2089,8 @@ function drawReplay(keep = null, hint = null) {
 }
 
 function lobbyPanel(s) {
-  const blocks = s.matches.filter((m) => m.lobby && m.lobby.teams && m.lobby.teams.length).map((m) => {
-    const teams = m.lobby.teams.map((t) => {
-      const players = t.players.map((n) => {
-        const p = m.lobby.players.find((x) => x.name === n) || {};
-        const st = p.stats || {};
-        const v = (x) => (x == null ? (p.stats ? 0 : "—") : x);
-        const badges = `${p.left_ms ? `<span class="st removed" title="Left at ${clock(p.left_ms - m.started_ms)}">left ${clock(p.left_ms - m.started_ms)}</span>` : ""}${p.joined_ms ? `<span class="st inferred" title="Joined at ${clock(p.joined_ms - m.started_ms)}">joined ${clock(p.joined_ms - m.started_ms)}</span>` : ""}${p.confirmed ? "" : `<span class="st" title="Only seen in the killfeed so far">unconfirmed</span>`}`;
-        return `<tr><td style="text-align:left">${nameHtml(n, t.slot)}${p.is_player ? ' <span class="note">(you)</span>' : ""} ${badges}</td><td>${v(st.elims)}</td><td>${v(st.assists)}</td><td>${v(st.deaths)}</td><td>${v(st.revives)}</td><td>${v(st.combat)}</td><td>${v(st.support)}</td><td>${v(st.objective)}</td></tr>`;
-      }).join("");
-      return `<div class="team-card" style="border-left-color:${teamRgb(t.slot)}">
-        <div class="row"><b style="color:${teamText(t.slot)}">${esc(t.name || teamLabel(m, t.slot))}</b>${t.own ? '<span class="note">your team</span>' : ""}<span class="spacer"></span>
-          <span class="note">${t.cash != null ? money(t.cash) + " · " : ""}${t.kills} kills · ${t.deaths} deaths · ${t.wipes} wipe${t.wipes === 1 ? "" : "s"}</span></div>
-        <table class="stats compact"><thead><tr><th>Player</th><th>E</th><th>A</th><th>D</th><th>R</th><th>Combat</th><th>Support</th><th>Objective</th></tr></thead><tbody>${players}</tbody></table>
-      </div>`;
-    }).join("");
-    return `${s.matches.length > 1 ? `<div class="note" style="margin:6px 0">${esc(m.label)}</div>` : ""}<div class="teams-grid">${teams}</div>`;
-  }).join("");
-  if (!blocks) return "";
-  return `<div class="panel"><h2>Lobby</h2>${blocks}</div>`;
+  return s.matches.filter((m) => m.lobby?.teams?.length)
+    .map((m) => `<div class="board">${boardHtml(s, m, { title: esc([s.matches.length > 1 ? m.label : "", m.map || ""].filter(Boolean).join(" · ")) }).html}</div>`).join("");
 }
 
 function drawStats() {
@@ -1947,7 +2151,7 @@ async function renderRanked() {
   clearTimeout(slow);
   const rs = currentRs();
   if (rs == null) {
-    setPage(`<div class="page stack"><div class="row"><a class="btn ghost" href="#/">← Games</a><h1 style="margin:0 0 0 12px">Ranked</h1></div><div class="empty">No ranked games yet.</div></div>`);
+    setPage(`<div class="page wide">${statCuts("rank")}<h1>Your rank</h1><div class="empty">No ranked matches yet.</div></div>`);
     return;
   }
   const pts = hist.map((e) => ({ e, v: rsAfter(e) })).filter((p) => p.v != null);
@@ -1955,13 +2159,13 @@ async function renderRanked() {
     const first = !app.querySelector(".ranked-page");
     const pageCap = first && app.firstElementChild ? Motion.capture(app) : null, was = document.querySelector("main").scrollTop;
     teardownReport();
-    app.innerHTML = `<div class="page stack ranked-page">
-      <div class="row"><a class="btn ghost" href="#/">← Games</a><h1 style="margin:0 0 0 12px">Ranked</h1></div>
+    app.innerHTML = `<div class="page wide stack ranked-page">${statCuts("rank")}
+      <h1>Your rank</h1>
       <div class="panel rank-hero">${rankWidget(rs, { top, size: "big" })}</div>
       <div class="panel"><div class="row rchart-head"><h2>Rank score</h2><span class="spacer"></span>
         <div class="seg small" id="rs-scale" role="radiogroup" aria-label="Graph scale">${[["fit", "Fit"], ["full", "Full ladder"]].map(([k, l]) => `<button type="button" data-k="${k}" role="radio" aria-checked="${(k === "full") === viewPrefs.get("rsFull")}" class="${(k === "full") === viewPrefs.get("rsFull") ? "active" : ""}">${l}</button>`).join("")}</div></div>
         <div class="rchart" id="rchart"></div></div>
-      <div class="panel"><h2>Ranked games</h2>
+      <div class="panel"><h2>Ranked matches</h2>
         <table class="stats rtable"><thead><tr><th>When</th><th>Map</th><th>Placement</th><th>Change</th><th>Rank score</th></tr></thead><tbody>
         ${[...hist].reverse().map((e) => { const w = when(e.started_ms); const a = rsAfter(e); const cls = (e.total ?? 0) >= 0 ? "up" : "down";
           return `<tr class="${e.has_report ? "link" : ""}" data-id="${esc(e.id)}"><td>${w.day}, ${w.time}</td><td>${esc(e.map || "Unknown map")}</td><td>${e.placement ? `<span class="badge place ${e.placement === 1 ? "first" : ""}">${placeShort(e.placement)}</span>` : "—"}</td>
@@ -1978,7 +2182,7 @@ async function renderRanked() {
     }));
   };
   draw(null);
-  if (rs >= 19 * DIV) { const top = await top500(rs); if (top && location.hash.startsWith("#/ranked")) draw(top); }
+  if (rs >= 19 * DIV) { const top = await top500(rs); if (top && $(".ranked-page")) draw(top); }
 }
 
 // RS over ranked games: one series, so no legend. Left axis: rank score on
@@ -2112,7 +2316,6 @@ const SET_ICONS = {
 
 async function renderSettings() {
   const s = (state.settings = await invoke("get_settings"));
-  const cup = document.querySelector("#kofi svg")?.outerHTML || "";
   const sw = (id, on, label) => `<label class="switch"><input type="checkbox" id="${id}" ${on ? "checked" : ""} aria-label="${esc(label)}"/></label>`;
   const row = (k, c, cls = "") => `<div class="srow ${cls}">${k}<div class="c">${c}</div></div>`;
   const key = (label, sub, forId) => `<${forId ? `label for="${forId}"` : "span"} class="k">${label}${sub ? `<small>${sub}</small>` : ""}</${forId ? "label" : "span"}>`;
@@ -2148,9 +2351,11 @@ async function renderSettings() {
       ${row(key("Diagnostics captures", "Screenshots and text-recognition logs"), sw("f-diag", s.diagnostics, "Diagnostics captures"))}
     </div>`),
     sec("app", "05", "App", `<div class="slist">
+      ${row(key("Highlight color", "Headers, buttons and what you pick. Saved clips keep their own colors."), colourRow())}
       ${row(key("Start with Windows", "In the tray"), sw("f-startup", s.start_with_windows, "Start with Windows"))}
       ${row(key("Close to tray", "Keeps recording; reopens on your last game"), sw("f-tray", s.close_to_tray, "Close to tray"))}
       ${row(`<span class="k">Check for updates<small id="f-version"></small></span>`, `<button class="btn small ghost" id="check-update">Check now</button>${sw("f-updates", s.check_updates !== false, "Check for updates")}`)}
+      ${row(key("Built on Finals Replay", "The open source recorder by QuentinSoftpaw"), `<button class="btn small ghost" id="kofi-full">Support its author on Ko-fi</button>`)}
     </div>`),
     sec("adv", "06", "Advanced", `<button class="disc" id="adv-disc" aria-expanded="false" aria-controls="adv">${SET_ICONS.chev}<span id="adv-l">Show</span></button>
       <div class="slist" id="adv" hidden>
@@ -2161,11 +2366,12 @@ async function renderSettings() {
         ${row(key("Overhead", "About 11 min in game"), `<button class="btn" id="run-overhead">Measure overhead</button>`)}
       </div>`),
   ];
-  setPage(`<div class="page sc"><div class="sc-head"><h1>Settings</h1><button class="kofi" id="kofi-full">${cup}<span>Support me on Ko-fi!</span></button></div>
+  setPage(`<div class="page sc"><div class="sc-head"><h1>Settings</h1></div>
     <nav class="sidx" aria-label="Settings sections"><div class="sidx-in" id="sidx">${[["rec", "Recording"], ["audio", "Audio"], ["storage", "Storage"], ["reports", "Reports"], ["app", "App"], ["adv", "Advanced"]].map(([id, l], i) => `<a href="#s-${id}" class="${i ? "" : "on"}">${l}</a>`).join("")}<span class="ind" id="sidx-ind"></span></div><span class="saved-tag" id="saved" role="status"></span></nav>
-    ${state.records ? "" : `<div class="banner"><div><b>Finals Replay still does the recording.</b> <span class="sub">VSHUB Clips reads its games and leaves its settings alone. What you change here applies once VSHUB Clips records by itself.</span></div></div>`}
+    ${state.records ? "" : `<div class="banner"><div><b>Finals Replay is running, so it does the recording.</b> <span class="sub">VSHUB Clips shows its games and leaves its settings alone. To record with VSHUB Clips and the settings here, close Finals Replay and open VSHUB Clips again.</span></div></div>`}
     ${sections.join("")}</div>`);
 
+  wireColours();
   // Saving: the whole form, whenever anything is committed.
   let quality = s.quality, recordFilter = rf, engine = s.capture_engine === "standard" ? "standard" : "hardware";
   const savedTag = $("#saved");
@@ -2182,7 +2388,7 @@ async function renderSettings() {
       do {
         again = false;
         try {
-          state.settings = await invoke("save_settings", { settings: collect() });
+          state.settings = state.settingsCache = await invoke("save_settings", { settings: collect() });
           flash(`${SET_ICONS.check}<span>Saved</span>`);
         } catch (e) { flash(`<span>${esc(e)}</span>`, true); }
       } while (again);
@@ -2423,11 +2629,20 @@ function showSetup() {
 
 // ------------------------------------------------------------- boot
 
+// Finals Replay was running when this app started, so it records: is it still?
+async function checkRecorder() {
+  if (state.records) return;
+  let on = null; try { on = await invoke("recorder_running"); } catch {}
+  if (on === state.recorder) return;
+  state.recorder = on; renderPill(); updateDashboardLive();
+}
 async function boot() {
   try { state.settings = await invoke("get_settings"); } catch {}
   // False while Finals Replay does the recording and this app shows it.
   try { state.records = (await invoke("records")) !== false; } catch { state.records = true; }
   try { state.status = await invoke("get_status"); } catch {}
+  await checkRecorder();
+  if (!state.records) setInterval(() => { if (!document.hidden) checkRecorder(); }, 5000);
   renderPill();
   route();
   if (state.settings && state.settings.setup_done === false) showSetup();
@@ -2444,26 +2659,29 @@ async function boot() {
   listen("export", (e) => {
     const ev = e.payload, btn = $("#export-btn");
     const done = ev.path != null || ev.error != null;
-    state.exporting = done ? null : { id: ev.id, clip: ev.clip, p: ev.progress };
+    state.exporting = done ? null : { ...state.exporting, id: ev.id, clip: ev.clip, p: ev.progress };
+    edSaving(); reelSaving();
     if (btn && btn.dataset.id === ev.id) { btn.textContent = exportLabel(ev.id); btn.disabled = !done; }
     const cb = $("#ct-save"); if (cb) { cb.textContent = clipLabel(); cb.disabled = !done; }
     if (ev.path) {
-      toast(`${ev.clip ? "Clip" : "Video"} saved. <button class="btn small primary" id="export-show">Show in folder</button>`, 15000);
+      toast(`${ev.clip ? "Clip" : "Video"} saved. ${ev.clip ? '<a class="btn small primary" href="#/highlights">See your clips</a> ' : ""}<button class="btn small ${ev.clip ? "" : "primary"}" id="export-show">Show in folder</button>`, 15000);
+      if (ev.clip) loadClips();
       const b = $("#export-show"); if (b) b.onclick = () => invoke("reveal_file", { path: ev.path });
-    } else if (ev.error) toast(`Couldn't save the ${ev.clip ? "clip" : "video"}: ${esc(ev.error)}`, 10000);
+    } else if (ev.error === "cancelled") toast("Stopped. Nothing was saved.");
+    else if (ev.error) toast(`Couldn't save the ${ev.clip ? "clip" : "video"}: ${esc(ev.error)}`, 10000);
   });
   listen("session-saved", (e) => {
     const id = e.payload;
     toast(`Game report ready. <a class="btn small primary" href="#/game/${encodeURIComponent(id)}">View</a>`, 15000);
-    if ($("#dash-games")) loadGames();
+    refreshLists();
   });
   // Post-match work finished (deaths lined up, map art saved).
   listen("session-updated", async (e) => {
     const id = e.payload;
-    if ($("#dash-games")) loadGames();
+    refreshLists();
     const r = state.report;
     if (r && r.view.session.id === id && location.hash.includes(encodeURIComponent(id))) {
-      let v; try { v = await invoke("get_session", { id }); } catch { return; }
+      let v; try { v = blueVsRed(await invoke("get_session", { id })); } catch { return; }
       const t = footage?.abs(); const playing = footage && !footage.v.paused;
       r.view = v;
       if (!drawReport("edit") && t != null) footage.seek(t, playing);
@@ -2507,6 +2725,22 @@ var MockBackend = (() => {
   let settings = { player_name: "", quality: "low", record_audio: true, record_mic: false, mic_device: "", mic_device_name: "", mic_volume: 100, recordings_dir: "C:\\Users\\you\\Videos\\Finals Replay", storage_cap_gb: 40, game_process: "Discovery*.exe", diagnostics: true, diagnostics_cap_gb: 3, chunk_seconds: 120, close_to_tray: true, start_with_windows: true, check_updates: true, setup_done: !new URLSearchParams(location.search).has("setup") };
   const status = { game_running: true, capturing: true, recording: true, phase: "in_match", errors: [], footage_gb: 3.4, cap_gb: 40, frames_encoded: 1000, perf: { engine: "hardware", frames: 3600, cb_avg_us: 210, cb_max_us: 1900, wait_avg_us: 0, wait_max_us: 0, queue_avg: 0.4, queue_max: 3, duplicated: 0, dropped: 0 }, engine_fallback: false, ocr_ms: 22, ocr_ok: true, player_name_missing: true, diagnostics: true, last_frame_age_ms: 30, profile_warning: null,
     live: { id: "live", started_ms: now - 9 * 60e3, mode: "World Tour", tournament: true, matches: [{ label: "Round 1", ended: true, stats: st(3, 1, 1, 0, true, 12000) }, { label: "Round 2", ended: false, stats: st(1, 0, 0, 1, false, null) }], totals: st(4, 1, 1, 1, true, 12000), recent: [[now - 60e3, "elim", "VICTIM99"], [now - 200e3, "death", "BADGUY"]] } };
+  const mockClips = [["Double elim at the vault", "Monaco", s0 + 60e3, 33e3], ["Clip", "Seoul", now - 28 * 3600e3, 12e3], ["Last second steal with a very long title that has to wrap somewhere", "Kyoto 1568", now - 50 * 3600e3, 71e3], ["Named by hand", null, now - 90 * 3600e3, null]]
+    .map(([title, map, at_ms, length_ms], i) => ({ title, map, at_ms, length_ms, dated: !!map, bytes: 4.18e7, path: `/devtest/recordings/chunks/c${i % 3 + 1}.webm?${i}` }));
+  // Teammates and opponents, and older matches for the graphs. ?few = only a few matches.
+  summaries.forEach((s, i) => (s.company = { build: "LMLLHLM"[i % 7], mates: [["Moss", "Juno"], ["Moss", "Okapi"], ["Juno", "Lantern"]][i % 3], foes: [{ name: "BADGUY", elims: i % 3, deaths: 2 }, { name: "VICTIM99", elims: 3, deaths: i % 2 }] }));
+  if (!new URLSearchParams(location.search).has("few")) for (let i = 0; i < 46; i++) {
+    const at = now - (2 + Math.floor(i / 3) * 1.7) * 86400e3 - (i % 3) * 1500e3, k = (i * 7) % 11;
+    summaries.push({ ...summaries[1 + (i % 2)], id: `older-${i}`, started_ms: at, ended_ms: at + 9e5, map: ["Monaco", "Kyoto 1568", "Seoul", "Fangwai City", "Galaxy Estates"][k % 5], mode: ["Quick Cash", "Point Break", "Quick Cash", "Team Deathmatch"][k % 4], result: k % 3 ? "defeat" : "victory", totals: st(4 + k, 5 + ((i * 5) % 7), k % 6, k % 5, true, 9000), footage_deleted: true, footage_bytes: 0,
+      company: { build: "LMLH"[k % 4], mates: [["Moss", "Juno"], ["Moss", "Okapi"], ["Lantern", "A_very_long_teammate_name_here"]][k % 3], foes: [{ name: ["BADGUY", "VICTIM99", "Harrow", "Pike"][k % 4], elims: k % 3, deaths: (k + 1) % 3 }] } });
+  }
+  // Dev hook: ?nomoments = none found
+  if (!new URLSearchParams(location.search).has("nomoments")) {
+    const mo = (kind, count, at, span, score, i, more = {}) => ({ kind, count, wipes: kind === "team_wipe" ? 1 : 0, span_ms: span, who: null, also: [], from_ms: at - span - 8000, to_ms: at + 4000, score, path: `/devtest/recordings/chunks/c${i}.webm`, still_ms: 1000 * i, ...more });
+    summaries[0].moments = [mo("team_wipe", 3, s0 + 5e5, 13e3, 120, 1, { also: ["elims", "winner"] }), mo("elims", 2, s0 + 9e5, 6e3, 40, 2), mo("payback", 1, s0 + 2e5, 19e3, 30, 3, { who: "BADGUY" })];
+    summaries[1].moments = [mo("elims", 4, s0 - 0.5 * 3600e3, 21e3, 90, 2), mo("winner", 1, s0 - 0.4 * 3600e3, 0, 50, 3), mo("revives", 2, s0 - 0.45 * 3600e3, 7e3, 35, 1)];
+    summaries[6].moments = [mo("elims", 3, now - 29.9 * 3600e3, 11e3, 70, 1)];
+  }
   return {
     invoke: async (cmd, args) => {
       switch (cmd) {
@@ -2514,6 +2748,7 @@ var MockBackend = (() => {
         case "save_settings": settings = args.settings; status.player_name_missing = !settings.player_name; return settings;
         case "get_status": return status;
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
+        case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;
         case "app_version": return "0.2.0";
         case "mic_test_start": mockMic = { volume: args.volume, t0: performance.now() }; return null;
@@ -2528,20 +2763,27 @@ var MockBackend = (() => {
           await new Promise((done) => { const t = setInterval(() => { p = Math.min(1, p + 0.25); (mockListeners["update-progress"] || []).forEach((cb) => cb({ payload: p })); if (p >= 1) { clearInterval(t); done(); } }, 300); });
           return null;
         }
-        case "export_game": case "export_clip": {
+        case "cancel_export": window.__stopExport = true; return null;
+        case "export_game": case "export_clip": case "render_clip": case "render_reel": {
           window.__lastExport = args;
-          const clip = cmd === "export_clip";
+          const clip = cmd !== "export_game", id = cmd === "render_reel" ? "reel" : args.id || args.path;
+          window.__stopExport = false;
           let p = 0;
           const emit = (payload) => (mockListeners.export || []).forEach((cb) => cb({ payload }));
           const t = setInterval(() => {
             p = Math.min(1, p + 0.2);
-            if (p < 1) emit({ id: args.id, clip, progress: p, path: null, error: null });
-            else { clearInterval(t); emit({ id: args.id, clip, progress: 1, path: `C:\\Users\\you\\Videos\\Finals Replay\\exports\\${args.id}.mp4`, error: null }); }
+            if (window.__stopExport) { clearInterval(t); emit({ id, clip, progress: 0, path: null, error: "cancelled" }); }
+            else if (p < 1) emit({ id, clip, progress: p, path: null, error: null });
+            else { clearInterval(t); emit({ id, clip, progress: 1, path: `C:\\Users\\you\\Videos\\Finals Replay\\exports\\${args.id}.mp4`, error: null }); }
           }, 300);
           return null;
         }
+        // Dev hook: ?noclips = an empty clips folder
+        case "list_clips": return new URLSearchParams(location.search).has("noclips") ? [] : mockClips.map((c) => ({ ...c }));
+        case "rename_clip": { const c = mockClips.find((x) => x.path === args.path); c.title = args.title; return c.path; }
+        case "delete_clip": mockClips.splice(mockClips.findIndex((x) => x.path === args.path), 1); return null;
         case "list_sessions": return summaries;
-        case "ranked_history": return history;
+        case "ranked_history": return new URLSearchParams(location.search).has("norank") ? [] : history;
         case "map_art": return Object.fromEntries([["Fangwai City", "2026-11-27_19-08-07", [186, 23, 68]], ["Galaxy Estates", "2026-11-26_16-06-38", [214, 127, 35]], ["Kyoto 1568", "2026-11-26_15-31-37", [186, 23, 68]], ["Nozomi Citadel", "2026-11-27_11-40-48", [165, 99, 196]]]
           .map(([m, f, c]) => [m, { images: [`/devtest/maps/${m}/${f}.jpg`], colour: c }]));
         case "get_session": {
@@ -2596,7 +2838,6 @@ var MockBackend = (() => {
   b("w-min", () => win?.minimize());
   b("w-max", () => win?.toggleMaximize());
   b("w-close", () => invoke("close_window").catch(() => win?.close()));
-  b("kofi", () => invoke("open_support").catch(() => {}));
   b("update-btn", () => { if (state.updateP == null) showUpdate(); });
   document.addEventListener("contextmenu", (e) => { if (!e.target.closest("input, textarea, [contenteditable]")) e.preventDefault(); });
   document.addEventListener("keydown", (e) => {
@@ -2649,7 +2890,7 @@ function wireRsEditor(s) {
   $("#rs-save").onclick = async () => {
     const before = num("#rs-b"), after = num("#rs-a");
     if ([before, after].some((v) => v != null && (isNaN(v) || v < 0 || v > 200000))) { toast("RS must be a number from 0 to 200,000."); return; }
-    try { state.report.view = await invoke("set_ranked_rs", { sessionId: s.id, before, after }); } catch (err) { toast(esc(err)); return; }
+    try { state.report.view = blueVsRed(await invoke("set_ranked_rs", { sessionId: s.id, before, after })); } catch (err) { toast(esc(err)); return; }
     state.ranked = null;
     const t = footage?.abs?.();
     if (!drawReport("edit") && t != null) footage?.seek(t, false);

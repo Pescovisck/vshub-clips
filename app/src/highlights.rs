@@ -1,0 +1,384 @@
+//! The best moments of a match, found from the events already read off the
+//! screen: elims close together, team wipes, paybacks, revives, the elim that
+//! won it. Each comes with the stretch of footage to show; nothing is stored,
+//! so a corrected report has corrected moments.
+
+use serde::Serialize;
+
+use crate::lobby::{LobbyEvent, LobbyEventKind, DEAD_MS, OWN_SLOT};
+use crate::session::{Event, EventKind, EventStatus, Match, Session};
+use crate::types::EndKind;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MomentKind {
+    /// A whole team down, two or more of them by you.
+    TeamWipe,
+    /// Elims one after another.
+    Elims,
+    /// The last elim before a win.
+    Winner,
+    /// Got back at the player who took you out.
+    Payback,
+    /// Teammates picked up one after another.
+    Revives,
+    /// Marked by the player.
+    Marked,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Moment {
+    pub kind: MomentKind,
+    /// How many elims or revives.
+    pub count: u32,
+    /// How many teams went down in it.
+    pub wipes: u32,
+    /// From the first of them (or the death paid back) to the last.
+    pub span_ms: i64,
+    /// The other player, for a payback.
+    pub who: Option<String>,
+    /// What else happened in it.
+    pub also: Vec<MomentKind>,
+    /// The part of the footage to show.
+    pub from_ms: i64,
+    pub to_ms: i64,
+    /// Better moments score higher.
+    pub score: u32,
+    /// When each thing that counts in it happened, in order.
+    #[serde(skip)]
+    at: Vec<i64>,
+}
+
+impl Moment {
+    /// When the last of it happened.
+    pub fn peak_ms(&self) -> i64 {
+        self.at[self.at.len() - 1]
+    }
+}
+
+/// Elims this close together belong to one moment.
+const ELIM_GAP: i64 = 10_000;
+const REVIVE_GAP: i64 = 12_000;
+/// Your elims this long before a wipe were part of it: a little longer than a
+/// player stays down.
+const WIPE_BEFORE: i64 = DEAD_MS + 15_000;
+/// The kill feed says a team is down within this of its last player.
+const WIPE_ROW: i64 = 20_000;
+const PAYBACK: i64 = 30_000;
+/// Two of you taking each other out at once: the feed can say it either way
+/// round, and it isn't a payback.
+const TRADE: i64 = 1_000;
+/// A win this soon after your elim.
+const WIN_AFTER: i64 = 30_000;
+/// Shown before the first event, for the fight that led to it, and after the
+/// last.
+const LEAD: i64 = 8_000;
+const TAIL: i64 = 4_000;
+/// A win is shown too: WINNERS comes up 5 to 11 s after the last elim.
+const WIN_TAIL: i64 = 14_000;
+/// Moments that share footage become one, up to this long.
+const LONGEST: i64 = 60_000;
+
+/// The moments of a game that can be watched, best first. `footage` is the
+/// start and end of each file still there.
+pub fn moments(s: &Session, footage: &[(i64, i64)]) -> Vec<Moment> {
+    let mut out: Vec<Moment> = s.matches.iter().flat_map(of_match).filter(|m| shown(m, footage)).collect();
+    out.sort_by_key(|m| (std::cmp::Reverse(m.score), m.from_ms));
+    out
+}
+
+/// Whether everything that counts in the moment was recorded.
+fn shown(m: &Moment, footage: &[(i64, i64)]) -> bool {
+    let recorded = |t: i64| footage.iter().any(|&(a, b)| t >= a && t <= b);
+    m.at.iter().all(|&t| recorded(t))
+}
+
+/// Read off the screen at a known time, and still counted.
+fn counts(e: &&Event) -> bool {
+    matches!(e.status, EventStatus::Confirmed | EventStatus::Unverified)
+}
+
+/// Runs of events with no more than `gap` between one and the next.
+fn runs<'a>(events: &[&'a Event], gap: i64) -> Vec<Vec<&'a Event>> {
+    let mut out: Vec<Vec<&Event>> = Vec::new();
+    for e in events {
+        match out.last_mut() {
+            Some(r) if e.t_ms - r[r.len() - 1].t_ms <= gap => r.push(e),
+            _ => out.push(vec![e]),
+        }
+    }
+    out
+}
+
+/// `at` is when each thing that counts happened, in order.
+fn moment(kind: MomentKind, count: usize, at: Vec<i64>, score: u32) -> Moment {
+    let (first, last) = (at[0], at[at.len() - 1]);
+    Moment { kind, count: count as u32, wipes: 0, span_ms: last - first, who: None, also: Vec::new(), from_ms: first - LEAD, to_ms: last + TAIL, score, at }
+}
+
+fn times(events: &[&Event]) -> Vec<i64> {
+    events.iter().map(|e| e.t_ms).collect()
+}
+
+/// Teams your team finished off that the kill feed says went down. One worked
+/// out only from who seemed to be dead can be wrong. In order.
+fn wipes(m: &Match) -> Vec<&LobbyEvent> {
+    let said = |w: &LobbyEvent| m.kills.iter().any(|k| k.team_wipe && (k.t_ms - w.t_ms).abs() <= WIPE_ROW);
+    let mut v: Vec<_> = m.lobby.events.iter().filter(|w| w.kind == LobbyEventKind::Wipe && w.by_team.as_deref() == Some(OWN_SLOT) && said(w)).collect();
+    v.sort_by_key(|w| w.t_ms);
+    v
+}
+
+fn of_match(m: &Match) -> Vec<Moment> {
+    let of = |kind: EventKind| {
+        let mut v: Vec<&Event> = m.events.iter().filter(|e| e.kind == kind).filter(counts).collect();
+        v.sort_by_key(|e| e.t_ms);
+        v
+    };
+    let (elims, deaths, revives) = (of(EventKind::Elim), of(EventKind::Death), of(EventKind::Revive));
+    let mut found = Vec::new();
+
+    // Your elims in each wipe, which is read from the same kill feed line as
+    // its last one. An elim counts for the first wipe after it only.
+    let mut taken: Vec<&Event> = Vec::new();
+    let mut of_wipes: Vec<(&LobbyEvent, Vec<&Event>)> = Vec::new();
+    for w in wipes(m) {
+        let mine: Vec<&Event> = elims
+            .iter()
+            .copied()
+            .filter(|e| e.team.is_some() && e.team == w.team && (w.t_ms - WIPE_BEFORE..=w.t_ms + 1_000).contains(&e.t_ms))
+            .filter(|e| !taken.iter().any(|t| std::ptr::eq(*t, *e)))
+            .collect();
+        taken.extend(&mine);
+        of_wipes.push((w, mine));
+    }
+
+    for r in runs(&elims, ELIM_GAP).into_iter().filter(|r| r.len() >= 2) {
+        let n = r.len();
+        let mut x = moment(MomentKind::Elims, n, times(&r), [0, 0, 40, 70, 90][n.min(4)] + 15 * n.saturating_sub(4) as u32);
+        // Teams finished off along the way with one elim each; with more it's
+        // a moment of its own.
+        x.wipes = of_wipes.iter().filter(|(w, mine)| mine.len() == 1 && (r[0].t_ms - 1_000..=r[n - 1].t_ms + 1_000).contains(&w.t_ms)).count() as u32;
+        x.score += 20 * x.wipes;
+        found.push(x);
+    }
+    for (w, mine) in &of_wipes {
+        if mine.len() >= 2 {
+            let mut x = moment(MomentKind::TeamWipe, mine.len(), times(mine), 60 + 20 * mine.len() as u32);
+            // Someone else may have had the last one.
+            x.to_ms = x.to_ms.max(w.t_ms + TAIL);
+            x.wipes = 1;
+            found.push(x);
+        }
+    }
+    let same = |a: &Event, b: &Event| a.detail.is_some() && a.detail == b.detail;
+    for d in &deaths {
+        if let Some(e) = elims.iter().find(|e| same(e, d) && (TRADE..=PAYBACK).contains(&(e.t_ms - d.t_ms))) {
+            let mut x = moment(MomentKind::Payback, 1, vec![d.t_ms, e.t_ms], 30);
+            x.who = e.detail.clone();
+            found.push(x);
+        }
+    }
+    if let (Some(EndKind::Victory), Some(end), Some(e)) = (m.end_kind, m.ended_ms, elims.last()) {
+        if end >= e.t_ms && end - e.t_ms <= WIN_AFTER {
+            // Not past the end of the match, which is read a little late.
+            let to_ms = (e.t_ms + WIN_TAIL).min(end + TAIL);
+            found.push(Moment { to_ms, ..moment(MomentKind::Winner, 1, vec![e.t_ms], 50) });
+        }
+    }
+    for r in runs(&revives, REVIVE_GAP).into_iter().filter(|r| r.len() >= 2) {
+        let n = r.len();
+        found.push(moment(MomentKind::Revives, n, times(&r), 15 + 10 * n as u32));
+    }
+    // Marks are made just after something happened.
+    for b in of(EventKind::Bookmark) {
+        found.push(Moment { from_ms: b.t_ms - 15_000, ..moment(MomentKind::Marked, 1, vec![b.t_ms], 100) });
+    }
+    joined(found)
+}
+
+/// Moments that show mostly the same footage become one, named after the best.
+fn joined(mut found: Vec<Moment>) -> Vec<Moment> {
+    found.sort_by_key(|m| (std::cmp::Reverse(m.score), m.from_ms));
+    let mut out: Vec<Moment> = Vec::new();
+    for m in found {
+        let same = |a: &&mut Moment| {
+            let shared = a.to_ms.min(m.to_ms) - a.from_ms.max(m.from_ms);
+            if a.kind == MomentKind::TeamWipe && m.kind == a.kind {
+                // One team right after another.
+                return shared > 0 && a.to_ms.max(m.to_ms) - a.from_ms.min(m.from_ms) <= LONGEST;
+            }
+            shared * 2 >= (a.to_ms - a.from_ms).min(m.to_ms - m.from_ms)
+        };
+        let Some(a) = out.iter_mut().find(same) else {
+            out.push(m);
+            continue;
+        };
+        if m.kind != a.kind && !a.also.contains(&m.kind) {
+            a.also.push(m.kind);
+            a.score += m.score / 2;
+        }
+        if m.kind == MomentKind::TeamWipe && a.kind == m.kind {
+            // One team after another.
+            a.at.extend(&m.at);
+            a.at.sort();
+            a.count = a.at.len() as u32;
+            a.span_ms = a.at[a.at.len() - 1] - a.at[0];
+            a.wipes += 1;
+            a.score += m.score / 2;
+        }
+        // The best one's own events stay the ones counted; the footage grows
+        // to show both.
+        let (from, to) = (a.from_ms.min(m.from_ms), a.to_ms.max(m.to_ms));
+        if to - from <= LONGEST {
+            (a.from_ms, a.to_ms) = (from, to);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lobby::LobbyEvent;
+    use crate::types::Source;
+
+    fn ev(t_ms: i64, kind: EventKind, who: &str, team: &str) -> Event {
+        Event {
+            id: 0,
+            t_ms,
+            kind,
+            detail: (!who.is_empty()).then(|| who.into()),
+            raw_detail: None,
+            team: (!team.is_empty()).then(|| team.into()),
+            source: Source::Killfeed,
+            confidence: 1.0,
+            status: EventStatus::Confirmed,
+            range_start_ms: None,
+            user_locked: false,
+            user_who: None,
+        }
+    }
+    fn elim(t: i64, who: &str, team: &str) -> Event {
+        ev(t, EventKind::Elim, who, team)
+    }
+    fn game(events: Vec<Event>, wipes: &[(i64, &str, &str)], end: Option<(i64, EndKind)>) -> Session {
+        let mut s = Session::new(0, "P");
+        let mut lobby = crate::lobby::Lobby::default();
+        let kills = wipes
+            .iter()
+            .map(|(t, ..)| serde_json::from_value(serde_json::json!({"t_ms": t, "killer_raw": "THE A", "victim_raw": "THE B", "killer_rgb": null, "victim_rgb": null, "revive": false, "team_wipe": true})).unwrap())
+            .collect();
+        lobby.events = wipes
+            .iter()
+            .map(|&(t_ms, team, by)| LobbyEvent { t_ms, kind: LobbyEventKind::Wipe, team: Some(team.into()), player: None, by_team: Some(by.into()), source: "killfeed".into() })
+            .collect();
+        s.matches.push(Match {
+            index: 1,
+            label: "Round 1".into(),
+            started_ms: 0,
+            ended_ms: end.map(|e| e.0),
+            end_kind: end.map(|e| e.1),
+            end_text: None,
+            events,
+            scoreboards: vec![],
+            stats: Default::default(),
+            kills,
+            roster_reads: vec![],
+            chat: vec![],
+            own_wipes: vec![],
+            lobby,
+            map: None,
+        });
+        s
+    }
+    fn find(s: &Session) -> Vec<Moment> {
+        moments(s, &[(0, 2_000_000)])
+    }
+
+    #[test]
+    fn elims_close_together_are_one_moment() {
+        let m = find(&game(vec![elim(100_000, "A", "pink"), elim(106_000, "B", "orange"), elim(115_000, "C", "pink"), elim(130_000, "D", "pink")], &[], None));
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert_eq!((m[0].kind, m[0].count, m[0].span_ms), (MomentKind::Elims, 3, 15_000));
+        assert_eq!((m[0].from_ms, m[0].to_ms), (92_000, 119_000));
+    }
+
+    #[test]
+    fn what_was_not_real_or_has_no_exact_time_is_left_out() {
+        for status in [EventStatus::Disputed, EventStatus::Removed, EventStatus::Duplicate, EventStatus::Inferred] {
+            let mut b = elim(104_000, "B", "pink");
+            b.status = status;
+            assert!(find(&game(vec![elim(100_000, "A", "pink"), b], &[], None)).is_empty(), "{status:?}");
+        }
+    }
+
+    #[test]
+    fn a_wipe_you_finished_beats_the_elims_in_it() {
+        let events = || vec![elim(100_000, "A", "pink"), elim(107_000, "B", "pink"), elim(113_000, "C", "pink")];
+        let m = find(&game(events(), &[(113_000, "pink", "blue")], None));
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert_eq!((m[0].kind, m[0].count, m[0].span_ms, m[0].also.as_slice()), (MomentKind::TeamWipe, 3, 13_000, &[MomentKind::Elims][..]));
+        // Another team finished them, or one elim of it was yours.
+        assert_eq!(find(&game(events(), &[(113_000, "pink", "orange")], None))[0].kind, MomentKind::Elims);
+        assert!(find(&game(vec![elim(100_000, "A", "pink")], &[(101_000, "pink", "blue")], None)).is_empty());
+    }
+
+    #[test]
+    fn a_wipe_only_worked_out_does_not_count() {
+        let mut s = game(vec![elim(100_000, "A", "pink"), elim(130_000, "B", "pink")], &[(130_000, "pink", "blue")], None);
+        assert_eq!(find(&s)[0].kind, MomentKind::TeamWipe);
+        s.matches[0].kills.clear();
+        assert!(find(&s).is_empty());
+    }
+
+    #[test]
+    fn two_teams_in_a_row_beat_one() {
+        let events = vec![elim(100_000, "A", "pink"), elim(107_000, "B", "pink"), elim(113_000, "C", "orange"), elim(121_000, "D", "orange")];
+        let m = find(&game(events, &[(107_000, "pink", "blue"), (122_000, "orange", "blue")], None));
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert_eq!((m[0].kind, m[0].wipes, m[0].count, m[0].span_ms, m[0].to_ms), (MomentKind::TeamWipe, 2, 4, 21_000, 126_000));
+        // Two at the same moment, then a teammate finishes the same team again.
+        let m = find(&game(vec![elim(100_000, "A", "pink"), elim(100_000, "B", "pink")], &[(100_000, "pink", "blue"), (137_000, "pink", "blue")], None));
+        assert_eq!((m.len(), m[0].kind, m[0].wipes, m[0].count, m[0].to_ms), (1, MomentKind::TeamWipe, 1, 2, 104_000));
+        // One elim on each of two teams that went down.
+        let last = |w| find(&game(vec![elim(100_000, "A", "pink"), elim(103_700, "C", "orange")], w, None))[0].clone();
+        let (with, without) = (last(&[(100_000, "pink", "blue"), (103_700, "orange", "blue")]), last(&[]));
+        assert_eq!((with.kind, with.wipes, without.wipes), (MomentKind::Elims, 2, 0));
+        assert!(with.score > without.score);
+    }
+
+    #[test]
+    fn payback_names_the_player() {
+        let died = |t| ev(t, EventKind::Death, "Harrow", "orange");
+        let m = find(&game(vec![died(100_000), elim(119_000, "Harrow", "orange")], &[], None));
+        assert_eq!((m[0].kind, m[0].who.as_deref(), m[0].span_ms), (MomentKind::Payback, Some("Harrow"), 19_000));
+        // Both at once, too late, or someone else.
+        assert!(find(&game(vec![died(100_000), elim(100_200, "Harrow", "orange")], &[], None)).is_empty());
+        assert!(find(&game(vec![died(100_000), elim(140_000, "Harrow", "orange")], &[], None)).is_empty());
+        assert!(find(&game(vec![died(100_000), elim(110_000, "Okapi", "orange")], &[], None)).is_empty());
+    }
+
+    #[test]
+    fn the_last_elim_counts_only_before_a_win() {
+        let e = || vec![elim(100_000, "A", "pink")];
+        // Long enough to see WINNERS, but not the podium after it.
+        let win = |end| find(&game(e(), &[], Some((end, EndKind::Victory)))).remove(0);
+        assert_eq!((win(125_000).kind, win(125_000).peak_ms(), win(125_000).to_ms), (MomentKind::Winner, 100_000, 114_000));
+        assert_eq!(win(106_000).to_ms, 110_000);
+        assert!(find(&game(e(), &[], Some((110_000, EndKind::Out)))).is_empty());
+        assert!(find(&game(e(), &[], Some((190_000, EndKind::Victory)))).is_empty());
+    }
+
+    #[test]
+    fn best_first_and_only_what_can_be_watched() {
+        let mut events = vec![elim(100_000, "A", "pink"), elim(105_000, "B", "pink")];
+        events.extend([elim(500_000, "A", "pink"), elim(504_000, "B", "pink"), elim(508_000, "C", "pink")]);
+        events.extend([ev(300_000, EventKind::Revive, "Moss", "blue"), ev(306_000, EventKind::Revive, "Juno", "blue")]);
+        let s = game(events, &[], None);
+        assert_eq!(find(&s).iter().map(|m| (m.kind, m.count)).collect::<Vec<_>>(), [(MomentKind::Elims, 3), (MomentKind::Elims, 2), (MomentKind::Revives, 2)]);
+        // Only the first two minutes are still there.
+        assert_eq!(moments(&s, &[(0, 120_000)]).len(), 1);
+        assert!(moments(&s, &[(103_000, 120_000)]).is_empty());
+    }
+}

@@ -5,28 +5,39 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>VSHUB Clips</title>
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="vshub.css" />
 </head>
 <body>
   <header class="topbar" data-tauri-drag-region>
-    <a class="brand" href="#/">
-      <img class="brand-mark" src="logo.png" alt="" />
-      <span>VSHUB Clips</span>
+    <a class="brand" href="#/" aria-label="VSHUB Clips, home">
+      <svg viewBox="0 0 51 15" role="img" aria-label="VSHUB"><path d="M17.2715 14C17.0905 14 17 13.9187 17 13.7562V1.24381C17 1.08127 17.0905 1 17.2715 1H20.3455C20.5265 1 20.617 1.08127 20.617 1.24381V5.87622H23.2999V1.24381C23.2999 1.08127 23.3905 1 23.5715 1H26.6454C26.8265 1 26.917 1.08127 26.917 1.24381V13.7562C26.917 13.9187 26.8265 14 26.6454 14H23.5715C23.3905 14 23.2999 13.9187 23.2999 13.7562V8.47037H20.617V13.7562C20.617 13.9187 20.5265 14 20.3455 14H17.2715Z" fill="currentColor"/><path d="M32.3082 14C32.1345 14 31.9896 13.9447 31.8738 13.8342L29.7014 11.8837C29.5783 11.7797 29.5167 11.6497 29.5167 11.4936V1.24381C29.5167 1.08127 29.6072 1 29.7883 1H32.8622C33.0432 1 33.1338 1.08127 33.1338 1.24381V11.2011C33.1338 11.3311 33.2062 11.3961 33.351 11.3961H35.1324V1.24381C35.1324 1.08127 35.2229 1 35.4039 1H38.4778C38.6589 1 38.7494 1.08127 38.7494 1.24381V13.7562C38.7494 13.9187 38.6589 14 38.4778 14H32.3082Z" fill="currentColor"/><path d="M41.6804 14C41.4994 14 41.4089 13.9187 41.4089 13.7562V1.24381C41.4089 1.08127 41.4994 1 41.6804 1H48.2193C48.3859 1 48.5307 1.05201 48.6538 1.15604L50.8262 3.10653C50.9421 3.21705 51 3.34709 51 3.49662V5.54464C51 5.60965 50.9855 5.66166 50.9566 5.70068C50.9276 5.73968 50.8841 5.7852 50.8262 5.83721L49.1209 7.20255L48.958 7.56339L49.1209 7.82671L50.8262 9.19205C50.8841 9.24406 50.9276 9.28957 50.9566 9.32858C50.9855 9.36109 51 9.4131 51 9.48462V11.4936C51 11.6497 50.9421 11.7797 50.8262 11.8837L48.6538 13.8342C48.5307 13.9447 48.3859 14 48.2193 14H41.6804ZM46.0035 11.8057C46.6045 11.8057 47.0137 11.6984 47.2309 11.4839C47.4554 11.2693 47.5676 10.863 47.5676 10.2648C47.5676 9.66017 47.4554 9.25056 47.2309 9.03601C47.0137 8.82145 46.6045 8.71418 46.0035 8.71418C45.4097 8.71418 45.0006 8.82145 44.7761 9.03601C44.5589 9.25056 44.4502 9.66017 44.4502 10.2648C44.4502 10.863 44.5589 11.2693 44.7761 11.4839C45.0006 11.6984 45.4097 11.8057 46.0035 11.8057ZM46.0035 6.27607C46.6045 6.27607 47.0137 6.16879 47.2309 5.95424C47.4554 5.73968 47.5676 5.33333 47.5676 4.73518C47.5676 4.13703 47.4554 3.73068 47.2309 3.51613C47.0137 3.30158 46.6045 3.1943 46.0035 3.1943C45.4097 3.1943 45.0006 3.30158 44.7761 3.51613C44.5589 3.73068 44.4502 4.13703 44.4502 4.73518C44.4502 5.33333 44.5589 5.73968 44.7761 5.95424C45.0006 6.16879 45.4097 6.27607 46.0035 6.27607Z" fill="currentColor"/><path fill-rule="evenodd" clip-rule="evenodd" d="M0 0.2C0 0.0895429 0.0895431 0 0.2 0H14.8C14.9105 0 15 0.0895431 15 0.2V14.8C15 14.9105 14.9105 15 14.8 15H0.2C0.0895429 15 0 14.9105 0 14.8V0.2ZM13.8 1C13.9105 1 14 1.08954 14 1.2V4.82381C14 4.93427 13.9105 5.02381 13.8 5.02381H11.8948C11.6838 5.02381 11.6166 5.30831 11.8054 5.4027L13.8894 6.44472C13.9572 6.4786 14 6.54785 14 6.62361V13.8C14 13.9105 13.9105 14 13.8 14H5.80178C5.6586 14 5.56179 13.8539 5.61758 13.7221L6.79201 10.9462C6.81033 10.9028 6.84335 10.8674 6.88524 10.846L9.75957 9.37812C9.94671 9.28255 9.87874 9 9.66861 9H7.91716C7.77398 9 7.67718 8.85394 7.73297 8.72207L10.9484 1.12207C10.9797 1.04808 11.0522 1 11.1325 1H13.8ZM1 1.2C1 1.08954 1.08954 1 1.2 1H4.8C4.91046 1 5 1.08954 5 1.2V4.17208C5 4.38339 5.28505 4.45032 5.3791 4.2611L6.94484 1.11098C6.97863 1.04299 7.04801 1 7.12393 1H10.1982C10.3414 1 10.4382 1.14606 10.3824 1.27793L5.05165 13.8779C5.02034 13.9519 4.9478 14 4.86745 14H1.2C1.08954 14 1 13.9105 1 13.8L1 1.2Z" fill="currentColor"/></svg>
+      <i aria-hidden="true"></i><span>Clips</span>
     </a>
-    <div id="status-pill" class="pill pill-idle"><span class="dot"></span><span class="label">Starting…</span></div>
-    <nav class="nav">
-      <button id="update-btn" class="update-btn" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span></span></button>
-      <button id="kofi" class="kofi icon" title="Support on Ko-fi" aria-label="Support on Ko-fi"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h13v7a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V6z" fill="currentColor"/><path d="M17 8h1.5a3 3 0 0 1 0 6H17" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10.5 15.2l-2.6-2.5a1.6 1.6 0 0 1 2.3-2.2l.3.3.3-.3a1.6 1.6 0 0 1 2.3 2.2z" fill="var(--kofi-heart)"/></svg></button>
-      <a href="#/" data-route="dashboard">Games</a>
-      <a href="#/settings" data-route="settings">Settings</a>
+    <nav class="nav" aria-label="Sections">
+      <a href="#/" data-route="tonight"><span>Tonight</span></a>
+      <a href="#/matches" data-route="matches"><span>Matches</span></a>
+      <a href="#/highlights" data-route="highlights"><span>Highlights</span></a>
+      <a href="#/stats" data-route="stats"><span>Stats</span></a>
+      <a href="#/community" data-route="community"><span>Community</span></a>
     </nav>
+    <div class="topside">
+      <button id="update-btn" class="update-btn" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span></span></button>
+      <div id="status-pill" class="pill pill-idle"><span class="dot"></span><span class="label">Starting…</span></div>
+      <a class="gear" href="#/settings" data-route="settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="16" cy="7" r="2.6" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="8" cy="17" r="2.6" fill="none" stroke="currentColor" stroke-width="2"/></svg></a>
+    </div>
     <div class="winctl">
       <button id="w-min" title="Minimise" aria-label="Minimise"><svg viewBox="0 0 10 10"><path d="M0 5h10" /></svg></button>
       <button id="w-max" title="Maximise" aria-label="Maximise"><svg viewBox="0 0 10 10"><rect x="0.5" y="0.5" width="9" height="9" /></svg></button>
       <button id="w-close" class="close" title="Close" aria-label="Close"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10" /></svg></button>
     </div>
   </header>
+  <div class="stripe" aria-hidden="true"></div>
   <main id="app"></main>
   <div id="toast" class="toast" hidden></div>
+  <script src="colour.js"></script>
+  <script src="editor.js"></script>
+  <script src="reel.js"></script>
+  <script src="stats.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

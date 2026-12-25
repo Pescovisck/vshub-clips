@@ -2,11 +2,11 @@
 
 Clips, replays and stats for THE FINALS, from [Versus Hub](https://vshub.io).
 
-**Early development.** Version 0.1 runs next to
-[Finals Replay](https://github.com/QuentinSoftpaw/finals-replay): Finals Replay
-keeps recording your games, and VSHUB Clips opens the same recordings to make
-clips from them. It has its own settings and never records, deletes or tidies
-anything itself. It takes over the recording later on.
+**Early development.** Version 0.1 opens the recordings
+[Finals Replay](https://github.com/QuentinSoftpaw/finals-replay) made and keeps
+adding to them. If Finals Replay is running, it stays the recorder and VSHUB
+Clips only shows its games; otherwise VSHUB Clips records. It has its own
+settings, first copied from Finals Replay's.
 
 VSHUB Clips grew out of Finals Replay by QuentinSoftpaw and keeps its history
 and its license, GPL-3.0-or-later. The Versus Hub and VSHUB names and logos
@@ -204,7 +204,7 @@ WARRANTY; see [LICENSE](LICENSE) for the full terms.
 
 Not covered by that license:
 
-- The Saira fonts in `ui/fonts` are under the SIL Open Font License (see
+- The Gasoek One, Geist and Saira fonts in `ui/fonts` are under the SIL Open Font License (see
   `ui/fonts/OFL.txt`).
 - The rank icons in `ui/img/ranks` and other THE FINALS artwork belong to Embark
   Studios and are included only to match the game's look.

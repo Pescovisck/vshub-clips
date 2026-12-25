@@ -1,12 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use finals_core::engine::{self, Command, EngineEvent, EngineHandle, Status};
 use finals_core::export::Part;
+use finals_core::scene::Scene;
 use finals_core::session::{EventKind, EventStatus, Session};
 use finals_core::settings::{Settings, config_dir};
-use finals_core::store::{SessionSummary, Store};
+use finals_core::store::{SavedMoment, SessionSummary, Store};
 use finals_core::types::Source;
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -22,6 +24,8 @@ struct AppState {
     open_game: Mutex<Option<String>>,
     /// The game being exported to a single video, if any.
     exporting: Arc<Mutex<Option<String>>>,
+    /// Set to stop the video being saved.
+    stop_export: Arc<AtomicBool>,
     /// A newer release, once a check has found one.
     update: Mutex<Option<UpdateInfo>>,
     updating: std::sync::atomic::AtomicBool,
@@ -136,12 +140,14 @@ struct SessionView {
     session: Session,
     chunks: Vec<ChunkView>,
     live: bool,
+    /// The best moments, best first.
+    moments: Vec<SavedMoment>,
 }
 
 /// A game still being played: ours, or one Finals Replay is recording (its
 /// report has no end yet).
 fn is_live(s: &Session, live_id: Option<&str>) -> bool {
-    live_id == Some(s.id.as_str()) || (!engine::RECORDS && s.ended_ms.is_none())
+    live_id == Some(s.id.as_str()) || (!engine::records() && s.ended_ms.is_none())
 }
 
 fn session_view(store: &Store, s: Session, live_id: Option<&str>) -> SessionView {
@@ -154,7 +160,8 @@ fn session_view(store: &Store, s: Session, live_id: Option<&str>) -> SessionView
         })
         .collect();
     let live = is_live(&s, live_id);
-    SessionView { session: s, chunks, live }
+    let moments = if live { Vec::new() } else { store.moments(&s) };
+    SessionView { session: s, chunks, live, moments }
 }
 
 fn live_id(state: &AppState) -> Option<String> {
@@ -169,7 +176,22 @@ fn get_status(state: State<AppState>) -> Option<Status> {
 /// Whether this app records, or shows what Finals Replay recorded.
 #[tauri::command]
 fn records() -> bool {
-    engine::RECORDS
+    engine::records()
+}
+
+/// Start over, to become the recorder once Finals Replay is closed.
+#[tauri::command]
+fn restart_app(app: AppHandle, state: State<AppState>) {
+    stop_engine(&state);
+    // Safe: only read by the process started here, which waits for this one.
+    unsafe { std::env::set_var(RESTARTED, "1") };
+    app.restart();
+}
+
+/// While Finals Replay does the recording: is it still running?
+#[tauri::command]
+fn recorder_running() -> bool {
+    finals_core::game::find_process("finals-replay.exe").is_some()
 }
 
 #[tauri::command]
@@ -214,7 +236,7 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
     let s = settings.sanitized();
     std::fs::create_dir_all(&s.recordings_dir).map_err(|e| format!("Recordings folder: {e}"))?;
     s.save().map_err(|e| e.to_string())?;
-    if let Err(e) = finals_core::autostart::apply(engine::RECORDS && s.start_with_windows) {
+    if let Err(e) = finals_core::autostart::apply(engine::records() && s.start_with_windows) {
         log::warn!("start with Windows: {e}");
     }
     let _ = app.asset_protocol_scope().allow_directory(&s.recordings_dir, true);
@@ -234,14 +256,30 @@ struct ExportEvent {
     error: Option<String>,
 }
 
-/// Writes a video from a game's footage in the background, one at a time.
-/// `prep` picks the parts and the file to write. Progress, then the saved
-/// path or an error, arrive as "export" events.
+/// How the footage becomes the video.
+enum How {
+    /// As it is, which is quick and keeps the quality.
+    Copy,
+    /// Drawn again. Each part has its scene, by index; the pictures (image
+    /// files) are shared.
+    Draw { scenes: Vec<Scene>, which: Vec<usize>, files: Vec<Vec<u8>> },
+}
+
+/// The interface's pictures: image files in base64.
+fn picture_files(pictures: &[String]) -> Result<Vec<Vec<u8>>, String> {
+    use base64::Engine;
+    let files = pictures.iter().map(|p| base64::engine::general_purpose::STANDARD.decode(p)).collect::<Result<Vec<_>, _>>().map_err(|_| "A picture couldn't be read.")?;
+    Ok(files)
+}
+
+/// Writes a video from a game's footage; `prep` picks the parts and the file
+/// to write. See `run_export`.
 fn start_export(
     app: AppHandle,
     state: &AppState,
     id: String,
     clip: bool,
+    how: How,
     prep: impl FnOnce(&Store, &Session) -> Result<(Vec<Part>, std::path::PathBuf), String>,
 ) -> Result<(), String> {
     let store = state.store()?;
@@ -250,6 +288,12 @@ fn start_export(
         return Err("This game is still recording.".into());
     }
     let (parts, out) = prep(&store, &s)?;
+    run_export(app, state, id, clip, how, parts, out)
+}
+
+/// Writes `parts` to `out` in the background, one video at a time. Progress,
+/// then the saved path or an error, arrive as "export" events.
+fn run_export(app: AppHandle, state: &AppState, id: String, clip: bool, how: How, parts: Vec<Part>, out: std::path::PathBuf) -> Result<(), String> {
     {
         let mut busy = state.exporting.lock();
         if busy.is_some() {
@@ -258,20 +302,30 @@ fn start_export(
         *busy = Some(id.clone());
     }
     let busy = state.exporting.clone();
+    let stop = state.stop_export.clone();
+    stop.store(false, Ordering::Relaxed);
     std::thread::spawn(move || {
         let ev = |progress: f32, path: Option<String>, error: Option<String>| ExportEvent { id: id.clone(), clip, progress, path, error };
         let mut last = -1.0f32;
-        let res = finals_core::export::write_parts(
-            &parts,
-            &out,
-            &mut |p| {
-                if p - last >= 0.01 {
-                    last = p;
-                    let _ = app.emit("export", ev(p, None, None));
-                }
-            },
-            &|| false,
-        );
+        let progress = &mut |p| {
+            if p - last >= 0.01 {
+                last = p;
+                let _ = app.emit("export", ev(p, None, None));
+            }
+        };
+        let cancel = &|| stop.load(Ordering::Relaxed);
+        let res = match &how {
+            How::Copy => finals_core::export::write_parts(&parts, &out, progress, cancel),
+            How::Draw { scenes, which, files } => files
+                .iter()
+                .map(|f| finals_core::render::picture(f))
+                .collect::<anyhow::Result<Vec<_>>>()
+                .and_then(|pictures| {
+                    // One scene is for every part.
+                    let shots: Vec<_> = parts.iter().enumerate().map(|(i, p)| (p.clone(), &scenes[which.get(i).copied().unwrap_or(0)])).collect();
+                    finals_core::render::render(&shots, &pictures, &out, progress, cancel)
+                }),
+        };
         *busy.lock() = None;
         let done = match res {
             Ok(()) => ev(1.0, Some(out.to_string_lossy().into_owned()), None),
@@ -295,7 +349,7 @@ fn new_file(store: &Store, folder: &str, name: &str) -> Result<std::path::PathBu
 /// Merges a game's footage into one MP4 in `<recordings>\exports`.
 #[tauri::command]
 fn export_game(app: AppHandle, state: State<AppState>, id: String) -> Result<(), String> {
-    start_export(app, &state, id, false, |store, s| {
+    start_export(app, &state, id, false, How::Copy, |store, s| {
         let parts: Vec<_> = store.footage(s).into_iter().map(|(path, _)| Part { path, from_ms: 0, to_ms: None }).collect();
         if parts.is_empty() {
             return Err("This game has no footage.".into());
@@ -307,16 +361,107 @@ fn export_game(app: AppHandle, state: State<AppState>, id: String) -> Result<(),
 /// Saves the footage between two moments of a game to `<recordings>\clips`.
 #[tauri::command]
 fn export_clip(app: AppHandle, state: State<AppState>, id: String, from_ms: i64, to_ms: i64, title: String) -> Result<(), String> {
-    if to_ms - from_ms < finals_core::clip::MIN_CLIP_MS {
-        return Err("That clip is too short.".into());
+    long_enough(from_ms, to_ms)?;
+    start_export(app, &state, id, true, How::Copy, |store, s| clip_of(store, s, from_ms, to_ms, &title))
+}
+
+fn long_enough(from_ms: i64, to_ms: i64) -> Result<(), String> {
+    if to_ms - from_ms < finals_core::clip::MIN_CLIP_MS { Err("That clip is too short.".into()) } else { Ok(()) }
+}
+
+/// The footage between two moments of a game, and the clip file for it.
+fn clip_of(store: &Store, s: &Session, from_ms: i64, to_ms: i64, title: &str) -> Result<(Vec<Part>, std::path::PathBuf), String> {
+    let parts = finals_core::export::clip_parts(&store.footage(s), from_ms, to_ms);
+    if parts.is_empty() {
+        return Err("There's no footage in that part of the game.".into());
     }
-    start_export(app, &state, id, true, |store, s| {
-        let parts = finals_core::export::clip_parts(&store.footage(s), from_ms, to_ms);
-        if parts.is_empty() {
-            return Err("There's no footage in that part of the game.".into());
+    Ok((parts, new_file(store, finals_core::clips::FOLDER, &finals_core::export::clip_name(s, title, from_ms))?))
+}
+
+/// Saves an edited clip: the footage between two moments of a game (`id`), or
+/// of a saved clip (`path`, counted from its start), drawn as `scene` says.
+/// `pictures` are image files in base64.
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
+fn render_clip(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: Option<String>,
+    path: Option<String>,
+    from_ms: i64,
+    to_ms: i64,
+    title: String,
+    scene: Scene,
+    pictures: Vec<String>,
+) -> Result<(), String> {
+    long_enough(from_ms, to_ms)?;
+    let how = How::Draw { scenes: vec![scene], which: Vec::new(), files: picture_files(&pictures)? };
+    match (id, path) {
+        (Some(id), _) => start_export(app, &state, id, true, how, |store, s| clip_of(store, s, from_ms, to_ms, &title)),
+        (None, Some(path)) => {
+            let store = state.store()?;
+            let file = finals_core::clips::checked(&store.root, path.as_ref()).map_err(|e| e.to_string())?;
+            let out = new_file(&store, finals_core::clips::FOLDER, &finals_core::clips::edited_name(&file, &title))?;
+            let parts = vec![Part { path: file, from_ms, to_ms: Some(to_ms) }];
+            run_export(app, &state, path, true, how, parts, out)
         }
-        Ok((parts, new_file(store, "clips", &finals_core::export::clip_name(s, &title, from_ms))?))
-    })
+        _ => Err("There's nothing to save.".into()),
+    }
+}
+
+/// One piece of a reel: part of a game (`id`) or of a saved clip (`path`).
+#[derive(serde::Deserialize)]
+struct ReelItem {
+    id: Option<String>,
+    path: Option<String>,
+    from_ms: i64,
+    to_ms: i64,
+    /// Which of the scenes it's drawn with.
+    scene: usize,
+}
+
+/// Saves pieces of games and clips, one after the other, as one video.
+#[tauri::command(async)]
+fn render_reel(app: AppHandle, state: State<'_, AppState>, items: Vec<ReelItem>, title: String, scenes: Vec<Scene>, pictures: Vec<String>) -> Result<(), String> {
+    let files = picture_files(&pictures)?;
+    let store = state.store()?;
+    let (mut parts, mut which) = (Vec::new(), Vec::new());
+    for i in &items {
+        long_enough(i.from_ms, i.to_ms)?;
+        match (&i.id, &i.path) {
+            (Some(id), _) => {
+                let s = store.load_session(id).map_err(|_| "One of the matches in the reel is gone. Take it out and try again.")?;
+                if is_live(&s, live_id(&state).as_deref()) {
+                    return Err("One of the matches in the reel is still recording.".into());
+                }
+                let found = finals_core::export::clip_parts(&store.footage(&s), i.from_ms, i.to_ms);
+                if found.is_empty() {
+                    return Err("The footage of one of the clips is gone. Take it out and try again.".into());
+                }
+                parts.extend(found);
+            }
+            (None, Some(path)) => {
+                let path = finals_core::clips::checked(&store.root, path.as_ref()).map_err(|_| "One of your clips in the reel is gone. Take it out and try again.")?;
+                parts.push(Part { path, from_ms: i.from_ms, to_ms: Some(i.to_ms) });
+            }
+            _ => return Err("There's nothing to save.".into()),
+        }
+        if i.scene >= scenes.len() {
+            return Err("There's nothing to save.".into());
+        }
+        // A piece can run over several files.
+        which.resize(parts.len(), i.scene);
+    }
+    let how = How::Draw { scenes, which, files };
+    let now = chrono::Local::now().format(finals_core::clips::TIME_FORMAT).to_string();
+    let out = new_file(&store, finals_core::clips::FOLDER, &finals_core::export::titled(&title, None, Some(&now)))?;
+    run_export(app, &state, "reel".into(), true, how, parts, out)
+}
+
+/// Stops the video being saved, if there is one.
+#[tauri::command]
+fn cancel_export(state: State<AppState>) {
+    state.stop_export.store(true, Ordering::Relaxed);
 }
 
 /// The game the window should open on, if it was created to show one.
@@ -328,7 +473,7 @@ fn take_open_game(state: State<AppState>) -> Option<String> {
 /// Stops the engine, with a moment to finalise the running chunk and report.
 fn stop_engine(state: &AppState) {
     let _ = state.engine.tx.send(Command::Shutdown);
-    if engine::RECORDS {
+    if engine::records() {
         std::thread::sleep(std::time::Duration::from_millis(2500));
     }
 }
@@ -336,7 +481,7 @@ fn stop_engine(state: &AppState) {
 /// The title bar's close button: hide to the tray, or quit if that setting is off.
 #[tauri::command]
 fn close_window(app: AppHandle, window: tauri::WebviewWindow, state: State<AppState>) {
-    if engine::RECORDS && state.settings.lock().close_to_tray {
+    if engine::records() && state.settings.lock().close_to_tray {
         let _ = window.hide();
     } else {
         stop_engine(&state);
@@ -367,7 +512,7 @@ fn get_session(state: State<AppState>, id: String) -> Result<SessionView, String
 /// report if event times changed.
 #[tauri::command]
 async fn align_session(state: State<'_, AppState>, id: String) -> Result<Option<SessionView>, String> {
-    if !engine::RECORDS {
+    if !engine::records() {
         return Ok(None); // Finals Replay does it
     }
     let live = live_id(&state);
@@ -399,7 +544,7 @@ fn delete_session(state: State<AppState>, id: String) -> Result<(), String> {
     if live_id(&state).as_deref() == Some(id.as_str()) {
         return Err("This game is still in progress.".into());
     }
-    if !engine::RECORDS {
+    if !engine::records() {
         return Err("Delete games in Finals Replay for now: it looks after the recordings.".into());
     }
     state.store()?.delete_session(&id).map_err(|e| e.to_string())
@@ -538,6 +683,24 @@ fn start_overhead_test(state: State<AppState>) {
     let _ = state.engine.tx.send(Command::OverheadTest);
 }
 
+/// The clips saved so far, newest first.
+#[tauri::command(async)]
+fn list_clips(state: State<'_, AppState>) -> Result<Vec<finals_core::clips::SavedClip>, String> {
+    Ok(finals_core::clips::list(&state.store()?.root))
+}
+
+/// Gives a clip a new title. Returns its new path.
+#[tauri::command(async)]
+fn rename_clip(state: State<'_, AppState>, path: String, title: String) -> Result<std::path::PathBuf, String> {
+    finals_core::clips::rename(&state.store()?.root, path.as_ref(), &title).map_err(|e| e.to_string())
+}
+
+/// Moves a clip to the Recycle Bin.
+#[tauri::command(async)]
+fn delete_clip(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    finals_core::clips::delete(&state.store()?.root, path.as_ref()).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn open_path(path: String) -> Result<(), String> {
     let p = std::path::PathBuf::from(&path);
@@ -551,6 +714,16 @@ fn open_config_dir() -> Result<(), String> {
     open_path(config_dir().to_string_lossy().to_string())
 }
 
+const HUB_URL: &str = "https://vshub.io";
+
+/// Opens Versus Hub in the default browser (no URL comes from the UI).
+#[tauri::command]
+fn open_hub() -> Result<(), String> {
+    std::process::Command::new("explorer").arg(HUB_URL).spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// The author of Finals Replay, which this app is built on.
 const SUPPORT_URL: &str = "https://ko-fi.com/quentinsoftpaw";
 
 /// Opens the fixed Ko-fi page in the default browser (no URL comes from the UI).
@@ -677,18 +850,33 @@ fn open_release_notes(version: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Set for the new process when the app restarts itself.
+const RESTARTED: &str = "VSHUB_CLIPS_RESTARTED";
+
 fn single_instance() -> bool {
-    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::core::w;
     unsafe {
-        let h = CreateMutexW(None, true, w!("Local\\VshubClipsSingleInstance"));
-        if h.is_err() {
-            return true;
+        let Ok(h) = CreateMutexW(None, true, w!("Local\\VshubClipsSingleInstance")) else { return true };
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = CloseHandle(h);
+            return false;
         }
-        // Leak the handle: held for the life of the process.
-        std::mem::forget(h);
-        GetLastError() != ERROR_ALREADY_EXISTS
+        // The handle stays open: held for the life of the process.
+        true
+    }
+}
+
+/// The logo for the tray, at the size and in the colour it is shown.
+fn tray_logo() -> Option<tauri::image::Image<'static>> {
+    use finals_core::icons;
+    tauri::image::Image::from_bytes(icons::png(icons::sizes().0, icons::light_taskbar())).map_err(|e| log::warn!("tray icon: {e}")).ok()
+}
+
+fn window_logo(w: &tauri::WebviewWindow) {
+    if let Ok(h) = w.hwnd() {
+        finals_core::icons::set_on_window(h.0, finals_core::icons::light_taskbar());
     }
 }
 
@@ -705,6 +893,7 @@ fn show_main(app: &AppHandle) -> bool {
     if let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == "main") {
         match tauri::WebviewWindowBuilder::from_config(app, cfg).and_then(|b| b.build()) {
             Ok(w) => {
+                window_logo(&w);
                 let _ = w.set_focus();
             }
             Err(e) => log::error!("couldn't open the window: {e}"),
@@ -745,7 +934,15 @@ fn main() {
     std::panic::set_hook(Box::new(|info| {
         log::error!("panic: {info}");
     }));
-    if !single_instance() {
+    // Restarting: the process this replaces may still be closing.
+    let mut tries = if std::env::var_os(RESTARTED).is_some() { 50 } else { 0 };
+    let mut first = single_instance();
+    while !first && tries > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        tries -= 1;
+        first = single_instance();
+    }
+    if !first {
         log::warn!("another instance is already running");
         if !finals_core::autostart::started_in_tray(std::env::args()) {
             signal_running_instance();
@@ -753,13 +950,18 @@ fn main() {
         return;
     }
     log::info!("VSHUB Clips {} starting", env!("CARGO_PKG_VERSION"));
+    if engine::claim_recording() {
+        log::info!("recording is on");
+    } else {
+        log::info!("Finals Replay is running: it records, this app only shows the games");
+    }
 
     let settings = Settings::load();
     if !Settings::path().exists() {
         let _ = settings.save();
     }
     // Keeps the Run entry pointing at this executable (or removes it).
-    if let Err(e) = finals_core::autostart::apply(engine::RECORDS && settings.start_with_windows) {
+    if let Err(e) = finals_core::autostart::apply(engine::records() && settings.start_with_windows) {
         log::warn!("start with Windows: {e}");
     }
     // From the Run entry: stay in the tray (setup still shows on a first run).
@@ -830,12 +1032,12 @@ fn main() {
                     let _ = h2.emit("game-detected", ());
                 }
             });
-            let eng = if engine::RECORDS { engine::start(settings.clone(), on_event) } else { engine::idle() };
+            let eng = if engine::records() { engine::start(settings.clone(), on_event) } else { engine::idle() };
             // `--overhead-test`: run the overhead test as soon as the game is up.
             if std::env::args().any(|a| a == "--overhead-test") {
                 let _ = eng.tx.send(Command::OverheadTest);
             }
-            app.manage(AppState { settings: Mutex::new(settings.clone()), engine: eng, open_game: Mutex::new(None), exporting: Arc::new(Mutex::new(None)), update: Mutex::new(None), updating: Default::default(), mic_test: Mutex::new(None) });
+            app.manage(AppState { settings: Mutex::new(settings.clone()), engine: eng, open_game: Mutex::new(None), exporting: Arc::new(Mutex::new(None)), stop_export: Default::default(), update: Mutex::new(None), updating: Default::default(), mic_test: Mutex::new(None) });
             listen_for_show(handle.clone());
             if finals_core::updates::ENABLED {
                 watch_for_updates(handle.clone());
@@ -850,8 +1052,8 @@ fn main() {
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &finish, &quit])?;
             let mut tray = TrayIconBuilder::with_id("main").tooltip("VSHUB Clips").menu(&menu).show_menu_on_left_click(false);
-            if let Some(icon) = app.default_window_icon() {
-                tray = tray.icon(icon.clone());
+            if let Some(icon) = tray_logo() {
+                tray = tray.icon(icon);
             }
             tray.on_menu_event(|app, e| match e.id.as_ref() {
                 "open" => {
@@ -874,13 +1076,20 @@ fn main() {
                 }
             })
             .build(app)?;
-            let _ = handle;
+            finals_core::icons::on_theme_change(move || {
+                if let Some(tray) = handle.tray_by_id("main") {
+                    let _ = tray.set_icon(tray_logo());
+                }
+                if let Some(w) = handle.get_webview_window("main") {
+                    window_logo(&w);
+                }
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let st = window.state::<AppState>();
-                if engine::RECORDS && st.settings.lock().close_to_tray {
+                if engine::records() && st.settings.lock().close_to_tray {
                     api.prevent_close();
                     let _ = window.hide();
                 } else {
@@ -891,9 +1100,17 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_status,
             records,
+            recorder_running,
+            restart_app,
             take_open_game,
             export_game,
             export_clip,
+            render_clip,
+            render_reel,
+            cancel_export,
+            list_clips,
+            rename_clip,
+            delete_clip,
             get_settings,
             save_settings,
             list_mics,
@@ -917,6 +1134,7 @@ fn main() {
             start_overhead_test,
             open_path,
             open_config_dir,
+            open_hub,
             open_support,
             reveal_file,
             app_version,

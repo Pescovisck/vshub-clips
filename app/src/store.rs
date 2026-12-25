@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::Serialize;
 
+use crate::company::{company, one_spelling, Company};
 use crate::session::{ChunkRef, Session, Stats};
 use crate::types::EndKind;
 
@@ -121,6 +122,21 @@ pub struct SessionSummary {
     pub footage_bytes: u64,
     #[serde(default)]
     pub ranked: Option<crate::ranked::Ranked>,
+    /// The best moments that still have footage, best first.
+    #[serde(default, skip_deserializing)]
+    pub moments: Vec<SavedMoment>,
+    /// Your build, teammates and opponents.
+    #[serde(default, skip_deserializing)]
+    pub company: Company,
+}
+
+/// A moment, with the footage file and the time in it that show its peak.
+#[derive(Debug, Clone, Serialize)]
+pub struct SavedMoment {
+    #[serde(flatten)]
+    pub moment: crate::highlights::Moment,
+    pub path: PathBuf,
+    pub still_ms: i64,
 }
 
 /// A map's loading-screen stills and block colour.
@@ -158,6 +174,19 @@ impl Store {
         let mut v: Vec<_> = s.chunks.iter().map(|c| (self.chunk_path(&c.file), (c.start_ms, c.end_ms))).filter(|(p, _)| p.exists()).collect();
         v.sort_by_key(|(_, t)| t.0);
         v
+    }
+    /// The game's best moments, best first.
+    pub fn moments(&self, s: &Session) -> Vec<SavedMoment> {
+        let footage = self.footage(s);
+        let spans: Vec<_> = footage.iter().map(|(_, t)| *t).collect();
+        crate::highlights::moments(s, &spans)
+            .into_iter()
+            .filter_map(|moment| {
+                let peak = moment.peak_ms();
+                let (path, (start, _)) = footage.iter().find(|(_, (a, b))| peak >= *a && peak <= *b)?;
+                Some(SavedMoment { path: path.clone(), still_ms: peak - start, moment })
+            })
+            .collect()
     }
     /// Loading-screen stills, one folder per map (kept when footage goes).
     pub fn maps_dir(&self) -> PathBuf {
@@ -278,11 +307,17 @@ impl Store {
     }
 
     pub fn summaries(&self) -> Vec<SessionSummary> {
-        self.list_sessions()
-            .into_iter()
-            .map(|s| {
+        let all = self.list_sessions();
+        let mut companies: Vec<Company> = all.iter().map(company).collect();
+        one_spelling(&mut companies);
+        all.into_iter()
+            .zip(companies)
+            .map(|(s, company)| {
                 let footage_bytes = s.chunks.iter().filter_map(|c| fs::metadata(self.chunk_path(&c.file)).ok()).map(|m| m.len()).sum();
+                let moments = self.moments(&s);
                 SessionSummary {
+                    moments,
+                    company,
                     id: s.id,
                     started_ms: s.started_ms,
                     ended_ms: s.ended_ms,

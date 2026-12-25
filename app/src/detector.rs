@@ -94,6 +94,8 @@ pub struct Detector {
     /// The last full-screen read while a scoreboard was up (for a strip crop
     /// that arrives just after it).
     last_full: Option<(i64, Vec<OcrLine>)>,
+    /// The Contracts screen was up at this time, going by its title.
+    contracts_t: i64,
     last_player_rs: (i32, i64),
     last_table_t: i64,
     last_place_t: i64,
@@ -162,6 +164,7 @@ impl Detector {
             rs_update_sent: (None, None, None),
             self_cands: Vec::new(),
             last_full: None,
+            contracts_t: i64::MIN / 2,
             last_player_rs: (0, i64::MIN / 2),
             last_table_t: i64::MIN / 2,
             last_place_t: i64::MIN / 2,
@@ -218,6 +221,15 @@ impl Detector {
             .collect();
 
         let rules = self.prof.def.rules.clone();
+
+        // Contracts ("10,000 / 10,000") sit where the scoreboard's rows are.
+        if region == "full" {
+            let titled = lines.iter().any(|l| l.words.first().is_some_and(|w| w.x < 0.12 && w.y < 0.05) && norm_alnum(&l.text).contains("CONTRACTS"));
+            self.contracts_t = if titled { t } else { i64::MIN / 2 };
+        }
+        if matches!(region, "sb_rows" | "sb_rs") && t - self.contracts_t < 3_000 {
+            return out;
+        }
 
         if region == "sb_rows" {
             // The post-match tab: the game's final rows.
@@ -1372,11 +1384,19 @@ pub struct BoardLayout {
     /// The post-match scoreboard tab: drawn lower, with no respawn column
     /// (E/A/D/R spread wider).
     pub post: bool,
+    /// Two sides of eight (Point Break): drawn higher, eight rows a team,
+    /// and no respawn column either.
+    pub sides: bool,
 }
 
 /// Headings lower than this are the post-match board's (live board ~0.165,
 /// post-match ~0.193).
 const POST_HEADER_Y: f32 = 0.178;
+/// Headings higher than this are a two-sided mode's (Point Break 0.137).
+const SIDES_HEADER_Y: f32 = 0.150;
+/// Two-sided E/A/D/R on the reference board, which has no respawn column
+/// (measured on two Point Break games, 2026-12-23 and 12-24).
+const SIDES_CORE: [(&str, f32); 4] = [("elims", 0.4632), ("assists", 0.5103), ("deaths", 0.5594), ("revives", 0.6078)];
 
 /// Centre of the team block (name and cash) on the full-width board.
 const REF_TEAM_CX: f32 = 0.1346;
@@ -1385,11 +1405,18 @@ const REF_TEAM_CX: f32 = 0.1346;
 const SHIFT_PER_SQUEEZE: f32 = 0.104;
 
 impl BoardLayout {
-    pub const REFERENCE: Self = Self { scale: 1.0, offset: 0.0, shift: 0.0, post: false };
+    pub const REFERENCE: Self = Self { scale: 1.0, offset: 0.0, shift: 0.0, post: false, sides: false };
 
     /// A stat column's x, from its x on the full-width board.
     pub fn stat(&self, x: f32) -> f32 {
         self.scale * x + self.offset
+    }
+
+    /// Where a stat's column is on this board, from its x on the full-width
+    /// one: boards without a respawn column space E/A/D/R wider.
+    pub fn column(&self, stat: &str, x: f32) -> f32 {
+        let wide = SIDES_CORE.iter().find(|(n, _)| self.sides && *n == stat);
+        self.stat(wide.map_or(x, |w| w.1))
     }
 
     /// A left-part x (team block, build letter, tag, name), from its x on the
@@ -1455,8 +1482,17 @@ impl BoardLayout {
             Some(c) => c - REF_TEAM_CX,
             None => (scale - 1.0) * SHIFT_PER_SQUEEZE,
         };
-        Some(Self { scale, offset, shift, post: header_y > POST_HEADER_Y })
+        Some(Self { scale, offset, shift, post: header_y > POST_HEADER_Y, sides: header_y < SIDES_HEADER_Y })
     }
+}
+
+/// The y of the heading row, from every heading word read. A pinned contract
+/// has the same words lower down ("Support", "Objective"): the row with the
+/// most of them, or the higher one.
+fn heading_row_y(ys: &[f32]) -> Option<f32> {
+    let near = |y: f32| ys.iter().filter(move |o| (**o - y).abs() < 0.015);
+    let at = *ys.iter().max_by(|a, b| near(**a).count().cmp(&near(**b).count()).then(b.partial_cmp(a).unwrap()))?;
+    Some(near(at).sum::<f32>() / near(at).count() as f32)
 }
 
 pub fn parse_roster(prof: &HudProfile, player: &str, lines: &[OcrLine]) -> Option<(Vec<crate::lobby::RosterRow>, Vec<crate::lobby::RosterTeam>)> {
@@ -1468,8 +1504,8 @@ pub fn parse_roster(prof: &HudProfile, player: &str, lines: &[OcrLine]) -> Optio
         return None;
     }
     let layout = BoardLayout::measure(rules, lines).unwrap_or(BoardLayout::REFERENCE);
-    let header_y = anchors.iter().map(|w| w.cy()).sum::<f32>() / anchors.len() as f32;
-    let cols: Vec<(String, f32)> = rules.scoreboard_columns.iter().map(|(k, x)| (k.clone(), layout.stat(*x))).collect();
+    let header_y = heading_row_y(&anchors.iter().map(|w| w.cy()).collect::<Vec<_>>())?;
+    let cols: Vec<(String, f32)> = rules.scoreboard_columns.iter().map(|(k, x)| (k.clone(), layout.column(k, *x))).collect();
     let first_col = cols.iter().map(|c| c.1).fold(f32::MAX, f32::min);
     // The team block ends and the player rows begin here.
     let rows_x = layout.left(0.17);
@@ -1587,7 +1623,10 @@ fn cut_misread_tag(s: &str) -> String {
     }
     let mut end = chars.len();
     for i in 1..chars.len() {
-        if chars[i].is_lowercase() && chars[..i].iter().filter(|c| c.is_alphabetic()).all(|c| c.is_uppercase()) && chars[i..].iter().any(|c| c.is_ascii_digit()) {
+        if chars[i].is_lowercase() && chars[..i].iter().filter(|c| c.is_alphabetic()).all(|c| c.is_uppercase() || *c == 'l') && chars[i..].iter().any(|c| c.is_ascii_digit())
+            // A capital I read as l inside the name ("CHESSKlNG928") isn't the tag.
+            && chars[i..].iter().filter(|c| c.is_uppercase()).count() < 2
+        {
             end = i;
             break;
         }
@@ -2119,10 +2158,8 @@ fn header_hits(prof: &HudProfile, lines: &[OcrLine]) -> Vec<HeaderHit> {
     // that row is other text ("Score 20 Eliminations..." in a pinned contract
     // level with your own row).
     let anchors = &prof.def.rules.scoreboard_anchors;
-    let mut row_ys: Vec<f32> = hits.iter().filter(|h| anchors.iter().any(|a| a.eq_ignore_ascii_case(&h.stat))).map(|h| h.cy).collect();
-    if row_ys.len() >= 2 {
-        row_ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        let row_y = row_ys[row_ys.len() / 2];
+    let row_ys: Vec<f32> = hits.iter().filter(|h| anchors.iter().any(|a| a.eq_ignore_ascii_case(&h.stat))).map(|h| h.cy).collect();
+    if let Some(row_y) = heading_row_y(&row_ys).filter(|_| row_ys.len() >= 2) {
         hits.retain(|h| (h.cy - row_y).abs() < 0.015);
     }
     // Single-letter headers (E/A/D/R) only count when several sit on one row,
@@ -2199,7 +2236,7 @@ pub fn parse_scoreboard(prof: &HudProfile, player: &str, lines: &[OcrLine]) -> O
         if anchors_seen >= 2 {
             let layout = BoardLayout::measure(&prof.def.rules, lines).unwrap_or(BoardLayout::REFERENCE);
             for (stat, x) in &prof.def.rules.scoreboard_columns {
-                cols.entry(stat.clone()).or_insert((layout.stat(*x), 0.0));
+                cols.entry(stat.clone()).or_insert((layout.column(stat, *x), 0.0));
             }
         }
         if cols.len() < prof.def.rules.scoreboard_min_headers {
@@ -2594,6 +2631,48 @@ mod tests {
         assert!(sigs.iter().any(|s| matches!(s, Signal::Scoreboard { row, .. } if row.elims == Some(2) && row.combat == Some(1_446))));
         assert!(sigs.iter().any(|s| matches!(s, Signal::PlayerRs { rs: 28_039, .. })));
         assert!(sigs.iter().any(|s| matches!(s, Signal::Roster { rows, .. } if rows.len() == 4)));
+    }
+
+    /// The Contracts screen after a match (real reads, 2026-12-23): its lines
+    /// sit where the scoreboard's rows are, and "10,000" was taken for your RS.
+    #[test]
+    fn contracts_screen_is_not_a_scoreboard() {
+        let row = |y: f32, ident: &[(&str, f32)]| {
+            OcrLine::from_words(ident.iter().map(|(t, x)| OcrWord { text: (*t).into(), x: *x, y: y - 0.007, w: 0.02, h: 0.014, rgb: Some([255, 255, 255]) }).collect())
+        };
+        let ys = crate::ocr::SB_ROW_YS;
+        let title = |t: &str| line(vec![w(t, 0.054, 0.016, 0.06)]);
+        let run = |d: &mut Detector, lines: &[OcrLine], full: Option<&str>| {
+            let mut out = Vec::new();
+            for t in [1_000, 1_500, 2_000] {
+                if let Some(f) = full {
+                    out.extend(d.feed(&obs(t, "full", vec![title(f)])));
+                }
+                out.extend(d.feed(&obs(t, "sb_rows", lines.to_vec())));
+                out.extend(d.feed(&obs(t, "sb_rs", vec![row(ys[0], &[("10,000", 0.21)])])));
+            }
+            out.retain(|s| matches!(s, Signal::PlayerRs { .. } | Signal::Roster { .. } | Signal::Scoreboard { .. } | Signal::FinalBoard { .. }));
+            out
+        };
+        let contracts = [
+            row(ys[0], &[("5", 0.19), ("Earn", 0.205), ("10,000", 0.225), ("Combat", 0.25), ("Score", 0.28)]),
+            row(ys[1], &[("10,000", 0.321), ("/", 0.345), ("10,000", 0.35)]),
+            row(ys[5], &[("5", 0.19), ("Earn", 0.205), ("a", 0.225), ("total", 0.24), ("of", 0.26), ("2,000", 0.275), ("Support", 0.3)]),
+            row(ys[6], &[("2,000", 0.321), ("/", 0.345), ("2,000", 0.35), ("i", 0.375)]),
+            row(ys[8], &[("10,000", 0.321), ("/", 0.345), ("10,000", 0.35)]),
+        ];
+        assert!(run(&mut det(), &contracts, None).is_empty());
+        // Known by its title too, whatever the lines read as.
+        let board = [
+            sb_row(0, [255; 3], "L", &["10,000", "ONE"], &["2", "1", "2", "0", "1,446", "180", "500"]),
+            sb_row(1, [5, 127, 174], "M", &["28,495", "SECOND"], &["4", "1", "0", "1", "2,473", "640", "1,000"]),
+            sb_row(2, [5, 127, 174], "M", &["28,495", "THIRD"], &["4", "1", "0", "1", "2,473", "640", "1,000"]),
+        ];
+        assert!(run(&mut det(), &board, Some("CONTRACTS")).is_empty());
+        // The same lines on a real scoreboard count, also right after.
+        let mut d = det();
+        assert!(run(&mut d, &board, Some("CONTRACTS")).is_empty());
+        assert!(run(&mut d, &board, Some("SCOREBOARD")).iter().any(|s| matches!(s, Signal::PlayerRs { rs: 10_000, .. })));
     }
 
     #[test]
@@ -3146,6 +3225,40 @@ mod tests {
     }
 
     #[test]
+    fn a_misread_capital_does_not_cut_the_name() {
+        assert_eq!(cut_misread_tag("EL-CASCADEROt*21"), "EL-CASCADERO");
+        assert_eq!(cut_misread_tag("CHESTNUTlNG92"), "CHESTNUTlNG92");
+        assert_eq!(cut_misread_tag("CHESTNUTlNG92t*21"), "CHESTNUTlNG92");
+    }
+
+    /// Point Break's board (2026-12-24): higher, eight rows a team, E/A/D/R
+    /// spaced wider. Deaths were taken for revives, and a pinned contract's
+    /// "Support" and "Objective" hid the top rows.
+    #[test]
+    fn two_sided_board_reads_deaths_and_the_top_rows() {
+        let p = HudProfile::default_profile();
+        let c = |x: f32, wd: f32| x - wd / 2.0;
+        let mut v = vec![
+            line(vec![w("COMBAT", c(0.5346, 0.03), 0.130, 0.03), w("SUPPORT", c(0.5940, 0.033), 0.130, 0.033), w("OBJECTIVE", c(0.6529, 0.035), 0.130, 0.035)]),
+            line(vec![w("Support", 0.76, 0.368, 0.03)]),
+            line(vec![w("Objective", 0.76, 0.465, 0.03)]),
+        ];
+        for (name, y, e, d) in [("EL-CASCADERO#2196", 0.178, "5", "6"), ("WINDMILL#1001", 0.219, "3", "4"), ("GOLDFINCH#1004", 0.259, "2", "7"), ("VOLCANO#1006", 0.585, "9", "1")] {
+            let y = y - 0.007;
+            v.push(line(vec![w(name, 0.161, y, 0.08)]));
+            v.push(line(vec![w(e, c(0.4052, 0.005), y, 0.005), w("1", c(0.4328, 0.005), y, 0.005), w(d, c(0.4622, 0.005), y, 0.005), w("2", c(0.4909, 0.005), y, 0.005)]));
+        }
+        assert!(BoardLayout::measure(&p.def.rules, &v).is_some_and(|l| l.sides && !l.post));
+        let (rows, _) = parse_roster(&p, "El-Cascadero", &v).unwrap();
+        let got: Vec<_> = rows.iter().map(|r| (r.name.as_str(), r.stats.elims, r.stats.assists, r.stats.deaths, r.stats.revives)).collect();
+        assert_eq!(got[0], ("EL-CASCADERO", Some(5), Some(1), Some(6), Some(2)), "{got:?}");
+        assert_eq!(got[3], ("VOLCANO", Some(9), Some(1), Some(1), Some(2)), "{got:?}");
+        assert_eq!(got.len(), 4);
+        let me = parse_scoreboard(&p, "El-Cascadero", &v).unwrap();
+        assert_eq!((me.elims, me.deaths, me.revives), (Some(5), Some(6), Some(2)), "{me:?}");
+    }
+
+    #[test]
     fn squeezed_scoreboard_lists_every_player() {
         let p = HudProfile::default_profile();
         let (rows, teams) = parse_roster(&p, "El-Cascadero", &squeezed_board(true)).unwrap();
@@ -3198,7 +3311,16 @@ fn rs_prefix(s: &str) -> Option<(i32, String)> {
 
 /// Which scoreboard row a y belongs to.
 fn row_index(y: f32) -> Option<usize> {
-    crate::ocr::SB_ROW_YS.iter().position(|ry| (ry - y).abs() < 0.008)
+    // Two sides of eight have their own rows; either way yours is the first.
+    let at = |ys: &[f32]| ys.iter().position(|ry| (ry - y).abs() < 0.008);
+    at(&crate::ocr::SB_ROW_YS).or_else(|| at(&crate::ocr::SB_SIDES_ROW_YS))
+}
+
+/// "2,000 / 2,000" within the names' column of the scoreboard.
+fn has_progress(l: &OcrLine) -> bool {
+    let (x0, x1) = crate::ocr::SB_IDENT;
+    let text: String = l.words.iter().filter(|w| w.x >= x0 - 0.003 && w.x < x1).map(|w| w.text.trim()).collect();
+    text.split_once('/').is_some_and(|(a, b)| a.ends_with(|c: char| c.is_ascii_digit()) && b.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// Read the row-by-row scoreboard crop (`ocr::recognize_rows`): words sit on
@@ -3206,6 +3328,10 @@ fn row_index(y: f32) -> Option<usize> {
 /// is listed first, you first in it), drawn white.
 pub fn parse_rows(prof: &HudProfile, player: &str, lines: &[OcrLine]) -> Option<Vec<crate::lobby::RosterRow>> {
     use crate::lobby::RosterRow;
+    // Progress of contracts where the names should be: another screen.
+    if lines.iter().filter(|l| has_progress(l)).count() >= 2 {
+        return None;
+    }
     let cols = &prof.def.rules.scoreboard_columns;
     let build_x = crate::ocr::SB_BUILD_X;
     let mut rows: Vec<(usize, RosterRow)> = Vec::new();

@@ -23,14 +23,18 @@ const ART_STEP_MS: i64 = 2_000;
 /// The loading screen: a solid block of the map's colour across the top
 /// third (red for Fangwai City, lilac for Nozomi Citadel...), the map name on
 /// its left, and the map's promo picture below. Returns the block colour.
-pub(crate) fn loading_screen_colour(f: &FrameView) -> Option<[u8; 3]> {
+fn loading_screen_colour(f: &FrameView) -> Option<[u8; 3]> {
+    block_colour(f.w, f.h, |x, y| f.rgb(x, y))
+}
+
+fn block_colour(w: usize, h: usize, rgb: impl Fn(usize, usize) -> Option<(f32, f32, f32)>) -> Option<[u8; 3]> {
     // A menu: places are of the 16:9 reference, in the game's menu box.
-    let g = menu_geometry(f.w, f.h);
+    let g = menu_geometry(w, h);
     let row = |fy: f32, x0: f32, x1: f32| -> Vec<(f32, f32, f32)> {
         let (p, q) = (g.point([x0, fy], None), g.point([x1, fy], None));
-        let y = ((f.h as f32 * p[1]) as usize).min(f.h.saturating_sub(1));
-        let (a, b) = ((f.w as f32 * p[0]).max(0.0) as usize, ((f.w as f32 * q[0]) as usize).min(f.w));
-        (a..b).step_by(6).filter_map(|x| f.rgb(x, y)).collect()
+        let y = ((h as f32 * p[1]) as usize).min(h.saturating_sub(1));
+        let (a, b) = ((w as f32 * p[0]).max(0.0) as usize, ((w as f32 * q[0]) as usize).min(w));
+        (a..b).step_by(6).filter_map(|x| rgb(x, y)).collect()
     };
     // Above and below the map's title (long names like LAS VEGAS STADIUM
     // run across most of the block), clear of the logo and the info line.
@@ -50,7 +54,89 @@ pub(crate) fn loading_screen_colour(f: &FrameView) -> Option<[u8; 3]> {
     if std::env::var("FR_ART_DEBUG").is_ok() {
         eprintln!("ART uniform={uniform:.2} differs={differs:.2} mean={:.0},{:.0},{:.0}", mean.0, mean.1, mean.2);
     }
-    (uniform > 0.92 && saturated && differs > 0.7).then(|| [mean.0.clamp(0.0, 255.0) as u8, mean.1.clamp(0.0, 255.0) as u8, mean.2.clamp(0.0, 255.0) as u8])
+    (uniform > 0.92 && saturated && differs > 0.7).then(|| [mean.0, mean.1, mean.2].map(|c| c.round().clamp(0.0, 255.0) as u8))
+}
+
+/// Loading screens seen live. Recording pauses in the menus and can start
+/// again after the loading screen has gone, so the footage may not have it.
+#[derive(Default)]
+pub struct Stills(Vec<Still>);
+
+struct Still {
+    first_ms: i64,
+    last_ms: i64,
+    bgra: Vec<u8>,
+    w: usize,
+    h: usize,
+    rgb: [u8; 3],
+}
+
+/// Frames this close together show the same loading screen.
+const SAME_SCREEN_MS: i64 = 15_000;
+/// It has faded in fully by now.
+const FADED_IN_MS: i64 = 2_500;
+/// More rounds than a tournament has.
+const MAX_STILLS: usize = 6;
+
+impl Stills {
+    /// Keeps the frame if it is a loading screen that hasn't been kept yet.
+    pub fn look(&mut self, t_ms: i64, img: &crate::ocr::Image) {
+        let (w, h) = (img.width as usize, img.height as usize);
+        let at = |x: usize, y: usize| {
+            let o = (y * w + x) * 4;
+            img.bgra.get(o..o + 3).map(|p| (p[2] as f32, p[1] as f32, p[0] as f32))
+        };
+        let Some(rgb) = block_colour(w, h, at) else { return };
+        if let Some(s) = self.0.last_mut().filter(|s| t_ms - s.last_ms < SAME_SCREEN_MS) {
+            s.last_ms = t_ms;
+            // Until it has faded in, a later frame is a better one.
+            if t_ms - s.first_ms <= FADED_IN_MS + 1_500 {
+                (s.bgra, s.w, s.h, s.rgb) = (img.bgra.clone(), w, h, rgb);
+            }
+            return;
+        }
+        if self.0.len() == MAX_STILLS {
+            self.0.remove(0);
+        }
+        self.0.push(Still { first_ms: t_ms, last_ms: t_ms, bgra: img.bgra.clone(), w, h, rgb });
+    }
+
+    /// The loading screen of each map in this game, one per map.
+    fn of(&self, s: &Session) -> Vec<(String, &Still)> {
+        let mut out: Vec<(String, &Still)> = Vec::new();
+        let mut prev_end = i64::MIN;
+        for m in &s.matches {
+            let from = (m.started_ms - ART_LOOK_BACK_MS).max(prev_end);
+            prev_end = m.ended_ms.unwrap_or(m.started_ms);
+            let Some(map) = m.map.clone().or_else(|| s.map.clone()) else { continue };
+            if out.iter().any(|(x, _)| *x == map) {
+                continue;
+            }
+            if let Some(still) = self.0.iter().rev().find(|x| (from..m.started_ms).contains(&x.first_ms)) {
+                out.push((map, still));
+            }
+        }
+        out
+    }
+
+    /// Saves this game's map pictures.
+    pub fn save(&mut self, store: &Store, s: &Session) {
+        for (map, x) in self.of(s) {
+            let (px, w, h) = menu_box(x.bgra.clone(), x.w, x.h);
+            match save_art(store, &s.id, &map, &px, w, h, x.rgb) {
+                Ok(_) => log::info!("map art: {map} seen live (colour {:?})", x.rgb),
+                Err(e) => log::warn!("map art: {e:#}"),
+            }
+        }
+        self.forget(s);
+    }
+
+    /// Drops this game's stills. One seen after its last round began belongs
+    /// to the next game, whose loading screen can come up first.
+    pub fn forget(&mut self, s: &Session) {
+        let last = s.matches.last().map_or(s.started_ms, |m| m.started_ms);
+        self.0.retain(|x| x.first_ms > last);
+    }
 }
 
 fn menu_geometry(w: usize, h: usize) -> crate::layout::Geometry {
@@ -322,4 +408,64 @@ pub fn run(store: &Store, id: &str, stop: &dyn Fn() -> bool) -> Result<Option<Se
         cur = store.load_session(id)?;
     }
     Ok(changed.then_some(cur))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ocr::Image;
+    use crate::session::Stats;
+
+    /// A 1080p frame: a red block over a picture, or a plain dark menu.
+    fn frame(loading: bool, shade: u8) -> Image {
+        let (w, h) = (1920usize, 1080usize);
+        let mut bgra = vec![20u8; w * h * 4];
+        if loading {
+            for px in bgra[..w * 400 * 4].chunks_exact_mut(4) {
+                px.copy_from_slice(&[68, 23, shade, 255]);
+            }
+        }
+        Image { width: w as u32, height: h as u32, bgra }
+    }
+
+    fn game(rounds: &[(i64, &str)]) -> Session {
+        let mut s = Session::new(0, "P");
+        for &(started_ms, map) in rounds {
+            let m = serde_json::json!({ "index": 1, "label": "Round", "started_ms": started_ms, "ended_ms": started_ms + 60_000, "end_kind": null, "end_text": null, "events": [], "scoreboards": [], "stats": Stats::default(), "map": map });
+            s.matches.push(serde_json::from_value(m).unwrap());
+        }
+        s
+    }
+
+    #[test]
+    fn loading_screens_are_kept_for_their_map() {
+        let mut k = Stills::default();
+        k.look(10_000, &frame(false, 0));
+        assert!(k.0.is_empty());
+        // Fading in, faded in, and much later: the second is kept.
+        for (t, shade) in [(20_000, 150), (23_000, 186), (30_000, 200)] {
+            k.look(t, &frame(true, shade));
+        }
+        k.look(130_000, &frame(true, 210)); // round 2
+        k.look(260_000, &frame(true, 220)); // the next game's
+        let s = game(&[(40_000, "Seoul"), (150_000, "Bernal")]);
+        let got: Vec<_> = k.of(&s).into_iter().map(|(m, x)| (m, x.rgb[0])).collect();
+        assert_eq!(got, [("Seoul".to_string(), 186), ("Bernal".to_string(), 210)]);
+        // Same map again: one picture is enough. No map read: none.
+        assert_eq!(k.of(&game(&[(40_000, "Seoul"), (150_000, "Seoul")])).len(), 1);
+        k.forget(&s);
+        assert_eq!(k.0.iter().map(|x| x.first_ms).collect::<Vec<_>>(), [260_000]);
+    }
+
+    #[test]
+    fn a_picture_seen_live_is_saved() {
+        let root = std::env::temp_dir().join(format!("vshub-art-{}", std::process::id()));
+        let store = Store::new(&root).unwrap();
+        let mut k = Stills::default();
+        k.look(20_000, &frame(true, 186));
+        k.save(&store, &game(&[(40_000, "Seoul")]));
+        let art = store.map_art();
+        assert_eq!((art["Seoul"].images.len(), art["Seoul"].colour), (1, Some([186, 23, 68])));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
