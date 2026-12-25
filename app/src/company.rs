@@ -7,11 +7,12 @@ use serde::Serialize;
 
 use crate::lobby::OWN_SLOT;
 use crate::session::{Event, EventKind, EventStatus, Session};
-use crate::text::{fold_confusables, name_similarity, norm_alnum};
+use crate::text::{fold_confusables, name_similarity, norm_alnum, strip_tag_fuzzy};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Company {
-    /// L, M or H: the one read in most rounds.
+    /// L, M or H: the one your row on the scoreboard showed most. Not from a
+    /// single read, which can be wrong.
     pub build: Option<char>,
     pub mates: Vec<String>,
     pub foes: Vec<Foe>,
@@ -30,34 +31,41 @@ fn counts(e: &&Event) -> bool {
     matches!(e.status, EventStatus::Confirmed | EventStatus::Unverified)
 }
 
+/// Not a counter off the screen ("Mode :3/3").
+fn a_name(n: &str) -> bool {
+    !n.contains([':', '/'])
+}
+
 pub fn company(s: &Session) -> Company {
     let mut out = Company::default();
     let mut builds: BTreeMap<char, usize> = BTreeMap::new();
     for m in &s.matches {
-        for p in m.lobby.players.iter().filter(|p| p.confirmed && p.team.as_deref() == Some(OWN_SLOT)) {
-            if p.is_player {
-                if let Some(b) = p.build {
-                    *builds.entry(b).or_default() += 1;
-                }
-            } else if !out.mates.contains(&p.name) {
-                out.mates.push(p.name.clone());
+        for b in m.roster_reads.iter().flat_map(|r| &r.rows).filter(|r| r.own).filter_map(|r| r.build) {
+            *builds.entry(b).or_default() += 1;
+        }
+        // Teammates the scoreboard missed too, as long as the kill feed had
+        // them: a garbled name doesn't come back in another game.
+        for p in m.lobby.players.iter().filter(|p| !p.is_player && p.team.as_deref() == Some(OWN_SLOT) && a_name(&p.name)) {
+            let name = strip_tag_fuzzy(&p.name);
+            if !out.mates.contains(&name) {
+                out.mates.push(name);
             }
         }
         for e in m.events.iter().filter(counts) {
-            // Only players the scoreboard showed: other reads can be garbled.
-            let Some(foe) = m.lobby.players.iter().find(|p| p.confirmed && !p.is_player && p.team.as_deref() != Some(OWN_SLOT) && Some(&p.name) == e.detail.as_ref()) else { continue };
+            let Some(foe) = m.lobby.players.iter().find(|p| a_name(&p.name) && !p.is_player && p.team.as_deref() != Some(OWN_SLOT) && Some(&p.name) == e.detail.as_ref()) else { continue };
             let (elims, deaths) = match e.kind {
                 EventKind::Elim => (1, 0),
                 EventKind::Death => (0, 1),
                 _ => continue,
             };
-            match out.foes.iter_mut().find(|f| f.name == foe.name) {
+            let name = strip_tag_fuzzy(&foe.name);
+            match out.foes.iter_mut().find(|f| f.name == name) {
                 Some(f) => (f.elims, f.deaths) = (f.elims + elims, f.deaths + deaths),
-                None => out.foes.push(Foe { name: foe.name.clone(), elims, deaths }),
+                None => out.foes.push(Foe { name, elims, deaths }),
             }
         }
     }
-    out.build = builds.into_iter().max_by_key(|b| b.1).map(|b| b.0);
+    out.build = builds.into_iter().max_by_key(|b| b.1).filter(|b| b.1 >= 2).map(|b| b.0);
     out
 }
 
@@ -111,12 +119,13 @@ pub fn one_spelling(all: &mut [Company]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lobby::{RosterRead, RosterRow};
 
     fn game() -> Session {
         let player = |name: &str, team: &str, build: &str, me: bool, confirmed: bool| serde_json::json!({"name": name, "team": team, "first_seen_ms": 0, "last_seen_ms": 0, "confirmed": confirmed, "is_player": me, "build": build});
         let event = |id: u32, kind: &str, who: &str, status: &str| serde_json::json!({"id": id, "t_ms": id * 1000, "kind": kind, "detail": who, "source": "killfeed", "confidence": 1.0, "status": status});
         let lobby = serde_json::json!({"players": [
-            player("Me", "blue", "L", true, true), player("Moss", "blue", "H", false, true), player("Garb", "blue", "H", false, false),
+            player("Me", "blue", "L", true, true), player("Moss", "blue", "H", false, true), player("Juno#1234", "blue", "H", false, false), player("Mode :3/3", "blue", "H", false, true),
             player("Harrow", "pink", "M", false, true), player("Okapi", "orange", "M", false, true)], "teams": [], "events": [], "team_count": 3});
         let m = serde_json::json!({"index": 1, "label": "Match 1", "started_ms": 0, "ended_ms": 60_000, "end_kind": null, "end_text": null, "events": [
             event(1, "elim", "Harrow", "confirmed"), event(2, "elim", "Harrow", "unverified"), event(3, "elim", "Harrow", "duplicate"),
@@ -124,13 +133,18 @@ mod tests {
             "scoreboards": [], "stats": Session::new(0, "Me").totals, "lobby": lobby});
         let mut s = Session::new(0, "Me");
         s.matches.push(serde_json::from_value(m).unwrap());
+        let row = |own: bool, build: char| RosterRow { name: "X".into(), rgb: None, own, stats: Default::default(), build: Some(build), tag: None, rs: None, cells: false };
+        s.matches[0].roster_reads = [(true, 'H'), (true, 'L'), (true, 'L'), (false, 'M'), (false, 'M'), (false, 'M')].map(|(own, b)| RosterRead { t_ms: 0, rows: vec![row(own, b)], teams: vec![] }).to_vec();
         s
     }
 
     #[test]
     fn build_teammates_and_opponents() {
         let c = company(&game());
-        assert_eq!((c.build, c.mates.as_slice()), (Some('L'), &["Moss".to_string()][..]));
+        assert_eq!((c.build, c.mates.as_slice()), (Some('L'), &["Moss".to_string(), "Juno".to_string()][..]));
+        let mut once = game();
+        once.matches[0].roster_reads.truncate(2);
+        assert_eq!(company(&once).build, None);
         assert_eq!(c.foes, [Foe { name: "Harrow".into(), elims: 2, deaths: 1 }, Foe { name: "Okapi".into(), elims: 0, deaths: 1 }]);
     }
 
