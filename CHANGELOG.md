@@ -9,8 +9,8 @@ and 1.0.0 is the first public release.
 
 - Match review: a match page has "What cost you" next to the feed. It lists the moments that
   hurt most, the worst first, up to five a round: your team wiped, fights you lost, going down
-  in the last minute of a match you lost, deaths back to back, a player who got you three
-  times or more, and deaths nobody on your team answered. Click one to watch it.
+  in the last minute of a match you lost, deaths back to back, and a player who got you
+  three times or more. Click one to watch it.
 - It's worked out from what the app already read, so matches saved earlier have it too.
 
 ## 0.8.0 (2026-12-25)

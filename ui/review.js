@@ -12,20 +12,17 @@ function costName(c) {
     case "lost_fight": return "Lost fight";
     case "late": return "Down when it mattered";
     case "same_player": return `Same player, ${timesOf(c.count)}`;
-    case "again": return c.count > 2 ? `Down ${timesOf(c.count)} in a row` : "Down back to back";
-    default: return "No trade";
+    default: return c.count > 2 ? `Down ${timesOf(c.count)} in a row` : "Down back to back";
   }
 }
 function costWhy(c) {
   const secs = plural(Math.max(1, Math.round(c.span_ms / 1000)), "second"), who = listed(c.who);
-  const got = c.elims ? `for ${plural(c.elims, "elim")}` : "without an elim";
   const why = {
-    wiped: () => (c.all ? `${c.count === 2 ? "Both" : `All ${c.count}`} of you went down within ${secs}` : "Your whole team was down at once"),
-    lost_fight: () => `You and ${who} went down within ${secs}, ${got}`,
+    wiped: () => (c.all ? `Your whole team went down within ${secs}` : "Your whole team was down at once"),
+    lost_fight: () => `You and ${who} went down within ${secs}${c.elims ? `, for ${plural(c.elims, "elim")}` : ""}`,
     late: () => `${who || "Someone"} got you in the last minute`,
     same_player: () => `${who} got you ${timesOf(c.count)} this match`,
     again: () => `${c.count} deaths in ${secs}, with no elim in between`,
-    alone: () => `${who} got you, and your team got nobody in the next 10 seconds`,
   }[c.kind]();
   return c.late && c.kind !== "late" ? `${why}, in the last minute` : why;
 }

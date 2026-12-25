@@ -2839,7 +2839,7 @@ var MockBackend = (() => {
           const costs = new URLSearchParams(location.search).has("nocosts") ? [] : [
             cost("wiped", 1, [r2 + 742e3, r2 + 747e3, r2 + 751e3], 95, { all: true, late: true }), cost("wiped", 0, [s0 + 420e3], 60),
             cost("lost_fight", 0, [s0 + 143e3, s0 + 150e3], 45, { elims: 1, who: ["Moss"] }), cost("late", 1, [r2 + 770e3], 50, { who: ["BADGUY"], late: true }),
-            cost("same_player", 1, [r2 + 90e3, r2 + 420e3, r2 + 560e3], 38, { who: ["A_very_long_opponent_name"] }), cost("again", 0, [s0 + 300e3, s0 + 331e3], 30), cost("alone", 1, [r2 + 200e3], 15, { who: ["BADGUY"] })].sort((a, b) => b.score - a.score);
+            cost("same_player", 1, [r2 + 90e3, r2 + 420e3, r2 + 560e3], 38, { who: ["A_very_long_opponent_name"] }), cost("again", 0, [s0 + 300e3, s0 + 331e3], 30)].sort((a, b) => b.score - a.score);
           return (window.__mockView = { session, chunks: [], live: false, costs });
         }
         case "update_event": {

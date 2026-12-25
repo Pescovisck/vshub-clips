@@ -23,8 +23,6 @@ pub enum CostKind {
     SamePlayer,
     /// Down again soon after coming back, without an elim in between.
     Again,
-    /// You went down alone, and nobody on your team got an elim for it.
-    Alone,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -60,20 +58,26 @@ const LEAD: i64 = 8_000;
 const FIGHT_GAP: i64 = 12_000;
 /// Elims this long before the first death of a fight were part of it.
 const FIGHT_BEFORE: i64 = 5_000;
-/// Your team has this long to answer for you.
-const ANSWER: i64 = 10_000;
+/// And this long after its last one: some are read late.
+const FIGHT_AFTER: i64 = 6_000;
+/// A death can be read this long after the wipe it was part of. Nobody is
+/// back from one that soon.
+const WIPE_AFTER: i64 = 12_000;
 /// Picked up this soon, a death cost little.
 const PICKED_UP: i64 = 10_000;
 /// Down again this soon: up to 25 s out, then 20 s back in the match.
 const AGAIN: i64 = DEAD_MS + 20_000;
 const LAST_MINUTE: i64 = 60_000;
+/// A match is saved as over once its results are read, 25 to 42 s after play
+/// stopped (measured on 12 lost matches).
+const RESULTS: (i64, i64) = (25_000, 42_000);
 /// At most this many of a kind, and in all, for each match.
 const OF_A_KIND: usize = 2;
 const IN_ALL: usize = 5;
 
 /// What cost you each match of a game, the worst first.
 pub fn costs(s: &Session) -> Vec<Cost> {
-    let mut out: Vec<Cost> = s.matches.iter().enumerate().flat_map(|(i, m)| of_match(i, m)).collect();
+    let mut out: Vec<Cost> = s.matches.iter().enumerate().flat_map(|(i, m)| of_match(i, m, &s.clock_marks)).collect();
     out.sort_by_key(|c| (std::cmp::Reverse(c.score), c.from_ms));
     out
 }
@@ -85,7 +89,15 @@ struct Down {
     mate: Option<String>,
 }
 
-fn of_match(round: usize, m: &Match) -> Vec<Cost> {
+/// When play stopped: when the match clock ran out, if that fits the results.
+/// Overtime goes on past it, and a match can be over before it.
+fn play_end(m: &Match, clock: &[(i64, u32)]) -> Option<i64> {
+    let latest = m.ended_ms? - RESULTS.0;
+    let ran_out = clock.iter().filter(|(t, _)| (m.started_ms..=latest).contains(t)).next_back().map(|(t, left)| t + *left as i64 * 1000);
+    Some(ran_out.map_or(latest, |t| t.clamp(latest - (RESULTS.1 - RESULTS.0), latest)))
+}
+
+fn of_match(round: usize, m: &Match, clock: &[(i64, u32)]) -> Vec<Cost> {
     let mine = |kind: EventKind| {
         let mut v: Vec<&Event> = m.events.iter().filter(|e| e.kind == kind).filter(counts).collect();
         v.sort_by_key(|e| e.t_ms);
@@ -109,8 +121,8 @@ fn of_match(round: usize, m: &Match) -> Vec<Cost> {
         name.is_some() && feed().any(|k| k.revive && k.victim.as_deref() == name && k.t_ms > d.t && k.t_ms - d.t <= within)
     };
     let team_at = |t: i64| m.lobby.players.iter().filter(|p| own(&p.team) && p.left_ms.is_none_or(|l| l > t) && p.joined_ms.is_none_or(|j| j <= t)).count();
-    let lost = m.ended_ms.filter(|_| m.end_kind == Some(EndKind::Out));
-    let late = |t: i64| lost.is_some_and(|end| (end - LAST_MINUTE..=end).contains(&t));
+    let lost = play_end(m, clock).filter(|_| m.end_kind == Some(EndKind::Out));
+    let late = |t: i64| lost.is_some_and(|end| t >= end - LAST_MINUTE);
 
     let cost = |kind: CostKind, at: Vec<i64>, score: u32| {
         let (first, last) = (at[0], at[at.len() - 1]);
@@ -121,10 +133,11 @@ fn of_match(round: usize, m: &Match) -> Vec<Cost> {
     // Each of your deaths is told once, by the worst it was part of.
     let mut told: Vec<i64> = Vec::new();
 
-    for w in m.lobby.events.iter().filter(|e| e.kind == LobbyEventKind::Wipe && own(&e.team)) {
+    let wipes: Vec<_> = m.lobby.events.iter().filter(|e| e.kind == LobbyEventKind::Wipe && own(&e.team)).collect();
+    for w in &wipes {
         // The last time each of you went down before it, and not picked up since.
         let mut of: Vec<&Down> = Vec::new();
-        for d in downs.iter().filter(|d| (w.t_ms - DEAD_MS..=w.t_ms + 4_000).contains(&d.t)) {
+        for d in downs.iter().filter(|d| (w.t_ms - DEAD_MS..=w.t_ms + WIPE_AFTER).contains(&d.t)) {
             of.retain(|x| x.mate != d.mate);
             if !picked_up(d, (w.t_ms - d.t).max(0)) {
                 of.push(d);
@@ -143,8 +156,6 @@ fn of_match(round: usize, m: &Match) -> Vec<Cost> {
         found.push(c);
     }
 
-    // Deaths in a fight, lost or not: you weren't alone.
-    let mut together: Vec<i64> = Vec::new();
     let mut fights: Vec<Vec<&Down>> = Vec::new();
     for d in &downs {
         match fights.last_mut() {
@@ -160,9 +171,13 @@ fn of_match(round: usize, m: &Match) -> Vec<Cost> {
         if you.is_empty() || mates.is_empty() || you.iter().any(|t| told.contains(t)) {
             continue;
         }
-        together.extend(&you);
         let at: Vec<i64> = f.iter().map(|d| d.t).collect();
-        let got = elims_in(at[0] - FIGHT_BEFORE, at[at.len() - 1] + 3_000);
+        // The fight a wipe ended is that wipe, whoever's death wasn't read.
+        if wipes.iter().any(|w| at[0] <= w.t_ms + WIPE_AFTER && at[at.len() - 1] >= w.t_ms - FIGHT_GAP) {
+            told.extend(&you);
+            continue;
+        }
+        let got = elims_in(at[0] - FIGHT_BEFORE, at[at.len() - 1] + FIGHT_AFTER);
         if got >= at.len() {
             continue;
         }
@@ -217,16 +232,6 @@ fn of_match(round: usize, m: &Match) -> Vec<Cost> {
         c.who = vec![n.into()];
         c.by = v[0].team.clone();
         found.push(c);
-    }
-
-    for d in &lasting {
-        let Some(n) = by_them(d).filter(|_| !told.contains(&d.t_ms) && !together.contains(&d.t_ms)) else { continue };
-        if team_at(d.t_ms) >= 2 && elims_in(d.t_ms - FIGHT_BEFORE, d.t_ms + ANSWER) == 0 {
-            let mut c = cost(CostKind::Alone, vec![d.t_ms], 15);
-            c.who = vec![n];
-            c.by = d.team.clone();
-            found.push(c);
-        }
     }
 
     found.sort_by_key(|c| (std::cmp::Reverse(c.score), c.from_ms));
@@ -330,16 +335,44 @@ mod tests {
     }
 
     #[test]
+    fn the_last_minute_is_of_play_not_of_the_results() {
+        // Play stopped at 575 s at the latest; the clock says 562 s.
+        let mut s = game(vec![died(505_000, "X")], vec![], &[], Some(EndKind::Out));
+        assert!(costs(&s).is_empty());
+        s.clock_marks = vec![(400_000, 162), (552_000, 10)];
+        assert_eq!(kinds(&s), [CostKind::Late]);
+        // Overtime, or over with time left: the results say when.
+        s.clock_marks = vec![(400_000, 60)];
+        s.matches[0].events = vec![died(490_000, "X")];
+        assert!(costs(&s).is_empty());
+        s.matches[0].events = vec![died(505_000, "X")];
+        s.clock_marks = vec![(552_000, 100)];
+        assert!(costs(&s).is_empty());
+        s.matches[0].events = vec![died(516_000, "X")];
+        assert_eq!(kinds(&s), [CostKind::Late]);
+    }
+
+    #[test]
+    fn a_wipe_is_not_told_again_as_a_fight() {
+        // Your death was read nine seconds late.
+        let c = costs(&game(vec![died(118_000, "X")], vec![mate(107_000, "Moss"), mate(109_000, "Juno")], &[109_000], None));
+        assert_eq!((c.len(), c[0].kind, c[0].count, c[0].all), (1, CostKind::Wiped, 3, true));
+        // Or you were picked up in it, as far as could be read.
+        let kills = vec![mate(104_000, "Moss"), row(106_000, "Juno", "P", ("blue", "blue")), mate(109_000, "Juno")];
+        assert_eq!(kinds(&game(vec![died(103_000, "X")], kills, &[109_000], None)), [CostKind::Wiped]);
+    }
+
+    #[test]
     fn the_last_minute_counts_only_when_you_lost() {
-        let s = |end| game(vec![died(580_000, "X")], vec![], &[], Some(end));
+        let s = |end| game(vec![died(560_000, "X")], vec![], &[], Some(end));
         let c = costs(&s(EndKind::Out));
         assert_eq!((c[0].kind, c[0].late, c[0].who.as_slice()), (CostKind::Late, true, &["X".to_string()][..]));
         for end in [EndKind::Victory, EndKind::Advance, EndKind::Generic] {
-            assert_eq!(kinds(&s(end)), [CostKind::Alone], "{end:?}");
+            assert!(costs(&s(end)).is_empty(), "{end:?}");
         }
         // A wipe hurts more then.
         let wiped = |t| costs(&game(vec![], vec![], &[t], Some(EndKind::Out)))[0].score;
-        assert!(wiped(580_000) > wiped(300_000));
+        assert!(wiped(560_000) > wiped(300_000));
     }
 
     #[test]
@@ -362,23 +395,15 @@ mod tests {
     }
 
     #[test]
-    fn nobody_answered_for_you() {
-        let s = |kills| game(vec![died(100_000, "X")], kills, &[], None);
-        assert_eq!(kinds(&s(vec![])), [CostKind::Alone]);
-        // A teammate got one of them, or picked you up.
-        assert!(costs(&s(vec![row(106_000, "Moss", "X", ("blue", "pink"))])).is_empty());
-        assert!(costs(&s(vec![row(106_000, "Moss", "P", ("blue", "blue"))])).is_empty());
-        // No team to answer (1 against 1).
-        let mut solo = s(vec![]);
-        solo.matches[0].lobby.players.truncate(1);
-        assert!(costs(&solo).is_empty());
-    }
-
-    #[test]
     fn worst_first_and_not_too_many() {
         let deaths = (0..12).map(|i| died(50_000 + i * 48_000, &format!("P{i}"))).collect();
-        let c = costs(&game(deaths, vec![], &[200_000, 300_000, 400_000], None));
-        assert_eq!(c.iter().map(|c| c.kind).collect::<Vec<_>>(), [CostKind::Wiped, CostKind::Wiped, CostKind::Alone, CostKind::Alone]);
+        let mut s = game(deaths, vec![], &[200_000, 300_000, 400_000], None);
+        for i in [3, 6, 9] {
+            let e = &mut s.matches[0].events[i];
+            e.detail = Some("X".into());
+        }
+        let c = costs(&s);
+        assert_eq!(c.iter().map(|c| c.kind).collect::<Vec<_>>(), [CostKind::Wiped, CostKind::Wiped, CostKind::SamePlayer]);
         assert!(c.windows(2).all(|w| w[0].score >= w[1].score));
     }
 }
