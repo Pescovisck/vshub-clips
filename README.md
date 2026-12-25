@@ -16,6 +16,10 @@ What's planned is in the [issues](../../issues), and what changed is in the
 [changelog](CHANGELOG.md). Everything below describes the parts carried over from
 Finals Replay.
 
+The Microsoft Store package is built by `msix/pack.ps1`, with placeholder identity
+values for now. The "store package" label on a pull request builds it and tries it
+on a clean Windows.
+
 ---
 
 ## Finals Replay

@@ -31,7 +31,7 @@
 //! `session`, `calibrate`, `lobby`, `ranked`, `settings`, `store`,
 //! `audio_mix`, `clip`.
 //! Windows plumbing: `clock`, `ocr`, `encoder`, `audio`, `mic`, `capture`, `game`,
-//! `diagnostics`, `engine`.
+//! `diagnostics`, `engine`, `package`.
 
 pub mod align;
 pub mod audio;
@@ -60,6 +60,7 @@ pub mod logging;
 pub mod mp4info;
 pub mod ocr;
 pub mod overhead;
+pub mod package;
 pub mod postmatch;
 pub mod ranked;
 pub mod session;

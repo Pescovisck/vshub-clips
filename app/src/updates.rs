@@ -10,7 +10,12 @@ pub const REPO_URL: &str = "https://github.com/Pescovisck/vshub-clips";
 
 /// Off until VSHUB Clips has public releases and its own signing key
 /// (`plugins.updater` in tauri.conf.json is empty until then).
-pub const ENABLED: bool = false;
+const ENABLED: bool = false;
+
+/// Whether the app updates itself. The Microsoft Store updates its own copy.
+pub fn enabled() -> bool {
+    ENABLED && !crate::package::installed()
+}
 
 /// How often to look for a new version while the app runs, after a first
 /// look shortly after launch.

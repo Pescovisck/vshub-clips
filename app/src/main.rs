@@ -581,7 +581,10 @@ fn open_path(path: String) -> Result<(), String> {
 
 #[tauri::command]
 fn open_config_dir() -> Result<(), String> {
-    open_path(config_dir().to_string_lossy().to_string())
+    // The settings file's own folder: from the Store package that isn't the one
+    // in AppData.
+    let file = finals_core::package::real_path(&Settings::path());
+    open_path(file.parent().unwrap_or(&config_dir()).to_string_lossy().to_string())
 }
 
 const HUB_URL: &str = "https://vshub.io";
@@ -650,6 +653,12 @@ fn app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// Whether the app came from the Microsoft Store, which then updates it.
+#[tauri::command]
+fn from_store() -> bool {
+    finals_core::package::installed()
+}
+
 #[tauri::command]
 fn get_update(state: State<AppState>) -> Option<UpdateInfo> {
     state.update.lock().clone()
@@ -657,7 +666,10 @@ fn get_update(state: State<AppState>) -> Option<UpdateInfo> {
 
 #[tauri::command]
 async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
-    if !finals_core::updates::ENABLED {
+    if finals_core::package::installed() {
+        return Err("The Microsoft Store updates VSHUB Clips.".into());
+    }
+    if !finals_core::updates::enabled() {
         return Err("This early version doesn't update itself yet.".into());
     }
     find_update(&app).await
@@ -814,12 +826,12 @@ fn main() {
     }
     if !first {
         log::warn!("another instance is already running");
-        if !finals_core::autostart::started_in_tray(std::env::args()) {
+        if !finals_core::autostart::tray_launch() {
             signal_running_instance();
         }
         return;
     }
-    log::info!("VSHUB Clips {} starting", env!("CARGO_PKG_VERSION"));
+    log::info!("VSHUB Clips {} starting{}", env!("CARGO_PKG_VERSION"), if finals_core::package::installed() { " from the Store package" } else { "" });
     if engine::claim_recording() {
         log::info!("recording is on");
     } else {
@@ -831,14 +843,17 @@ fn main() {
         let _ = settings.save();
     }
     // Keeps the Run entry pointing at this executable (or removes it).
-    if let Err(e) = finals_core::autostart::apply(engine::records() && settings.start_with_windows) {
+    // The Store wants people asked first, so from its package this waits for
+    // the setup, where the choice is.
+    let asked = settings.setup_done || !finals_core::package::installed();
+    if let Err(e) = finals_core::autostart::apply(engine::records() && settings.start_with_windows && asked) {
         log::warn!("start with Windows: {e}");
     }
     // From the Run entry: stay in the tray (setup still shows on a first run).
     // After an update the new version opens its window, even if the old one
     // was started from the Run entry.
     let after_update = finals_core::updates::take_marker();
-    let tray_start = finals_core::autostart::started_in_tray(std::env::args()) && settings.setup_done && !after_update;
+    let tray_start = finals_core::autostart::tray_launch() && settings.setup_done && !after_update;
 
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -909,11 +924,14 @@ fn main() {
             }
             app.manage(AppState { settings: Mutex::new(settings.clone()), engine: eng, open_game: Mutex::new(None), exporting: Arc::new(Mutex::new(None)), update: Mutex::new(None), updating: Default::default(), mic_test: Mutex::new(None) });
             listen_for_show(handle.clone());
-            if finals_core::updates::ENABLED {
+            if finals_core::updates::enabled() {
                 watch_for_updates(handle.clone());
             }
             if !tray_start {
                 show_main(&handle);
+                if finals_core::package::installed() && engine::records() {
+                    finals_core::package::ask_for_borderless_capture();
+                }
             }
 
             // Tray
@@ -1005,6 +1023,7 @@ fn main() {
             open_support,
             reveal_file,
             app_version,
+            from_store,
             get_update,
             check_update,
             install_update,

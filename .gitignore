@@ -14,3 +14,4 @@ devtest/real/
 devtest/replay*/
 devtest/hw/
 devtest/hw-capture-report.md
+/msix/out/

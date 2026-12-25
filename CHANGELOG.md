@@ -5,6 +5,9 @@ from Finals Replay 0.5.0.
 
 ## 0.1.0 (in development)
 
+- Can be packaged for the Microsoft Store. That copy starts with Windows, finds
+  its config folder and gets its updates the way Store apps do. It isn't in the
+  Store yet.
 - Its own app: name, icon, settings and installer, so it sits next to Finals
   Replay and opens the same recordings.
 - Records your matches itself. If Finals Replay is already running, that one
