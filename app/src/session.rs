@@ -197,7 +197,7 @@ pub struct Session {
 }
 
 /// Bump whenever recompute logic changes in a way saved games should get.
-pub const LOGIC_VERSION: u32 = 24;
+pub const LOGIC_VERSION: u32 = 25;
 
 /// Modes with one side against the other. Event modes are told by the red of
 /// their opponents (`lobby::rebuild`). Ranked and Cashout finals have two
@@ -362,9 +362,15 @@ impl Session {
                 }
             }
             lobby::repair_sides_columns(m);
+            // From the reads alone, not from what the last rebuild made of
+            // them: the same report rebuilt twice has to come out the same.
+            m.lobby = Default::default();
+            clear_duplicates(m);
             calibrate::recalibrate(m);
             lobby::rebuild(m, &self.player_name);
             m.lobby.two_sides |= self.mode.as_deref().is_some_and(|x| TWO_SIDED_MODES.contains(&x));
+            // Which boards are misread takes the lobby.
+            calibrate::recalibrate(m);
             reconcile_with_killfeed(m, &mut self.next_event_id, &self.player_name);
             // The lobby pass can drop misreads (a revive read as an elim):
             // count again without them.
@@ -1558,13 +1564,17 @@ fn clipped(a: &str, b: &str) -> bool {
     a != b && a.len().min(b.len()) >= 3 && (a.ends_with(&b) || b.ends_with(&a))
 }
 
-fn reconcile_with_killfeed(m: &mut Match, next_id: &mut u32, player_name: &str) {
-    use crate::text::name_similarity;
+fn clear_duplicates(m: &mut Match) {
     for e in &mut m.events {
         if matches!(e.status, EventStatus::Duplicate | EventStatus::Misread) {
             e.status = EventStatus::Unverified;
         }
     }
+}
+
+fn reconcile_with_killfeed(m: &mut Match, next_id: &mut u32, player_name: &str) {
+    use crate::text::name_similarity;
+    clear_duplicates(m);
     // Mid-round the detector still holds a death for a few seconds while its
     // sources merge; the killfeed row is already here. Wait for the round.
     if m.ended_ms.is_none() {
@@ -2785,6 +2795,35 @@ mod tests {
                 .collect(),
             teams: vec![],
         }
+    }
+
+    /// 2026-12-12: one death read twice a second apart, and boards whose
+    /// assists the feed can't explain. Which of them counted hung on what the
+    /// rebuild before had left behind.
+    #[test]
+    fn rebuilding_twice_changes_nothing() {
+        let (blue, orange) = (Some([0, 133, 187]), Some([240, 110, 0]));
+        let mut m = kyoto_match();
+        let death = |id, t: i64| Event { id, t_ms: t, kind: EventKind::Death, detail: Some("Nemo".into()), raw_detail: None, team: None, source: Source::DeathScreen, confidence: 0.8, status: EventStatus::Unverified, range_start_ms: None, user_locked: false, user_who: None };
+        m.events = vec![death(1, 60_000), death(2, 61_000)];
+        // The feed is only read from 103 s on.
+        m.kills = (0..6).map(|i| KillRec { t_ms: 103_000 + i * 1_000, killer_raw: "RulerYP".into(), victim_raw: if i % 2 == 0 { "Nemo" } else { "AbsoluteNift" }.into(), killer_rgb: blue, victim_rgb: orange, second: true, ..Default::default() }).collect();
+        m.roster_reads = vec![board(10_000, &[("EL-CASCADERO", None, true, 0, 0), ("RULERYP", blue, false, 0, 0), ("NEMO", orange, false, 0, 0), ("ABSOLUTENIFT", orange, false, 0, 0)])];
+        let read = |t: i64, a: i64, d: i64| ScoreSnapshot { t_ms: t, row: ScoreRow { elims: Some(0), assists: Some(a), deaths: Some(d), ..Default::default() }, rejected: false, final_screen: false };
+        m.scoreboards = vec![read(50_000, 4, 0), read(90_000, 7, 1), read(120_000, 9, 2)];
+        let mut s = Session::new(0, "El-Cascadero");
+        s.matches.push(m);
+        s.recompute();
+        let seen = |s: &Session| serde_json::to_string(s).unwrap();
+        let once = seen(&s);
+        let st = |id| s.matches[0].events.iter().find(|e| e.id == id).unwrap().status;
+        assert_eq!((st(1), st(2)), (EventStatus::Confirmed, EventStatus::Duplicate), "the board at 90 s counts one");
+        s.recompute();
+        assert_eq!(seen(&s), once);
+        // Nor does it matter what was worked out before.
+        s.matches[0].lobby = Default::default();
+        s.recompute();
+        assert_eq!(seen(&s), once);
     }
 
     #[test]

@@ -1266,8 +1266,10 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
         let best_for = |c: &str| {
             let mut best: Option<(usize, f32)> = None;
             for (i, p) in players.iter().enumerate() {
-                for a in std::iter::once(&p.name).chain(p.aliases.iter()) {
-                    let s = name_similarity(a, c);
+                // Someone called that before someone it was once taken for:
+                // a name can be a stray alias of another player too.
+                for (k, a) in std::iter::once(&p.name).chain(p.aliases.iter()).enumerate() {
+                    let s = name_similarity(a, c) + if k == 0 { 0.001 } else { 0.0 };
                     if s >= 0.55 && best.map(|b| s > b.1).unwrap_or(true) {
                         best = Some((i, s));
                     }
@@ -1545,6 +1547,16 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
 
     // Resolve the player's own events (victim/killer names) and fill in
     // victims for popup-only elims from the killfeed.
+    // Names your elims were read with, to tell apart the rows of two of them
+    // seconds apart.
+    use crate::session::EventStatus::{Duplicate, Inferred, Misread, Removed};
+    let elim_reads: Vec<(u32, i64, String)> = m
+        .events
+        .iter()
+        .filter(|e| e.kind == EventKind::Elim && !matches!(e.status, Removed | Duplicate | Misread | Inferred))
+        .filter_map(|e| Some((e.id, e.t_ms, e.raw_detail.clone().or_else(|| e.detail.clone())?)))
+        .collect();
+    let row_names = |k: &KillRec, read: &str| name_similarity(&k.victim_raw, read) >= 0.72 || k.victim.as_deref().is_some_and(|v| name_similarity(v, read) >= 0.72);
     for e in &mut m.events {
         if !matches!(e.kind, EventKind::Elim | EventKind::Death) {
             continue;
@@ -1593,6 +1605,13 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
         // The colour of your row of it says the other side's team: a name
         // read on the death screen that resolves to another team is a
         // misread ("JOLIN" for Goblin is not John).
+        // A row that names another of your elims says nothing about this one
+        // (2026-12-24: a pink player at 6:31 took the name of an orange one
+        // eliminated two seconds later).
+        let read = e.raw_detail.clone().filter(|_| e.kind == EventKind::Elim).unwrap_or_default();
+        let others_row = |k: &KillRec| {
+            !read.is_empty() && !row_names(k, &read) && elim_reads.iter().any(|(id, t, r)| *id != e.id && (k.t_ms - t).abs() <= 7_000 && row_names(k, r))
+        };
         let row_team = m
             .kills
             .iter()
@@ -1601,6 +1620,7 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
                 let mine = |n: &Option<String>| n.as_deref().is_some_and(|n| name_similarity(n, player_name) >= 0.78);
                 if e.kind == EventKind::Elim { mine(&k.killer) } else { mine(&k.victim) }
             })
+            .filter(|k| !others_row(k))
             .min_by_key(|k| (k.t_ms - e.t_ms).abs())
             .and_then(|k| if e.kind == EventKind::Elim { k.victim_team.clone() } else { k.killer_team.clone() });
         let fits_row = |i: &usize| row_team.is_none() || players[*i].team == row_team;
@@ -1621,7 +1641,7 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
                     let me_victim = k.victim.as_deref().map(|n| name_similarity(n, player_name) >= 0.78).unwrap_or(false);
                     if want_killer_is_player { me_killer } else { me_victim }
                 })
-                .min_by_key(|k| (k.t_ms - e.t_ms).abs())
+                .min_by_key(|k| (read.is_empty() || !row_names(k, &read), (k.t_ms - e.t_ms).abs()))
                 .and_then(|k| if want_killer_is_player { k.victim.clone() } else { k.killer.clone() })
                 .filter(|n| players.iter().find(|p| &p.name == n).map(|p| p.team.as_deref() != Some(OWN_SLOT)).unwrap_or(true));
         }
@@ -2114,6 +2134,39 @@ mod tests {
             ],
             teams: vec![],
         }
+    }
+
+    fn elim(id: u32, t: i64, read: &str) -> Event {
+        Event { id, t_ms: t, kind: EventKind::Elim, detail: Some(read.into()), raw_detail: None, team: None, source: Source::Killfeed, confidence: 0.8, status: EventStatus::Unverified, range_start_ms: None, user_locked: false, user_who: None }
+    }
+
+    /// Real case (2026-12-24): two elims two seconds apart, one on each
+    /// enemy team, and only the second one's row with your name on it. The
+    /// first keeps the name and team it was read with.
+    #[test]
+    fn an_elims_name_is_not_taken_from_the_next_ones_row() {
+        let mut m = base();
+        m.roster_reads.push(scoreboard_read(5_000));
+        m.events = vec![elim(1, 391_500, "ICEBÜAR"), elim(2, 393_500, "LUCKY_7")];
+        m.kills.push(kill(393_500, "El-Cascadero", BLUE, "Lucky_7", ORANGE));
+        rebuild(&mut m, "El-Cascadero");
+        assert_eq!(m.events[0].team.as_deref(), Some("pink"), "{:?}", m.events[0]);
+        assert_eq!(m.events[0].detail.as_deref().map(str::to_uppercase).as_deref(), Some("ICEBEAR"));
+        assert_eq!((m.events[1].detail.as_deref(), m.events[1].team.as_deref()), (Some("Lucky_7"), Some("orange")));
+    }
+
+    /// Real case (2026-12-13): the elim's own row is read five seconds late,
+    /// after the row of the next one, and in another team's colour.
+    #[test]
+    fn an_elims_own_row_beats_a_nearer_one() {
+        let mut m = base();
+        m.roster_reads.push(scoreboard_read(5_000));
+        m.events = vec![elim(1, 391_500, "ICEBEAR"), elim(2, 392_500, "LUCKY_7")];
+        m.kills.push(kill(392_500, "El-Cascadero", BLUE, "Lucky_7", ORANGE));
+        m.kills.push(kill(396_800, "El-Cascadero", BLUE, "Icebear", ORANGE));
+        rebuild(&mut m, "El-Cascadero");
+        assert_eq!(m.events[0].detail.as_deref().map(str::to_uppercase).as_deref(), Some("ICEBEAR"), "{:?}", m.events[0]);
+        assert_eq!(m.events[1].detail.as_deref(), Some("Lucky_7"));
     }
 
     #[test]
