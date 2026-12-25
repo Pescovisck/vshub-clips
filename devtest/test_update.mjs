@@ -8,8 +8,13 @@ let browser;
 for (let i = 0; !browser; i++) {
   try { browser = await chromium.connectOverCDP("http://127.0.0.1:9222"); } catch (e) { if (i > 30) throw e; await new Promise((ok) => setTimeout(ok, 1000)); }
 }
-const page = browser.contexts()[0].pages()[0];
-await page.waitForFunction(() => typeof newLook === "function" && document.querySelector("#app")?.childElementCount, null, { timeout: 30000 });
+// The port can answer before the app's page is there.
+let page;
+for (let i = 0; !page; i++) {
+  page = browser.contexts().flatMap((c) => c.pages())[0];
+  if (!page) { if (i > 60) throw new Error("the app never opened its page"); await new Promise((ok) => setTimeout(ok, 1000)); }
+}
+await page.waitForFunction(() => typeof newLook === "function" && document.querySelector("#app")?.childElementCount, null, { timeout: 60000 });
 
 const said = await page.evaluate(async (what) => {
   const src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
