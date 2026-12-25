@@ -73,15 +73,14 @@ function keepLayouts() {
     try { const t = edBase.transaction("editor", "readwrite"); t.objectStore("editor").put(edStore.layouts, "layouts"); t.oncomplete = () => ok(true); t.onerror = t.onabort = () => ok(false); } catch { ok(false); }
   });
 }
-// The pieces a new layout hides. A vertical video cuts most of the picture
-// away, so it brings all of the game's display. Square and portrait bring what
-// they would cut off; what's in the middle stays in sight. A wide one shows the
-// whole picture and starts with nothing on it.
-const ED_MIDDLE = ["timer", "bar"];
+// A new layout. A vertical video cuts most of the picture away, so it brings
+// all of the game's display. So do square and portrait: they keep the middle,
+// but the pieces they need would lie over the clock and the objectives there. A
+// wide one shows the whole picture and starts with nothing on it.
 function freshLook(shape = "tall") {
-  const crop = shape === "square" || shape === "post"; // the game fills these, with what's cut off laid over it
+  const crop = shape === "square" || shape === "post"; // the game fills these, with the pieces laid over it
   return { shape, size: [1080, 1920], layouts: crop ? { [`${ED_SHAPES[shape].w}x${ED_SHAPES[shape].h}`]: "fill" } : {}, own: {}, pan: 50, colour: ED_COLOURS[0], showTitle: false, banner: false, bannerText: "",
-    off: { tall: crop ? [...ED_MIDDLE] : [], wide: Object.keys(HUD_PARTS) }, crops: {}, extra: [], images: [], back: { colour: ED_DARK, image: null } };
+    off: { tall: [], wide: Object.keys(HUD_PARTS) }, crops: {}, extra: [], images: [], back: { colour: ED_DARK, image: null } };
 }
 const ED_READY = ["tall", "wide", "square", "post"]; // a ready-made layout for each, the first being the one to start with
 const readyLayout = (shape) => ({ id: "ready-" + shape, name: ED_SHAPES[shape].name, look: freshLook(shape) });
@@ -559,9 +558,7 @@ async function renderLayouts() {
         ${l.banner ? `<label for="ed-btext">Text on the banner</label><input type="text" id="ed-btext" maxlength="40" placeholder="Your name or your community" value="${esc(l.bannerText)}">` : ""}
         <h3>Color</h3><div class="ed-cols">${ED_COLOURS.map((c) => `<button data-col="${c}" style="background:${c}" aria-label="${c}" aria-pressed="${l.colour.toUpperCase() === c}"></button>`).join("")}<input type="color" id="ed-col" value="${esc(l.colour)}" aria-label="Another color"></div></section>` : ""}
       <section><h2>Background</h2><p>Shows wherever no layer covers it.</p><div class="row"><input type="color" class="ed-bg" id="ed-bcol" value="${esc(l.back.colour)}" aria-label="Background color"><button class="btn small" id="ed-bimg">${l.back.image ? "Change the image" : "Use an image"}</button>${l.back.image ? `<button class="btn small" id="ed-bdel">Remove the image</button>` : ""}</div><input type="file" id="ed-bfile" accept="image/png,image/jpeg,image/webp" hidden></section>`;
-    $$("[data-set]", el).forEach((b) => (b.onclick = () => { if (b.dataset.to === "custom" && l.shape !== "custom") l.size = edSize(l).slice(); const same = JSON.stringify(l.off.tall) === JSON.stringify(freshLook(l.shape).off.tall);
-      l[b.dataset.set] = b.dataset.to; ed.sel = null;
-      if (same) l.off.tall = freshLook(l.shape).off.tall;
+    $$("[data-set]", el).forEach((b) => (b.onclick = () => { if (b.dataset.to === "custom" && l.shape !== "custom") l.size = edSize(l).slice(); l[b.dataset.set] = b.dataset.to; ed.sel = null;
       renamed(); changed(); side(); list(); }));
     $$("[data-lay]", el).forEach((b) => (b.onclick = () => {
       l.layouts[key] = b.dataset.lay; ed.sel = null;

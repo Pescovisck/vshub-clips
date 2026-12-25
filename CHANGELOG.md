@@ -9,9 +9,9 @@ and 1.0.0 is the first public release.
 
 - Layouts have their own page. Shape, layers, images, title, banner and background are
   edited only there, every change is saved, and Undo steps back.
-- The shape is part of the layout. There's a ready-made one for each: vertical 9:16 with
-  every part of the game's display, wide 16:9 with just the game, and square 1:1 and
-  portrait 4:5 with what they would cut off.
+- The shape is part of the layout. There's a ready-made one for each: vertical 9:16,
+  square 1:1 and portrait 4:5 with the game's display cut out and placed around or over
+  the action, and wide 16:9 with just the game.
 - Layouts saved with 0.2 are still there. A look that was made in the editor but never
   saved comes along as "My last edit".
 - Editing a clip only changes where it starts and ends. It's a button on every moment and
