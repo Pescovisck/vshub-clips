@@ -260,15 +260,16 @@ struct ExportEvent {
 enum How {
     /// As it is, which is quick and keeps the quality.
     Copy,
-    /// Drawn again as the scene says, with its pictures (image files).
-    Draw(Scene, Vec<Vec<u8>>),
+    /// Drawn again. Each part has its scene, by index; the pictures (image
+    /// files) are shared.
+    Draw { scenes: Vec<Scene>, which: Vec<usize>, files: Vec<Vec<u8>> },
 }
 
-/// A scene with its pictures, image files in base64.
-fn drawn(scene: Scene, pictures: &[String]) -> Result<How, String> {
+/// The interface's pictures: image files in base64.
+fn picture_files(pictures: &[String]) -> Result<Vec<Vec<u8>>, String> {
     use base64::Engine;
     let files = pictures.iter().map(|p| base64::engine::general_purpose::STANDARD.decode(p)).collect::<Result<Vec<_>, _>>().map_err(|_| "A picture couldn't be read.")?;
-    Ok(How::Draw(scene, files))
+    Ok(files)
 }
 
 /// Writes a video from a game's footage; `prep` picks the parts and the file
@@ -315,11 +316,15 @@ fn run_export(app: AppHandle, state: &AppState, id: String, clip: bool, how: How
         let cancel = &|| stop.load(Ordering::Relaxed);
         let res = match &how {
             How::Copy => finals_core::export::write_parts(&parts, &out, progress, cancel),
-            How::Draw(scene, files) => files
+            How::Draw { scenes, which, files } => files
                 .iter()
                 .map(|f| finals_core::render::picture(f))
                 .collect::<anyhow::Result<Vec<_>>>()
-                .and_then(|pictures| finals_core::render::render(&parts, scene, &pictures, &out, progress, cancel)),
+                .and_then(|pictures| {
+                    // One scene is for every part.
+                    let shots: Vec<_> = parts.iter().enumerate().map(|(i, p)| (p.clone(), &scenes[which.get(i).copied().unwrap_or(0)])).collect();
+                    finals_core::render::render(&shots, &pictures, &out, progress, cancel)
+                }),
         };
         *busy.lock() = None;
         let done = match res {
@@ -390,7 +395,7 @@ fn render_clip(
     pictures: Vec<String>,
 ) -> Result<(), String> {
     long_enough(from_ms, to_ms)?;
-    let how = drawn(scene, &pictures)?;
+    let how = How::Draw { scenes: vec![scene], which: Vec::new(), files: picture_files(&pictures)? };
     match (id, path) {
         (Some(id), _) => start_export(app, &state, id, true, how, |store, s| clip_of(store, s, from_ms, to_ms, &title)),
         (None, Some(path)) => {
@@ -411,14 +416,16 @@ struct ReelItem {
     path: Option<String>,
     from_ms: i64,
     to_ms: i64,
+    /// Which of the scenes it's drawn with.
+    scene: usize,
 }
 
 /// Saves pieces of games and clips, one after the other, as one video.
 #[tauri::command(async)]
-fn render_reel(app: AppHandle, state: State<'_, AppState>, items: Vec<ReelItem>, title: String, scene: Scene, pictures: Vec<String>) -> Result<(), String> {
-    let how = drawn(scene, &pictures)?;
+fn render_reel(app: AppHandle, state: State<'_, AppState>, items: Vec<ReelItem>, title: String, scenes: Vec<Scene>, pictures: Vec<String>) -> Result<(), String> {
+    let files = picture_files(&pictures)?;
     let store = state.store()?;
-    let mut parts = Vec::new();
+    let (mut parts, mut which) = (Vec::new(), Vec::new());
     for i in &items {
         long_enough(i.from_ms, i.to_ms)?;
         match (&i.id, &i.path) {
@@ -439,7 +446,13 @@ fn render_reel(app: AppHandle, state: State<'_, AppState>, items: Vec<ReelItem>,
             }
             _ => return Err("There's nothing to save.".into()),
         }
+        if i.scene >= scenes.len() {
+            return Err("There's nothing to save.".into());
+        }
+        // A piece can run over several files.
+        which.resize(parts.len(), i.scene);
     }
+    let how = How::Draw { scenes, which, files };
     let now = chrono::Local::now().format(finals_core::clips::TIME_FORMAT).to_string();
     let out = new_file(&store, finals_core::clips::FOLDER, &finals_core::export::titled(&title, None, Some(&now)))?;
     run_export(app, &state, "reel".into(), true, how, parts, out)

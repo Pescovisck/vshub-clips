@@ -51,7 +51,7 @@ function wireMoments(el, list) {
 }
 
 // ------------------------------------------------------------- the reel
-// items: { key, id | path, from, to, name, why, still, stillMs, off }
+// items: { key, id | path, mode, from, to, name, why, still, stillMs, off }
 const REEL_KEY = "vs.reel", REEL_MOST = 8, REEL_MS = 150000;
 function getReel() {
   if (!state.reel) { state.reel = { title: "", shape: "wide", extras: false, group: null, items: [] }; try { Object.assign(state.reel, JSON.parse(localStorage.getItem(REEL_KEY) || "{}")); } catch {} }
@@ -61,7 +61,7 @@ const keepReel = () => { try { localStorage.setItem(REEL_KEY, JSON.stringify(sta
 const reelOn = () => getReel().items.filter((i) => !i.off);
 const reelMs = (list) => list.reduce((n, i) => n + i.to - i.from, 0);
 const inReel = (item) => getReel().items.some((i) => i.key === item.key);
-const momentItem = (m) => ({ key: `${m.s.id}@${m.from_ms}`, id: m.s.id, from: m.from_ms, to: m.to_ms, name: momentName(m), why: [m.s.map && mapLook(m.s.map).title, momentWhy(m)].filter(Boolean).join(", "), still: m.path, stillMs: m.still_ms });
+const momentItem = (m) => ({ key: `${m.s.id}@${m.from_ms}`, id: m.s.id, mode: m.s.mode, from: m.from_ms, to: m.to_ms, name: momentName(m), why: [m.s.map && mapLook(m.s.map).title, momentWhy(m)].filter(Boolean).join(", "), still: m.path, stillMs: m.still_ms });
 function addToReel(item) {
   const r = getReel();
   if (inReel(item)) { toast(`It's already in your reel. <a class="btn small primary" href="#/reel">Open the reel</a>`); return; }
@@ -138,7 +138,13 @@ async function saveReel() {
     if (!r.extras) { look.banner = false; look.images = []; }
     if (r.shape === "wide") look.extra = [];
     await document.fonts?.load('400 40px "Gasoek One"').catch(() => {});
-    const ed = { title: "", look }, { scene, pictures } = await edScene(ed, edFrame(ed, vw, vh));
-    await invoke("render_reel", { items: on.map((i) => ({ id: i.id || null, path: i.path || null, from_ms: Math.round(i.from), to_ms: Math.round(i.to) })), title: r.title.trim() || "Reel", scene, pictures });
+    // Modes lay the game's display out differently, so each kind gets its own drawing.
+    const huds = [...new Set(on.map((i) => hudOf(i.mode)))], scenes = [], pictures = [];
+    for (const h of huds) {
+      const ed = { title: "", look, mode: on.find((i) => hudOf(i.mode) === h).mode }, s = await edScene(ed, edFrame(ed, vw, vh));
+      for (const l of s.scene.layers) if (l.kind === "picture") l.index += pictures.length;
+      scenes.push(s.scene); pictures.push(...s.pictures);
+    }
+    await invoke("render_reel", { items: on.map((i) => ({ id: i.id || null, path: i.path || null, from_ms: Math.round(i.from), to_ms: Math.round(i.to), scene: huds.indexOf(hudOf(i.mode)) })), title: r.title.trim() || "Reel", scenes, pictures });
   } catch (e) { state.exporting = null; reelSaving(); toast(esc(e?.message || e)); }
 }

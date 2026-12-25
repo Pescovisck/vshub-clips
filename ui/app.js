@@ -710,8 +710,8 @@ function playClip(c, at = 0, play = true) {
   };
   $("#cn-show").onclick = () => invoke("reveal_file", { path: c.path }).catch((e) => toast(esc(e)));
   $("#cn-close").onclick = closeClip;
-  if ($("#cn-reel")) $("#cn-reel").onclick = () => addToReel({ key: c.path, path: c.path, from: 0, to: c.length_ms, name: c.title, why: [c.map && mapLook(c.map).title, "Your clip"].filter(Boolean).join(", "), still: c.path, stillMs: Math.min(2000, c.length_ms / 2) });
-  if ($("#cn-edit")) $("#cn-edit").onclick = () => openEditor({ path: c.path, name: c.title, title: c.title, where: c.map ? mapLook(c.map).title : "", chunks: [{ path: c.path, start_ms: 0, end_ms: c.length_ms }], in: 0, out: c.length_ms, back: "#/highlights" });
+  if ($("#cn-reel")) $("#cn-reel").onclick = () => addToReel({ key: c.path, mode: m?.mode, path: c.path, from: 0, to: c.length_ms, name: c.title, why: [c.map && mapLook(c.map).title, "Your clip"].filter(Boolean).join(", "), still: c.path, stillMs: Math.min(2000, c.length_ms / 2) });
+  if ($("#cn-edit")) $("#cn-edit").onclick = () => openEditor({ path: c.path, name: c.title, title: c.title, mode: m?.mode, where: c.map ? mapLook(c.map).title : "", chunks: [{ path: c.path, start_ms: 0, end_ms: c.length_ms }], in: 0, out: c.length_ms, back: "#/highlights" });
   $("#cn-del").onclick = async () => {
     if (!confirm(`Delete "${c.title}"? It goes to the Recycle Bin.`)) return;
     closeClip();
@@ -1126,9 +1126,9 @@ function makeClipTool(r, { origin, pct, items }) {
     $("#ct-save").onclick = save;
     $("#ct-reel").onclick = () => {
       const mid = chunks.find((k) => k.end_ms > (c.in + c.out) / 2) || chunks[0];
-      addToReel({ key: `${s.id}@${Math.round(c.in)}-${Math.round(c.out)}`, id: s.id, from: c.in, to: c.out, name: c.title.trim() || "Your clip", why: [s.map && mapLook(s.map).title, `from ${clock(c.in - origin)}`].filter(Boolean).join(", "), still: mid.path, stillMs: Math.max(0, (c.in + c.out) / 2 - mid.start_ms) });
+      addToReel({ key: `${s.id}@${Math.round(c.in)}-${Math.round(c.out)}`, id: s.id, mode: s.mode, from: c.in, to: c.out, name: c.title.trim() || "Your clip", why: [s.map && mapLook(s.map).title, `from ${clock(c.in - origin)}`].filter(Boolean).join(", "), still: mid.path, stillMs: Math.max(0, (c.in + c.out) / 2 - mid.start_ms) });
     };
-    $("#ct-edit").onclick = () => openEditor({ id: s.id, name: c.title, title: c.title, where: [s.map && mapLook(s.map).title, clock(c.in - origin)].filter(Boolean).join(", "), chunks, in: c.in, out: c.out, back: `#/game/${encodeURIComponent(s.id)}` });
+    $("#ct-edit").onclick = () => openEditor({ id: s.id, name: c.title, title: c.title, mode: s.mode, where: [s.map && mapLook(s.map).title, clock(c.in - origin)].filter(Boolean).join(", "), chunks, in: c.in, out: c.out, back: `#/game/${encodeURIComponent(s.id)}` });
     rewindow();
   }
   async function save() {
