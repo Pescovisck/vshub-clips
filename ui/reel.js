@@ -54,7 +54,7 @@ function wireMoments(el, list) {
 // items: { key, id | path, mode, from, to, name, why, still, stillMs, off }
 const REEL_KEY = "vs.reel", REEL_MOST = 8, REEL_MS = 150000;
 function getReel() {
-  if (!state.reel) { state.reel = { title: "", shape: "wide", extras: false, group: null, items: [] }; try { Object.assign(state.reel, JSON.parse(localStorage.getItem(REEL_KEY) || "{}")); } catch {} }
+  if (!state.reel) { state.reel = { title: "", shape: "wide", art: true, layout: null, group: null, items: [] }; try { Object.assign(state.reel, JSON.parse(localStorage.getItem(REEL_KEY) || "{}")); } catch {} }
   return state.reel;
 }
 const keepReel = () => { try { localStorage.setItem(REEL_KEY, JSON.stringify(state.reel)); } catch {} };
@@ -88,21 +88,29 @@ function reelSaving() {
   $("#rl-stop").hidden = state.exporting?.id !== "reel";
 }
 async function renderReel() {
+  await edOpened;
   const r = getReel();
   setPage(`<div class="page wide" id="reel">
     <div class="ed-h"><div><h1>Your reel</h1><p id="rl-sum"></p></div><button class="btn" id="rl-stop" hidden>Stop saving</button><button class="btn primary" id="rl-save"></button></div>
     <div class="ed"><section class="rl-list" id="rl-list" aria-label="Clips in the reel"></section>
       <aside class="ed-side"><section><h2>The video</h2><label for="rl-title">Name</label><input type="text" id="rl-title" maxlength="60" placeholder="Reel" value="${esc(r.title)}">
-        <h3>Shape</h3><div class="ed-seg" id="rl-shape">${[["wide", "Wide 16:9"], ["tall", "Vertical 9:16"]].map(([k, n]) => `<button data-to="${k}">${n}</button>`).join("")}</div><p id="rl-note"></p>
-        <label class="rl-check"><input type="checkbox" id="rl-extras" ${r.extras ? "checked" : ""}> Add my banner and images</label></section></aside></div></div>`);
+        <h3>Layout</h3><div class="ed-seg" id="rl-layout"></div><p id="rl-note"></p>
+        <h3>Shape</h3><div class="ed-seg" id="rl-shape"></div>
+        <label class="rl-check"><input type="checkbox" id="rl-extras" ${r.art ? "checked" : ""}> Banner and images</label></section></aside></div></div>`);
   const shape = () => {
-    $$("#rl-shape button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.to === r.shape));
-    $("#rl-note").textContent = r.shape === "tall" ? "Uses the layout you last set in the clip editor." : "";
-    const l = newLook(); $(".rl-check").hidden = !l.banner && !l.images.length;
+    const l = reelLook(), shapes = ["wide", "tall", "square", "post"].map((k) => [k, ED_SHAPES[k].name]).concat(l.shape === "custom" ? [["custom", l.size.join(" x ")]] : []);
+    if (!shapes.some(([k]) => k === r.shape)) r.shape = "wide";
+    $("#rl-layout").innerHTML = [["", "Last used"], ...edStore.layouts.map((x) => [x.name, x.name])].map(([k, n]) => `<button data-to="${esc(k)}" aria-pressed="${k === reelLayout()}">${esc(n)}</button>`).join("");
+    $("#rl-note").textContent = edStore.layouts.length ? "" : "The one from your last edited clip. Layouts you save in the clip editor show here.";
+    $("#rl-shape").innerHTML = shapes.map(([k, n]) => `<button data-to="${k}" aria-pressed="${k === r.shape}">${n}</button>`).join("");
+    $$("#rl-shape button").forEach((b) => (b.onclick = () => { r.shape = b.dataset.to; keepReel(); shape(); $("#rl-shape [aria-pressed=true]").focus(); }));
+    // A layout brings its shape along.
+    $$("#rl-layout button").forEach((b) => (b.onclick = () => { r.layout = b.dataset.to; r.shape = reelLook().shape; keepReel(); shape(); $("#rl-layout [aria-pressed=true]").focus(); }));
+    $(".rl-check").hidden = !l.banner && !l.images.length;
   };
-  $$("#rl-shape button").forEach((b) => (b.onclick = () => { r.shape = b.dataset.to; keepReel(); shape(); }));
+  if (r.layout == null && edStore.first) { r.layout = edStore.first; r.shape = reelLook().shape; keepReel(); }
   $("#rl-title").oninput = (e) => { r.title = e.target.value; keepReel(); };
-  $("#rl-extras").onchange = (e) => { r.extras = e.target.checked; keepReel(); };
+  $("#rl-extras").onchange = (e) => { r.art = e.target.checked; keepReel(); };
   $("#rl-save").onclick = saveReel;
   $("#rl-stop").onclick = () => invoke("cancel_export").catch(() => {});
   shape(); paintReel();
@@ -127,6 +135,9 @@ function paintReel(focus) {
   if (focus) (($(`[data-act=${focus[0]}][data-n="${focus[1]}"]:not(:disabled)`, el) || $(`[data-act=off][data-n="${focus[1]}"]`, el))?.focus());
   loadStills(el); reelSaving();
 }
+// The saved layout the reel uses, or "" for how the last edited clip looked.
+const reelLayout = () => { const n = getReel().layout; return n && edSaved(n) ? n : ""; };
+const reelLook = () => newLook(reelLayout());
 async function saveReel() {
   const r = getReel(), on = reelOn();
   if (state.exporting || !on.length) return;
@@ -134,9 +145,8 @@ async function saveReel() {
   try {
     // The layout is worked out for the shape of the footage: the first still that loaded knows it.
     const v = $$("#rl-list video").find((x) => x.videoWidth), [vw, vh] = v ? [v.videoWidth, v.videoHeight] : [1920, 1080];
-    const look = { ...newLook(), shape: r.shape, showTitle: false };
-    if (!r.extras) { look.banner = false; look.images = []; }
-    if (r.shape === "wide") look.extra = [];
+    const look = { ...reelLook(), shape: r.shape, showTitle: false };
+    if (!r.art) { look.banner = false; look.images = []; }
     await document.fonts?.load('400 40px "Gasoek One"').catch(() => {});
     // Modes lay the game's display out differently, so each kind gets its own drawing.
     const huds = [...new Set(on.map((i) => hudOf(i.mode)))], scenes = [], pictures = [];

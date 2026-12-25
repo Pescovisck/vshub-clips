@@ -15,13 +15,19 @@ from Finals Replay 0.5.0.
   the `clips` folder inside the recordings folder, in the original quality.
 - The Versus Hub look, with pages for tonight's matches, every match by session,
   and your stats by rank, map and mode. Community is marked as still being built.
-- Edit a clip before saving it: vertical (9:16) or wide, with the kill feed, health
-  and other parts of the game's display cut out and placed where you like, a title,
-  a banner and your own images. Edited clips are cut exactly where you choose.
+- Edit a clip before saving it. The kill feed, health and other parts of the game's
+  display are cut out and packed around the action in a tight grid, with no empty
+  areas. Edited clips are cut exactly where you choose.
+- Every part of an edited clip is a layer to move, resize, reorder or hide: the game,
+  any part of the screen, a title, a banner, and your own PNG or JPEG images. A color
+  or an image goes behind them.
+- Vertical, wide, square, portrait 4:5 or any other size.
+- Save a layout, images included, and use it on every clip and reel. One of them can
+  be the default for new clips.
 - Highlights finds the best moments of your matches by itself: elims close together,
   team wipes, paybacks, double revives and the elim that won it. Open one to trim it.
-- Reels: put moments and saved clips in order and save them as one video, wide or
-  vertical. Tonight offers one made of your session's best moments.
+- Reels: put moments and saved clips in order and save them as one video, in any
+  shape and with any of your layouts. Tonight offers one made of your session's best moments.
 - Stats over time: K/D, win rate, elims and revives for the last 7 or 30 days or
   everything, in one mode or all of them, with your best matches. Records by map,
   mode, build, teammate and opponent. Every number opens the matches behind it.
