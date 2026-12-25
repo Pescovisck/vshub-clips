@@ -82,8 +82,7 @@ fn load_image(path: &Path) -> Result<Image> {
 fn ocr_all_regions(ocr: &Ocr, prof: &HudProfile, img: &Image, t: i64) -> Result<Vec<Observation>> {
     let mut out = Vec::new();
     for (name, r) in finals_core::ocr::region_order(prof) {
-        let lines = finals_core::ocr::recognize_region(ocr, prof, &name, &r, img)?;
-        out.push(Observation { t_ms: t, region: name.clone(), lines });
+        out.push(finals_core::ocr::observe(ocr, prof, &name, &r, img, t)?);
     }
     Ok(out)
 }
@@ -290,7 +289,7 @@ fn cmd_replay(args: &[String]) -> Result<()> {
                 let img = load_image(&f)?;
                 if let (true, Some(r)) = (ink, &kf) {
                     let lines = finals_core::ocr::recognize_killfeed_ink(&ocr, &img, r.rect, r.scale)?;
-                    observations.push(Observation { t_ms: t, region: "killfeed".into(), lines });
+                    observations.push(Observation { t_ms: t, region: "killfeed".into(), icons: finals_core::weapon::read_icons(&img, r.rect, r.scale, &lines), lines });
                 }
                 if !hybrid {
                     continue;
@@ -304,7 +303,7 @@ fn cmd_replay(args: &[String]) -> Result<()> {
                         continue;
                     }
                     if sb {
-                        observations.push(Observation { t_ms: t, region: name, lines });
+                        observations.push(Observation { t_ms: t, region: name, lines, icons: Vec::new() });
                     }
                 }
             }
@@ -398,10 +397,9 @@ fn read_segment(file: &Path, from: i64, to: i64, base: i64, layout: &finals_core
             }
             last_run.insert(name.clone(), t_abs);
             let t0 = Instant::now();
-            let lines = finals_core::ocr::recognize_region(&ocr, prof, name, r, &frame)?;
+            let o = finals_core::ocr::observe(&ocr, prof, name, r, &frame, t_abs)?;
             seg.ocr_time += t0.elapsed();
             seg.reads += 1;
-            let o = Observation { t_ms: t_abs, region: name.clone(), lines };
             let _ = boost.feed(&o);
             if boost.scoreboard_active(t_abs) {
                 boost_until = t_abs + 2_000;

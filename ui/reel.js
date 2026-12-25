@@ -20,8 +20,13 @@ function momentWhy(m) {
   const secs = Math.max(1, Math.round(m.span_ms / 1000)), took = `in ${plural(secs, "second")}`;
   const why = { team_wipe: `${m.count} elims by you ${took}`, elims: `${m.count} elims ${took}${m.wipes ? `, finishing ${m.wipes > 1 ? `${m.wipes} teams` : "a team"}` : ""}`, winner: "Last elim before you won", payback: `Back at ${m.who} ${took}`, revives: `${m.count} teammates up ${took}`, marked: "You marked it" }[m.kind];
   const also = m.also.map((k) => MOMENT_ALSO[k]).filter(Boolean);
-  return also.length ? `${why}, with ${also.join(" and ")}` : why;
+  const by = momentWeapon(m) ? `${why} with ${momentWeapon(m)}` : why;
+  return also.length ? `${by}, ${momentWeapon(m) ? "plus" : "with"} ${also.join(" and ")}` : by;
 }
+// The weapon every elim in it was made with, if it was one and all are known.
+const momentWeapon = (m) => (m.weapons?.length && m.weapons[0] && m.weapons.every((w) => w === m.weapons[0]) ? m.weapons[0] : "");
+// These matches with only the moments that have an elim with this weapon.
+const withWeapon = (list, w) => (w ? list.map((s) => ({ ...s, moments: (s.moments || []).filter((m) => m.weapons?.includes(w)) })) : list);
 const momentMs = (m) => m.to_ms - m.from_ms;
 // Every moment of these matches, with the match it's from.
 const momentsOf = (list) => (list || []).flatMap((s) => (s.moments || []).map((m) => ({ ...m, s })));

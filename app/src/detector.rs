@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use crate::hud::{HudProfile, any_match};
 use crate::text::{best_name_match, name_similarity, norm_alnum, parse_cell, parse_int, same_team_colour};
 use crate::types::{EndKind, Observation, OcrLine, OcrWord, ScoreRow, Signal, Source};
+use crate::weapon::{IconRead, Votes};
 
 // Killfeed entries can show up a few seconds after the popup, so hold
 // candidates long enough to merge them.
@@ -64,8 +65,8 @@ pub struct Detector {
     /// (you are the killer, other name, last seen, copies on screen at once)
     killfeed_seen: Vec<(bool, String, i64, Copies)>,
     /// All killfeed entries: (killer key, victim key, last seen)
-    /// (killer, victim, last seen, copies on screen at once)
-    feed_seen: Vec<(String, String, i64, Copies)>,
+    /// (killer, victim, last seen, copies on screen at once, its icon)
+    feed_seen: Vec<(String, String, i64, Copies, RowIcon)>,
     chat_seen: Vec<(String, i64)>,
     last_own_wipe: i64,
     last_roster: i64,
@@ -380,7 +381,7 @@ impl Detector {
 
         if region == "killfeed" {
             // Original casing: killfeed names are shown mixed-case.
-            self.detect_killfeed(t, &obs.lines, &mut out);
+            self.detect_killfeed(t, &obs.lines, &obs.icons, &mut out);
         }
         if Self::in_regions(&rules.chat_regions, region) {
             self.detect_chat(t, &obs.lines, &mut out);
@@ -566,12 +567,14 @@ impl Detector {
 
     // -------------------------------------------------------------- killfeed
 
-    fn detect_killfeed(&mut self, t: i64, lines: &[OcrLine], out: &mut Vec<Signal>) {
+    fn detect_killfeed(&mut self, t: i64, lines: &[OcrLine], icons: &[IconRead], out: &mut Vec<Signal>) {
         let thr = self.prof.def.name_similarity;
         // Identical rows on screen at once are separate kills (an instant
         // revive, then the same kill again): count copies per frame.
         let mut frame_copies: Vec<usize> = vec![0; self.feed_seen.len()];
         let mut extra: Vec<Option<Signal>> = vec![None; self.feed_seen.len()];
+        // The icon read in each entry's row this time.
+        let mut row_icons: Vec<Option<&IconRead>> = vec![None; self.feed_seen.len()];
         // Every entry, for the team-fight / lobby model.
         for row in &regroup_rows(lines) {
             // "> Victim" with nothing before the arrow: a self-elimination
@@ -604,23 +607,33 @@ impl Detector {
             for c in self.self_cands.iter_mut().filter(|c| name_similarity(&c.key, &vk) >= 0.6 && t - c.last < 15_000) {
                 c.done = true; // named after all: not a self-elimination
             }
+            let icon = icon_at(icons, row.words[row.words.len() / 2].cy());
             match self.feed_seen.iter().position(|(a, b, ..)| name_similarity(a, &kk) >= 0.6 && name_similarity(b, &vk) >= 0.6) {
                 Some(i) => {
                     frame_copies[i] += 1;
+                    row_icons[i] = icon;
+                    self.feed_seen[i].4.closed |= t - self.feed_seen[i].2 > KILLFEED_GONE_MS;
                     self.feed_seen[i].2 = t;
                     if frame_copies[i] > self.feed_seen[i].3.n {
                         extra[i] = Some(Signal::Kill { t, killer: kname, victim: vname, killer_rgb: krgb, victim_rgb: vrgb, second: true });
                     }
                 }
                 None => {
-                    self.feed_seen.push((kk, vk, t, Copies::new(t)));
+                    self.feed_seen.push((kk, vk, t, Copies::new(t), RowIcon::new(t, &kname, &vname)));
                     frame_copies.push(1);
                     extra.push(None);
+                    row_icons.push(icon);
                     out.push(Signal::Kill { t, killer: kname, victim: vname, killer_rgb: krgb, victim_rgb: vrgb, second: false });
                 }
             }
         }
         for (i, e) in self.feed_seen.iter_mut().enumerate() {
+            // Two of the same row at once can't be told apart: the first kill
+            // keeps what was read before the second came, which has none.
+            e.4.closed |= frame_copies[i] > 1;
+            if let Some(r) = row_icons[i] {
+                out.extend(e.4.read(r));
+            }
             if e.3.settle(frame_copies[i], t) {
                 out.extend(extra[i].take());
             }
@@ -1926,6 +1939,44 @@ fn in_zone(claim: Claim, l: &OcrLine) -> bool {
     }
 }
 
+/// The icon read in the row at this height.
+fn icon_at(icons: &[IconRead], y: f32) -> Option<&IconRead> {
+    icons.iter().filter(|i| (i.y - y).abs() < 0.008).min_by(|a, b| (a.y - y).abs().total_cmp(&(b.y - y).abs()))
+}
+
+/// The weapon icon of one killfeed entry, added up over the reads of its row.
+#[derive(Debug, Clone)]
+struct RowIcon {
+    /// The `Kill` it belongs to: its time and names as sent.
+    t: i64,
+    killer: String,
+    victim: String,
+    votes: Votes,
+    sent: Option<String>,
+    /// The row may be another kill's from here on.
+    closed: bool,
+}
+
+impl RowIcon {
+    fn new(t: i64, killer: &str, victim: &str) -> Self {
+        Self { t, killer: killer.into(), victim: victim.into(), votes: Votes::default(), sent: None, closed: false }
+    }
+
+    /// One more read. A signal when the answer changed.
+    fn read(&mut self, r: &IconRead) -> Option<Signal> {
+        if self.closed {
+            return None;
+        }
+        self.votes.add(r);
+        let weapon = self.votes.weapon().map(String::from);
+        if weapon == self.sent {
+            return None;
+        }
+        self.sent = weapon.clone();
+        Some(Signal::Weapon { t: self.t, killer: self.killer.clone(), victim: self.victim.clone(), weapon })
+    }
+}
+
 /// How many identical copies of one killfeed entry have been on screen at
 /// once. Two at once are two kills: an instantly revived player eliminated
 /// again by the same person (enemy revives never show in your killfeed).
@@ -2311,7 +2362,7 @@ mod tests {
         OcrLine::from_words(words)
     }
     fn obs(t: i64, region: &str, lines: Vec<OcrLine>) -> Observation {
-        Observation { t_ms: t, region: region.into(), lines }
+        Observation { t_ms: t, region: region.into(), lines, icons: Vec::new() }
     }
     fn det() -> Detector {
         Detector::new(HudProfile::default_profile(), "Ranger#1234")
@@ -2327,6 +2378,29 @@ mod tests {
         assert!(matches!(s.as_slice(), [Signal::InMatch { t: 1000, .. }]), "{s:?}");
         // rate limited
         assert!(d.feed(&obs(1500, "top", vec![line(vec![w("07:41", 0.48, 0.02, 0.04)])])).is_empty());
+    }
+
+    #[test]
+    fn a_rows_weapon_comes_after_its_kill() {
+        let mut d = Detector::new(HudProfile::default_profile(), "Ranger");
+        let read = |t, y: f32, icon: &str| {
+            let mut o = obs(t, "killfeed", vec![line(vec![w("Ranger", 0.75, y, 0.05), w(">", 0.83, y, 0.01), w("Victim99", 0.86, y, 0.07)])]);
+            // Names are only taken in their team's colour.
+            (o.lines[0].words[0].rgb, o.lines[0].words[2].rgb) = (Some([0, 133, 196]), Some([211, 62, 157]));
+            let cy = o.lines[0].cy();
+            o.icons = vec![IconRead { y: cy, best: vec![(icon.into(), 0.95)] }, IconRead { y: cy + 0.03, best: vec![("Sword".into(), 0.99)] }];
+            o
+        };
+        // The row moves down as another comes in above it.
+        let mut sigs = Vec::new();
+        for k in 0..8 {
+            sigs.extend(d.feed(&read(1_000 + k * 340, 0.05 + 0.03 * (k / 4) as f32, "AKM")));
+        }
+        let kill = sigs.iter().find_map(|s| match s { Signal::Kill { t, killer, victim, .. } => Some((*t, killer.clone(), victim.clone())), _ => None }).unwrap();
+        let weapons: Vec<_> = sigs.iter().filter_map(|s| match s { Signal::Weapon { t, killer, victim, weapon } => Some(((*t, killer.clone(), victim.clone()), weapon.clone())), _ => None }).collect();
+        assert_eq!(weapons, [(kill, Some("AKM".to_string()))]);
+        // Long gone, then a row between the same two: that may be another kill.
+        assert!(!(0..8).any(|k| d.feed(&read(9_000 + k * 340, 0.05, "Bow")).iter().any(|s| matches!(s, Signal::Weapon { .. }))));
     }
 
     #[test]
@@ -3095,7 +3169,7 @@ mod tests {
         let w = |t: &str, x: f32, y: f32, ww: f32, rgb: Option<[u8; 3]>| OcrWord { text: t.into(), x, y, w: ww, h: 0.014, rgb };
         let (blue, orange) = (Some([0, 133, 191]), Some([240, 110, 0]));
         let row = |y: f32| OcrLine::from_words(vec![w("El-Cascadero", 0.80, y, 0.05, blue), w(">", 0.86, y, 0.004, Some([200, 200, 200])), w("FrenchMandarin", 0.88, y, 0.06, orange)]);
-        let frame = |t: i64, rows: Vec<OcrLine>| Observation { t_ms: t, region: "killfeed".into(), lines: rows };
+        let frame = |t: i64, rows: Vec<OcrLine>| Observation { t_ms: t, region: "killfeed".into(), lines: rows, icons: Vec::new() };
         let mut d = Detector::new(HudProfile::default_profile(), "El-Cascadero");
         let mut sigs = Vec::new();
         sigs.extend(d.feed(&frame(1_000, vec![row(0.03)])));
@@ -3129,6 +3203,7 @@ mod tests {
                 OcrLine::from_words(vec![w(">", 0.882, 0.026, 0.004, Some([62, 82, 128])), w("El-Cascadero", 0.918, 0.024, 0.046, Some([0, 133, 191]))]),
                 OcrLine::from_words(vec![w("52m", 0.948, 0.039, 0.016, Some([241, 229, 0]))]),
             ],
+            icons: Vec::new(),
         };
         let mut d = Detector::new(HudProfile::default_profile(), "El-Cascadero");
         let mut sigs = Vec::new();

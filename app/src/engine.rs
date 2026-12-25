@@ -702,6 +702,7 @@ impl Engine {
                     detail: Some("Manual bookmark".into()),
                     raw_detail: None,
                     team: None,
+                    weapon: None,
                     source: Source::Manual,
                     confidence: 1.0,
                     status: crate::session::EventStatus::Confirmed,
@@ -1059,7 +1060,7 @@ fn spawn_ocr_thread(
                     let started = Instant::now();
                     crate::ocr::clear_prepared();
                     if let Ok(lines) = crate::ocr::recognize_region(&ocr, &profile, "perf", &r, &f.image) {
-                        let _ = tx.send((Observation { t_ms: t, region: "perf".into(), lines }, started.elapsed().as_secs_f32() * 1000.0));
+                        let _ = tx.send((Observation { t_ms: t, region: "perf".into(), lines, icons: Vec::new() }, started.elapsed().as_secs_f32() * 1000.0));
                     }
                     continue;
                 }
@@ -1079,11 +1080,11 @@ fn spawn_ocr_thread(
                     last_run.insert(name.clone(), t);
                     let started = Instant::now();
                     let _ = &anchors;
-                    let res = crate::ocr::recognize_region(&ocr, &profile, name, r, &frame);
+                    let res = crate::ocr::observe(&ocr, &profile, name, r, &frame, t);
                     match res {
-                        Ok(lines) => {
+                        Ok(o) => {
                             let ms = started.elapsed().as_secs_f32() * 1000.0;
-                            let _ = tx.send((Observation { t_ms: t, region: name.clone(), lines }, ms));
+                            let _ = tx.send((o, ms));
                         }
                         Err(e) => log::warn!("ocr {name}: {e:#}"),
                     }

@@ -7,6 +7,10 @@ and 1.0.0 is the first public release.
 
 ## Unreleased
 
+- The app reads the weapon or gadget of each elim from its icon in the kill feed, for new
+  matches. It's shown under your elims and deaths and in the full kill feed. An icon that
+  isn't clear, or one the app doesn't know, stays blank.
+- Highlights can show only the moments with one weapon, and Stats has a Weapons page.
 - Two elims seconds apart each keep their own player and team; the first could get the
   second one's. Saved matches are corrected the first time the app opens.
 - Scoreboards aren't ignored anymore in matches where the kill feed went unread for a

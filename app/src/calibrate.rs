@@ -170,6 +170,7 @@ pub fn recalibrate(m: &mut Match) {
                             detail: Some("Missed by screen detection; the scoreboard shows it happened in this window".into()),
                             raw_detail: None,
                             team: None,
+                            weapon: None,
                             source: Source::Scoreboard,
                             confidence: 0.5,
                             status: EventStatus::Inferred,
@@ -273,7 +274,7 @@ mod tests {
     use crate::types::ScoreRow;
 
     fn ev(id: u32, t: i64, kind: EventKind, conf: f32) -> Event {
-        Event { id, t_ms: t, kind, detail: None, raw_detail: None, team: None, source: Source::Killfeed, confidence: conf, status: EventStatus::Unverified, range_start_ms: None, user_locked: false, user_who: None }
+        Event { id, t_ms: t, kind, detail: None, raw_detail: None, team: None, source: Source::Killfeed, confidence: conf, status: EventStatus::Unverified, weapon: None, range_start_ms: None, user_locked: false, user_who: None }
     }
     fn sb(t: i64, e: i64, d: i64) -> ScoreSnapshot {
         ScoreSnapshot { t_ms: t, row: ScoreRow { elims: Some(e), deaths: Some(d), assists: Some(0), revives: Some(0), ..Default::default() }, rejected: false, final_screen: false }

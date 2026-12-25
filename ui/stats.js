@@ -1,6 +1,6 @@
 // The Stats pages: how you're doing over time, and your record by map, mode,
-// build, teammate and opponent. Every number opens the matches behind it.
-const STAT_CUTS = [["", "Overview"], ["rank", "Rank"], ["maps", "Maps"], ["modes", "Modes"], ["builds", "Builds"], ["teammates", "Teammates"], ["opponents", "Opponents"]];
+// build, weapon, teammate and opponent. Every number opens the matches behind it.
+const STAT_CUTS = [["", "Overview"], ["rank", "Rank"], ["maps", "Maps"], ["modes", "Modes"], ["builds", "Builds"], ["weapons", "Weapons"], ["teammates", "Teammates"], ["opponents", "Opponents"]];
 const statCuts = (on) => `<nav class="cuts" aria-label="Stats">${STAT_CUTS.map(([k, l]) => `<a href="#/stats${k ? "/" + k : ""}" class="${k === on ? "active" : ""}" ${k === on ? 'aria-current="page"' : ""}>${l}</a>`).join("")}</nav>`;
 const FEW = 5; // fewer matches than this say little about a win rate
 const DAY_MS = 24 * 3600e3;
@@ -196,6 +196,16 @@ function foeRows(list) {
   }
   return [...by.values()].filter((r) => r.e + r.d >= 3).sort((a, b) => b.e + b.d - (a.e + a.d) || b.e - a.e);
 }
+// Your elims with each weapon the kill feed showed. The matches behind one keep
+// only its moments, so a reel made from there is of that weapon.
+function armRows(list) {
+  const by = new Map();
+  for (const s of list) for (const [w, n] of Object.entries(s.company?.weapons || {})) {
+    const r = by.get(w) || { n: w, g: [], e: 0 };
+    r.g.push(withWeapon([s], w)[0]); r.e += n; by.set(w, r);
+  }
+  return [...by.values()].sort((a, b) => b.e - a.e || a.n.localeCompare(b.n));
+}
 const MOST_ROWS = 30;
 const recRow = (r, cells, few) => `<button class="rec ${few ? "few" : ""}" data-rec="${esc(r.n)}" aria-expanded="${statPick.open === r.n}"><b>${esc(r.n)}</b>${cells}</button>${statPick.open === r.n ? behind(r.g, r.n) : ""}`;
 function recordPage(cut, list) {
@@ -204,6 +214,14 @@ function recordPage(cut, list) {
     return `<h1>${nemesis ? `${esc(nemesis.n)} has your number` : "Your opponents"}</h1><p class="sub lead">Players you've met at least three times in a fight. The light mark is an even score.</p>
       ${rows.length ? `<div class="panel recs foes"><div class="rec rec-h"><span>Opponent</span><span>Your share of the fights</span><span>You got</span><span>Got you</span><span>Matches</span></div>
       ${rows.slice(0, MOST_ROWS).map((r) => recRow(r, `<span class="rec-bar"><i style="width:${(r.e / (r.e + r.d)) * 100}%"></i><u style="left:50%"></u></span><b>${r.e}</b><b>${r.d}</b><span>${r.g.length}</span>`)).join("")}</div>` : `<div class="empty">Nobody yet.</div>`}`;
+  }
+  if (cut === "weapons") {
+    const rows = armRows(list), known = rows.reduce((n, r) => n + r.e, 0), rest = Math.max(0, sumUp(list).elims - known), most = rows[0];
+    if (!most) return `<h1>Your weapons</h1><div class="empty">No weapons yet. The app reads them from the kill feed while it records.</div>`;
+    return `<h1>${rows[1]?.e === most.e ? "Your weapons" : `${esc(most.n)} gets you the most elims`}</h1><p class="sub lead">${plural(known, "elim")} with a known weapon.</p>
+      <div class="panel recs"><div class="rec rec-h"><span>Weapon</span><span>Share of these elims</span><span></span><span>Elims</span><span>Matches</span></div>
+      ${rows.slice(0, MOST_ROWS).map((r) => recRow(r, `<span class="rec-bar"><i style="width:${(r.e / known) * 100}%"></i></span><b>${pct(r.e / known)}</b><span>${r.e}</span><span>${r.g.length}</span>`)).join("")}
+      <p class="note">${rest ? `${plural(rest, "more elim has", "more elims have")} no weapon: the icon wasn't clear, or the match was recorded before the app read them. ` : ""}Mines of every kind count as one.</p></div>`;
   }
   const c = CUTS[cut] || CUTS.maps, rows = recordRows(cut in CUTS ? cut : "maps", list);
   const all = sumUp(list), avg = all.decided ? all.won / all.decided : null;
@@ -221,6 +239,6 @@ function wireRecords(list, cut, draw) {
     $$("[data-rec]").find((x) => x.dataset.rec === b.dataset.rec)?.focus();
   }));
   const box = $(".recs .behind"); if (!box) return;
-  const row = (cut === "opponents" ? foeRows(list) : recordRows(cut, list)).find((r) => r.n === statPick.open);
-  if (row) wireBehind(box, row.g, cut === "opponents" ? `Against ${row.n}` : CUTS[cut].reel(row.n));
+  const row = (cut === "opponents" ? foeRows(list) : cut === "weapons" ? armRows(list) : recordRows(cut, list)).find((r) => r.n === statPick.open);
+  if (row) wireBehind(box, row.g, cut === "opponents" ? `Against ${row.n}` : cut === "weapons" ? `Best with ${row.n}` : CUTS[cut].reel(row.n));
 }

@@ -32,6 +32,9 @@ pub struct KillRec {
     /// a real repeat (an instant revive and the same kill again), never a re-read.
     #[serde(default)]
     pub second: bool,
+    /// The weapon or gadget, from the row's icon. None: couldn't tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weapon: Option<String>,
     // ---- derived
     #[serde(default)]
     pub killer: Option<String>,
@@ -2152,7 +2155,7 @@ mod tests {
     }
 
     fn elim(id: u32, t: i64, read: &str) -> Event {
-        Event { id, t_ms: t, kind: EventKind::Elim, detail: Some(read.into()), raw_detail: None, team: None, source: Source::Killfeed, confidence: 0.8, status: EventStatus::Unverified, range_start_ms: None, user_locked: false, user_who: None }
+        Event { id, t_ms: t, kind: EventKind::Elim, detail: Some(read.into()), raw_detail: None, team: None, source: Source::Killfeed, confidence: 0.8, status: EventStatus::Unverified, weapon: None, range_start_ms: None, user_locked: false, user_who: None }
     }
 
     /// Real case (2026-12-24): two elims two seconds apart, one on each
@@ -2703,7 +2706,7 @@ mod tests {
         m.kills.push(kill(43_000, "FFOL", BLUE, "Cascadero", BLUE));
         m.kills.push(kill(49_000, "El-Cascadero", BLUE, "Bighole", BLUE));
         // A death, then picked up by a teammate whose name didn't read.
-        m.events.push(Event { id: 1, t_ms: 113_000, kind: EventKind::Death, detail: None, raw_detail: None, team: None, source: Source::Popup, confidence: 0.9, status: EventStatus::Confirmed, range_start_ms: None, user_locked: false, user_who: None });
+        m.events.push(Event { id: 1, t_ms: 113_000, kind: EventKind::Death, detail: None, raw_detail: None, team: None, source: Source::Popup, confidence: 0.9, status: EventStatus::Confirmed, weapon: None, range_start_ms: None, user_locked: false, user_who: None });
         m.kills.push(kill(119_000, "sca", BLUE, "scader", BLUE));
         rebuild(&mut m, "El-Cascadero");
         let shown: Vec<(i64, &str, &str)> = m.kills.iter().filter(|k| !k.duplicate).map(|k| (k.t_ms, k.killer.as_deref().unwrap_or(""), k.victim.as_deref().unwrap_or(""))).collect();
@@ -2719,9 +2722,9 @@ mod tests {
         // kill, not a revive. A later pick-up by the same teammate still is.
         let mut m = base();
         m.roster_reads.push(scoreboard_read(1_000));
-        m.events.push(Event { id: 1, t_ms: 100_000, kind: EventKind::Death, detail: Some("BIGHOLE".into()), raw_detail: Some("BIGHOLE".into()), team: None, source: Source::DeathScreen, confidence: 0.8, status: EventStatus::Confirmed, range_start_ms: None, user_locked: false, user_who: None });
+        m.events.push(Event { id: 1, t_ms: 100_000, kind: EventKind::Death, detail: Some("BIGHOLE".into()), raw_detail: Some("BIGHOLE".into()), team: None, source: Source::DeathScreen, confidence: 0.8, status: EventStatus::Confirmed, weapon: None, range_start_ms: None, user_locked: false, user_who: None });
         m.kills.push(kill(101_000, "Bighole", BLUE, "El-Cascadero", BLUE));
-        m.events.push(Event { id: 2, t_ms: 200_000, kind: EventKind::Death, detail: None, raw_detail: None, team: None, source: Source::Popup, confidence: 0.9, status: EventStatus::Confirmed, range_start_ms: None, user_locked: false, user_who: None });
+        m.events.push(Event { id: 2, t_ms: 200_000, kind: EventKind::Death, detail: None, raw_detail: None, team: None, source: Source::Popup, confidence: 0.9, status: EventStatus::Confirmed, weapon: None, range_start_ms: None, user_locked: false, user_who: None });
         m.kills.push(kill(208_000, "Bighole", BLUE, "El-Cascadero", BLUE));
         rebuild(&mut m, "El-Cascadero");
         let tk = m.kills.iter().find(|k| k.t_ms == 101_000).unwrap();
@@ -2773,7 +2776,7 @@ mod tests {
     fn popup_elim_gets_victim_from_killfeed() {
         let mut m = base();
         m.roster_reads.push(scoreboard_read(1_000));
-        m.events.push(Event { id: 1, t_ms: 50_000, kind: EventKind::Elim, detail: None, raw_detail: None, team: None, source: Source::Popup, confidence: 0.7, status: EventStatus::Unverified, range_start_ms: None, user_locked: false, user_who: None });
+        m.events.push(Event { id: 1, t_ms: 50_000, kind: EventKind::Elim, detail: None, raw_detail: None, team: None, source: Source::Popup, confidence: 0.7, status: EventStatus::Unverified, weapon: None, range_start_ms: None, user_locked: false, user_who: None });
         m.kills.push(kill(52_000, "El-Cascadero", BLUE, "Lucky_7", ORANGE));
         rebuild(&mut m, "El-Cascadero");
         assert_eq!(m.events[0].detail.as_deref(), Some("Lucky_7"));
@@ -2815,7 +2818,7 @@ mod tests {
     fn a_name_given_by_hand_stands() {
         let mut m = base();
         m.roster_reads.push(scoreboard_read(1_000));
-        m.events.push(Event { id: 1, t_ms: 50_000, kind: EventKind::Elim, detail: None, raw_detail: None, team: None, source: Source::Popup, confidence: 0.7, status: EventStatus::Unverified, range_start_ms: None, user_locked: true, user_who: Some("ICEBEAR".into()) });
+        m.events.push(Event { id: 1, t_ms: 50_000, kind: EventKind::Elim, detail: None, raw_detail: None, team: None, source: Source::Popup, confidence: 0.7, status: EventStatus::Unverified, weapon: None, range_start_ms: None, user_locked: true, user_who: Some("ICEBEAR".into()) });
         m.kills.push(kill(52_000, "El-Cascadero", BLUE, "Lucky_7", ORANGE));
         rebuild(&mut m, "El-Cascadero");
         assert_eq!((m.events[0].detail.as_deref(), m.events[0].team.as_deref()), (Some("ICEBEAR"), Some("pink")));

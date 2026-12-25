@@ -278,7 +278,7 @@ pub fn read_results(s: &Session, chunk_path: &dyn Fn(&str) -> PathBuf, stop: &dy
                 let raw = std::sync::Arc::new(crate::ocr::Image { width: w as u32, height: h as u32, bgra: px });
                 let img = crate::ocr::prepare(&raw, &crate::layout::current());
                 let lines = crate::ocr::recognize_region(&ocr, &prof, &name, &def, &img)?;
-                let sigs = det.feed(&crate::types::Observation { t_ms: t, region: name.clone(), lines });
+                let sigs = det.feed(&crate::types::Observation { t_ms: t, region: name.clone(), lines, icons: Vec::new() });
                 out.extend(sigs.into_iter().filter(|s| matches!(s, Signal::Placement { .. } | Signal::RsUpdate { .. } | Signal::FinalStats { .. })));
             }
             t += RESULTS_STEP_MS;
