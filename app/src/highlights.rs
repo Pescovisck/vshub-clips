@@ -121,10 +121,12 @@ fn times(events: &[&Event]) -> Vec<i64> {
 }
 
 /// Teams your team finished off that the kill feed says went down. One worked
-/// out only from who seemed to be dead can be wrong.
+/// out only from who seemed to be dead can be wrong. In order.
 fn wipes(m: &Match) -> Vec<&LobbyEvent> {
     let said = |w: &LobbyEvent| m.kills.iter().any(|k| k.team_wipe && (k.t_ms - w.t_ms).abs() <= WIPE_ROW);
-    m.lobby.events.iter().filter(|w| w.kind == LobbyEventKind::Wipe && w.by_team.as_deref() == Some(OWN_SLOT) && said(w)).collect()
+    let mut v: Vec<_> = m.lobby.events.iter().filter(|w| w.kind == LobbyEventKind::Wipe && w.by_team.as_deref() == Some(OWN_SLOT) && said(w)).collect();
+    v.sort_by_key(|w| w.t_ms);
+    v
 }
 
 fn of_match(m: &Match) -> Vec<Moment> {
@@ -134,25 +136,35 @@ fn of_match(m: &Match) -> Vec<Moment> {
         v
     };
     let (elims, deaths, revives) = (of(EventKind::Elim), of(EventKind::Death), of(EventKind::Revive));
-    let wipes = wipes(m);
     let mut found = Vec::new();
 
-    // The wipe is read from the same kill feed line as its last elim.
-    let of_wipe = |w: &LobbyEvent| -> Vec<&Event> { elims.iter().copied().filter(|e| e.team.is_some() && e.team == w.team && (w.t_ms - WIPE_BEFORE..=w.t_ms + 1_000).contains(&e.t_ms)).collect() };
+    // Your elims in each wipe, which is read from the same kill feed line as
+    // its last one. An elim counts for the first wipe after it only.
+    let mut taken: Vec<&Event> = Vec::new();
+    let mut of_wipes: Vec<(&LobbyEvent, Vec<&Event>)> = Vec::new();
+    for w in wipes(m) {
+        let mine: Vec<&Event> = elims
+            .iter()
+            .copied()
+            .filter(|e| e.team.is_some() && e.team == w.team && (w.t_ms - WIPE_BEFORE..=w.t_ms + 1_000).contains(&e.t_ms))
+            .filter(|e| !taken.iter().any(|t| std::ptr::eq(*t, *e)))
+            .collect();
+        taken.extend(&mine);
+        of_wipes.push((w, mine));
+    }
 
     for r in runs(&elims, ELIM_GAP).into_iter().filter(|r| r.len() >= 2) {
         let n = r.len();
         let mut x = moment(MomentKind::Elims, n, times(&r), [0, 0, 40, 70, 90][n.min(4)] + 15 * n.saturating_sub(4) as u32);
         // Teams finished off along the way with one elim each; with more it's
         // a moment of its own.
-        x.wipes = wipes.iter().filter(|w| (r[0].t_ms - 1_000..=r[n - 1].t_ms + 1_000).contains(&w.t_ms) && of_wipe(w).len() == 1).count() as u32;
+        x.wipes = of_wipes.iter().filter(|(w, mine)| mine.len() == 1 && (r[0].t_ms - 1_000..=r[n - 1].t_ms + 1_000).contains(&w.t_ms)).count() as u32;
         x.score += 20 * x.wipes;
         found.push(x);
     }
-    for w in &wipes {
-        let mine = of_wipe(w);
+    for (w, mine) in &of_wipes {
         if mine.len() >= 2 {
-            let mut x = moment(MomentKind::TeamWipe, mine.len(), mine.iter().map(|e| e.t_ms).collect(), 60 + 20 * mine.len() as u32);
+            let mut x = moment(MomentKind::TeamWipe, mine.len(), times(mine), 60 + 20 * mine.len() as u32);
             // Someone else may have had the last one.
             x.to_ms = x.to_ms.max(w.t_ms + TAIL);
             x.wipes = 1;
@@ -207,10 +219,9 @@ fn joined(mut found: Vec<Moment>) -> Vec<Moment> {
             a.score += m.score / 2;
         }
         if m.kind == MomentKind::TeamWipe && a.kind == m.kind {
-            // One team after another: every elim of both counts once.
+            // One team after another.
             a.at.extend(&m.at);
             a.at.sort();
-            a.at.dedup();
             a.count = a.at.len() as u32;
             a.span_ms = a.at[a.at.len() - 1] - a.at[0];
             a.wipes += 1;
@@ -327,6 +338,9 @@ mod tests {
         let m = find(&game(events, &[(107_000, "pink", "blue"), (122_000, "orange", "blue")], None));
         assert_eq!(m.len(), 1, "{m:?}");
         assert_eq!((m[0].kind, m[0].wipes, m[0].count, m[0].span_ms, m[0].to_ms), (MomentKind::TeamWipe, 2, 4, 21_000, 126_000));
+        // Two at the same moment, then a teammate finishes the same team again.
+        let m = find(&game(vec![elim(100_000, "A", "pink"), elim(100_000, "B", "pink")], &[(100_000, "pink", "blue"), (137_000, "pink", "blue")], None));
+        assert_eq!((m.len(), m[0].kind, m[0].wipes, m[0].count, m[0].to_ms), (1, MomentKind::TeamWipe, 1, 2, 104_000));
         // One elim on each of two teams that went down.
         let last = |w| find(&game(vec![elim(100_000, "A", "pink"), elim(103_700, "C", "orange")], w, None))[0].clone();
         let (with, without) = (last(&[(100_000, "pink", "blue"), (103_700, "orange", "blue")]), last(&[]));

@@ -786,8 +786,17 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
             let t = n.trim();
             t.get(..4).filter(|p| p.eq_ignore_ascii_case("THE ")).map(|_| t[4..].to_string()).unwrap_or_else(|| t.to_string())
         };
-        if let Some((_, slot)) = team_labels.iter().find(|(n, _)| name_similarity(n, s) >= 0.6 || (s.chars().filter(|c| c.is_alphabetic()).count() >= 5 && name_similarity(&bare(n), s) >= 0.75)) {
-            return Some(*slot);
+        // The most alike of them: two teams' names can be close ("The
+        // Powerhouses", "The Overdogs").
+        let letters = s.chars().filter(|c| c.is_alphabetic()).count();
+        let like = |n: &str| {
+            let (whole, short) = (name_similarity(n, s), name_similarity(&bare(n), s));
+            let short = if letters >= 5 && short >= 0.75 { short } else { 0.0 };
+            if whole >= 0.6 { whole.max(short) } else { short }
+        };
+        let best = team_labels.iter().map(|(n, slot)| (like(n), *slot)).filter(|(l, _)| *l > 0.0).max_by(|a, b| a.0.total_cmp(&b.0).then(a.1.is_some().cmp(&b.1.is_some())));
+        if let Some((_, slot)) = best {
+            return Some(slot);
         }
         if u.starts_with("THE ") || u.starts_with("TE ") || u.starts_with("HE ") {
             return Some(None);
@@ -801,10 +810,8 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
         k.team_wipe = false;
         k.duplicate = false;
         if let (Some(ks), Some(vs)) = (is_team_name(&k.killer_raw), is_team_name(&k.victim_raw)) {
-            // The row's own colours, as for any other row; names are read
-            // less surely, and two teams' can be alike.
-            let by = k.killer_rgb.and_then(slot_of).or(ks).map(String::from);
-            let team = k.victim_rgb.and_then(slot_of).or(vs).map(String::from);
+            let by = ks.map(String::from).or_else(|| k.killer_rgb.and_then(slot_of).map(String::from));
+            let team = vs.map(String::from).or_else(|| k.victim_rgb.and_then(slot_of).map(String::from));
             team_wipes.push((k.t_ms, team, by));
             k.team_wipe = true;
         }
@@ -2749,6 +2756,22 @@ mod tests {
         let w: Vec<&LobbyEvent> = m.lobby.events.iter().filter(|e| e.kind == LobbyEventKind::Wipe).collect();
         assert_eq!(w.len(), 1);
         assert_eq!((w[0].team.as_deref(), w[0].by_team.as_deref()), (Some("pink"), Some("blue")));
+    }
+
+    #[test]
+    fn a_wipe_row_goes_to_the_team_named_most_alike() {
+        let mut m = base();
+        let mut r = scoreboard_read(1_000);
+        r.teams = vec![
+            RosterTeam { name: Some("The Powerhouses".into()), rgb: Some([240, 110, 0]), cash: Some(0) },
+            RosterTeam { name: Some("The Jet Setters".into()), rgb: Some([21, 146, 191]), cash: Some(0) },
+            RosterTeam { name: Some("The Overdogs".into()), rgb: Some([211, 62, 157]), cash: Some(0) },
+        ];
+        m.roster_reads.push(r);
+        m.kills.push(kill(50_000, "The Jet Setters", BLUE, "The Overdogs", ORANGE));
+        rebuild(&mut m, "El-Cascadero");
+        let w = m.lobby.events.iter().find(|e| e.kind == LobbyEventKind::Wipe).unwrap();
+        assert_eq!((w.team.as_deref(), w.by_team.as_deref()), (Some("pink"), Some("blue")));
     }
 
     #[test]
