@@ -134,12 +134,13 @@ float4 ps(V i) : SV_Target {
 }
 
 // Transitions: `p` goes from 0 (all of the clip before) to 1 (all of the next).
-cbuffer J : register(b1) { float kind; float p; float way; float aspect; };
+// Only `area` moves; `edge` is a pixel of it.
+cbuffer J : register(b1) { float kind; float p; float way; float aspect; float4 area; float2 edge; float2 spare; };
 Texture2D before : register(t0);
 Texture2D after : register(t1);
 
 // Past an edge the picture goes on mirrored, so there's never an empty corner.
-float2 mirrored(float2 u) { return 1 - abs(1 - fmod(abs(u), 2)); }
+float2 mirrored(float2 u) { return area.xy + clamp(1 - abs(1 - fmod(abs(u), 2)), edge, 1 - edge) * area.zw; }
 float3 from_before(float2 u) { return before.SampleLevel(smp, mirrored(u), 0).rgb; }
 float3 from_after(float2 u) { return after.SampleLevel(smp, mirrored(u), 0).rgb; }
 float hash(float2 v) { return frac(sin(dot(v, float2(12.9898, 78.233))) * 43758.5453); }
@@ -151,13 +152,17 @@ float4 join(V i) : SV_Target {
     float speed = 30 * p * p * (1 - p) * (1 - p);
     // Taps start a little apart from pixel to pixel: grain instead of steps.
     float grain = hash(i.pos.xy) - 0.5;
+    float2 uv = (i.uv - area.xy) / area.zw;
+    if (any(uv < 0) || any(uv > 1)) {
+        return float4(lerp(before.SampleLevel(smp, i.uv, 0).rgb, after.SampleLevel(smp, i.uv, 0).rgb, smoothstep(0.4, 0.6, p)), 1);
+    }
     float3 sum = 0;
     if (kind < 1.5) {
         // Whip and swipe: the two pictures side by side, blurred by the motion.
         float2 along = kind < 0.5 ? float2(1, 0) : float2(0, 1);
         [loop] for (int n = 0; n < TAPS; n++) {
             float at = q + ((n + 0.5 + grain) / TAPS - 0.5) * speed * 0.13;
-            float2 u = i.uv + along * way * at;
+            float2 u = uv + along * way * at;
             float x = dot(u, along) * way + (way < 0 ? 1 : 0);
             sum += x < 1 ? from_before(u) : from_after(u - along * way);
         }
@@ -167,7 +172,7 @@ float4 join(V i) : SV_Target {
         // Zoom and spin, around the middle.
         bool turn = kind > 2.5;
         float mixed = smoothstep(0.4, 0.6, p);
-        float2 c = (i.uv - 0.5) * float2(aspect, 1);
+        float2 c = (uv - 0.5) * float2(aspect, 1);
         [loop] for (int m = 0; m < TAPS; m++) {
             float at = q + ((m + 0.5 + grain) / TAPS - 0.5) * speed * 0.13;
             float2 a, b;
@@ -191,18 +196,18 @@ float4 join(V i) : SV_Target {
         float d = p - 0.4;
         float light = 0.8 * exp(-d * d / (d < 0 ? 0.012 : 0.05));
         light *= smoothstep(0, 0.1, p) * smoothstep(1, 0.8, p);
-        float2 u = (i.uv - 0.5) * (1 - 0.06 * (1 - p) * smoothstep(0.3, 0.5, p)) + 0.5;
-        float3 c = lerp(from_before(i.uv), from_after(u), smoothstep(0.3, 0.5, p));
+        float2 u = (uv - 0.5) * (1 - 0.06 * (1 - p) * smoothstep(0.3, 0.5, p)) + 0.5;
+        float3 c = lerp(from_before(uv), from_after(u), smoothstep(0.3, 0.5, p));
         return float4(c + (1 - c) * light, 1);
     }
     // Glitch: each band changes over once, at its own time.
     float beat = floor(p * 10);
     float amount = sin(3.14159 * p);
-    float band = floor(i.uv.y * 9) + floor(frac(i.uv.y * 9) * 3) * 0.31 * floor(hash(float2(floor(i.uv.y * 9), 3)) * 2);
+    float band = floor(uv.y * 9) + floor(frac(uv.y * 9) * 3) * 0.31 * floor(hash(float2(floor(uv.y * 9), 3)) * 2);
     float aside = (hash(float2(band, beat)) - 0.5) * (hash(float2(band, beat + 40)) > 0.45 ? 1 : 0) * amount * 0.3;
     float split = 0.014 * amount * way;
     bool next = hash(float2(band, 11)) * 0.6 + 0.2 < p;
-    float2 u = i.uv + float2(aside, 0);
+    float2 u = uv + float2(aside, 0);
     float2 s = float2(split, 0);
     if (next) {
         return float4(from_after(u + s).r, from_after(u).g, from_after(u - s).b, 1);
@@ -217,6 +222,9 @@ struct JoinConsts {
     p: f32,
     way: f32,
     aspect: f32,
+    area: Rect4,
+    edge: [f32; 2],
+    unused: [f32; 2],
 }
 
 #[repr(C)]
@@ -465,10 +473,11 @@ impl Card {
     }
 
     /// Draws a transition between the two sides, `p` (0..1) of the way, and the
-    /// last `steady` layers of the scene over it.
-    unsafe fn draw_join(&self, join: &Join, p: f32, scene: &Scene, steady: usize) {
+    /// last `steady` layers of the scene over it. Only `area` of them moves.
+    unsafe fn draw_join(&self, join: &Join, p: f32, area: &Rect, scene: &Scene, steady: usize) {
         unsafe {
-            let c = JoinConsts { kind: join.kind as u32 as f32, p: p.clamp(0.0, 1.0), way: join.way, aspect: scene.width as f32 / scene.height as f32 };
+            let (w, h) = (area.w * scene.width as f32, area.h * scene.height as f32);
+            let c = JoinConsts { kind: join.kind as u32 as f32, p: p.clamp(0.0, 1.0), way: join.way, aspect: w / h, area: rect4(area), edge: [1.0 / w, 1.0 / h], unused: [0.0; 2] };
             self.ctx.UpdateSubresource(&self.join_consts, 0, None, &c as *const JoinConsts as _, 0, 0);
             let whole = Consts { place: rect4(&Rect::FULL), crop: rect4(&Rect::FULL), opacity: 1.0, solid: 1.0, unused: [0.0; 2] };
             self.ctx.UpdateSubresource(&self.consts, 0, None, &whole as *const Consts as _, 0, 0);
@@ -964,6 +973,25 @@ fn steady_layers(a: &Scene, b: &Scene, pictures: &[Image]) -> usize {
     a.layers.iter().rev().zip(b.layers.iter().rev()).take_while(|(x, y)| same(x, y)).count()
 }
 
+/// The part of the video a transition moves: where the footage is, and what
+/// isn't the same behind or in front of it. The empty places left for a title
+/// or a banner would show up as bars in the middle of the picture.
+fn moving_area(a: &Scene, b: &Scene, steady: usize) -> Rect {
+    let place = |l: &Layer| match l {
+        Layer::Video { place, .. } | Layer::Picture { place, .. } => *place,
+    };
+    let (mut x0, mut y0, mut x1, mut y1) = (1.0f32, 1.0f32, 0.0f32, 0.0f32);
+    for s in [a, b] {
+        let shown = &s.layers[..s.layers.len() - steady];
+        for l in shown.iter().skip_while(|l| matches!(l, Layer::Picture { .. })) {
+            let p = place(l);
+            (x0, y0) = (x0.min(p.x.max(0.0)), y0.min(p.y.max(0.0)));
+            (x1, y1) = (x1.max((p.x + p.w).min(1.0)), y1.max((p.y + p.h).min(1.0)));
+        }
+    }
+    if x1 - x0 > 0.05 && y1 - y0 > 0.05 { Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } } else { Rect::FULL }
+}
+
 fn make(hardware: bool, shots: &[Shot], joins: &[usize], pictures: &[Image], tmp: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
     let mut ends = Vec::new();
     let mut stretches = Vec::new();
@@ -998,6 +1026,7 @@ fn make(hardware: bool, shots: &[Shot], joins: &[usize], pictures: &[Image], tmp
             offset = end;
             // The transition into the next shot: how, when, and what's in front of it.
             let join = joins.get(i + 1).copied().flatten().map(|j| (j, end - j.len, steady_layers(now.scene, shots[i + 1].1, pictures)));
+            let area = join.map_or(Rect::FULL, |(_, _, steady)| moving_area(now.scene, shots[i + 1].1, steady));
             // Has the next shot shown anything yet?
             let mut arrived = false;
             while let Some((t, dur, s)) = now.next()? {
@@ -1020,9 +1049,9 @@ fn make(hardware: bool, shots: &[Shot], joins: &[usize], pictures: &[Image], tmp
                             arrived = true;
                         }
                         if arrived {
-                            card.draw_join(j, (t + dur / 2 - start) as f32 / j.len as f32, next.scene, *steady);
+                            card.draw_join(j, (t + dur / 2 - start) as f32 / j.len as f32, &area, next.scene, *steady);
                         } else {
-                            card.draw_join(j, 0.0, now.scene, *steady);
+                            card.draw_join(j, 0.0, &area, now.scene, *steady);
                         }
                     }
                     _ => card.draw(now.scene),
@@ -1260,5 +1289,55 @@ mod tests {
             assert!(f.bgra[o + 2] > 235 && f.bgra[o] < 20, "at {ms} ms: {:?}", &f.bgra[o..o + 3]);
         }
         let _ = std::fs::remove_file(&out);
+    }
+
+    /// A title and a banner leave empty places in the layout. No look may drag
+    /// those over the footage.
+    #[test]
+    fn transitions_stay_inside_the_footage() {
+        let white = || Image { width: 2, height: 2, bgra: [255; 4].repeat(4) };
+        let bar = |y| Layer::Picture { index: 0, place: Rect { x: 0.0, y, w: 1.0, h: 0.2 }, opacity: 1.0 };
+        let mid = Rect { x: 0.0, y: 0.2, w: 1.0, h: 0.6 };
+        // The footage is all red here, the background green.
+        let red = Image { width: 2, height: 2, bgra: [0, 0, 255, 255].repeat(4) };
+        let scene = Scene {
+            width: 180,
+            height: 320,
+            background: [0, 255, 0],
+            layers: vec![Layer::Video { crop: Rect::FULL, place: mid }, Layer::Picture { index: 1, place: mid, opacity: 1.0 }, bar(0.0), bar(0.8)],
+        };
+        let area = moving_area(&scene, &scene, 2);
+        assert!(area.x == 0.0 && area.w == 1.0 && (area.y - 0.2).abs() < 1e-4 && (area.h - 0.6).abs() < 1e-4, "{area:?}");
+        unsafe {
+            let mut card = Card::new(false, &scene, &[white(), red]).unwrap();
+            let mut d = texture_desc(180, 320, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_FLAG(0));
+            d.Usage = D3D11_USAGE_STAGING;
+            d.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            let mut copy = None;
+            card.device.CreateTexture2D(&d, None, Some(&mut copy)).unwrap();
+            let copy = copy.unwrap();
+            card.draw_side(0, &scene, 2).unwrap();
+            card.draw_side(1, &scene, 2).unwrap();
+            use crate::transition::Kind::*;
+            for kind in [Whip, Swipe, Zoom, Spin, Flash, Glitch] {
+                for way in [1.0, -1.0] {
+                    for p in [0.0, 0.2, 0.35, 0.5, 0.65, 0.8, 1.0] {
+                        card.draw_join(&Join { kind, len: 1, way }, p, &area, &scene, 2);
+                        card.ctx.CopyResource(&copy, &card.target);
+                        let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+                        card.ctx.Map(&copy, 0, D3D11_MAP_READ, 0, Some(&mut m)).unwrap();
+                        let at = |x: usize, y: usize| std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize + x * 4), 4);
+                        for y in 0..320 {
+                            for x in [0, 1, 45, 90, 135, 179] {
+                                let (b, g, r) = (at(x, y)[0], at(x, y)[1], at(x, y)[2]);
+                                let good = if (66..254).contains(&y) { r > 250 && g.abs_diff(b) < 6 } else if !(62..258).contains(&y) { r == 255 && g == 255 && b == 255 } else { true };
+                                assert!(good, "{kind:?} {way} at {p}: {:?} at {x},{y}", (r, g, b));
+                            }
+                        }
+                        card.ctx.Unmap(&copy, 0);
+                    }
+                }
+            }
+        }
     }
 }
