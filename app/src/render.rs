@@ -922,14 +922,14 @@ mod tests {
         covered.layers.push(Layer::Picture { index: 0, place: Rect::FULL, opacity: 1.0 });
         let out = temp("ways");
         make(false, &[(part(1, 0, Some(500)), &plain), (part(1, 0, Some(500)), &covered)], &[red], &out, &mut |_| {}, &|| false).unwrap();
-        // The middle: blue in the footage, red under the picture.
+        // Inside the fourth bar: blue in the footage, red under the picture.
         let px = |ms| {
             let f = frame(&out, ms);
-            let o = ((f.height / 2 * f.width + f.width / 2) * 4) as usize;
+            let o = ((f.height * 3 / 4 * f.width + f.width * 9 / 16) * 4) as usize;
             [f.bgra[o + 2], f.bgra[o + 1], f.bgra[o]]
         };
         let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) <= 20);
-        assert!(near(px(100), [5, 0, 254]), "{:?}", px(100));
+        assert!(near(px(100), [0, 0, 255]), "{:?}", px(100));
         assert!(near(px(700), [255, 0, 0]), "{:?}", px(700));
         let sizes = render(&[(part(1, 0, None), &plain), (part(1, 0, None), &Scene::plain(320, 180))], &[], &out, &mut |_| {}, &|| false);
         assert!(sizes.is_err());
