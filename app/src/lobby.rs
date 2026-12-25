@@ -242,6 +242,17 @@ fn plays_red(m: &Match) -> bool {
 
 pub const DEAD_MS: i64 = 25_000;
 
+/// Does what was read name one of your teammates?
+pub(crate) fn names_teammate(players: &[LobbyPlayer], raw: &str) -> bool {
+    let words: Vec<&str> = raw.split_whitespace().filter(|w| !crate::text::is_distance(w)).collect();
+    players.iter().filter(|p| p.team.as_deref() == Some(OWN_SLOT) && !p.is_player).any(|p| {
+        (0..words.len()).any(|k| {
+            let c = words[k..].join(" ");
+            std::iter::once(&p.name).chain(p.aliases.iter()).any(|a| name_similarity(a, &c) >= 0.75)
+        })
+    })
+}
+
 struct Builder {
     players: Vec<LobbyPlayer>,
     votes: Vec<BTreeMap<String, f32>>,
@@ -1365,9 +1376,13 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
         }
     };
 
-    let my_deaths: Vec<i64> = m.events.iter().filter(|e| e.kind == EventKind::Death && !matches!(e.status, crate::session::EventStatus::Removed | crate::session::EventStatus::Duplicate | crate::session::EventStatus::Misread)).map(|e| e.t_ms).collect();
+    // A death known only from a row of a teammate and you is their revive of
+    // you, misread (`session::reconcile_with_killfeed`): it can't back up that
+    // same row as a team kill.
+    let from_revive = |e: &crate::session::Event| e.source == crate::types::Source::Killfeed && !e.user_locked && e.raw_detail.as_deref().or(e.detail.as_deref()).is_some_and(|r| names_teammate(&players, r));
+    let my_deaths: Vec<i64> = m.events.iter().filter(|e| e.kind == EventKind::Death && !matches!(e.status, crate::session::EventStatus::Removed | crate::session::EventStatus::Duplicate | crate::session::EventStatus::Misread) && !from_revive(e)).map(|e| e.t_ms).collect();
     // Deaths seen as they happened (not a scoreboard's "somewhere in here").
-    let seen_deaths: Vec<i64> = m.events.iter().filter(|e| e.kind == EventKind::Death && matches!(e.status, crate::session::EventStatus::Confirmed | crate::session::EventStatus::Unverified)).map(|e| e.t_ms).collect();
+    let seen_deaths: Vec<i64> = m.events.iter().filter(|e| e.kind == EventKind::Death && matches!(e.status, crate::session::EventStatus::Confirmed | crate::session::EventStatus::Unverified) && !from_revive(e)).map(|e| e.t_ms).collect();
     // Resolve kills.
     for k in m.kills.iter_mut().filter(|k| !k.team_wipe) {
         let selfish = k.killer_raw.trim().is_empty();
@@ -2167,6 +2182,23 @@ mod tests {
         rebuild(&mut m, "El-Cascadero");
         assert_eq!(m.events[0].detail.as_deref().map(str::to_uppercase).as_deref(), Some("ICEBEAR"), "{:?}", m.events[0]);
         assert_eq!(m.events[1].detail.as_deref(), Some("Lucky_7"));
+    }
+
+    /// Real case (2026-12-22): a teammate's revive of you, also read as a
+    /// death by their hand. The false death must not make it a team kill.
+    #[test]
+    fn a_revive_misread_as_a_death_is_no_team_kill() {
+        let mut m = base();
+        m.roster_reads.push(scoreboard_read(5_000));
+        let death = |source| Event { kind: EventKind::Death, source, ..elim(1, 100_500, "BIGHOLE") };
+        m.kills.push(kill(100_000, "BigHole", BLUE, "El-Cascadero", BLUE));
+        m.events = vec![death(Source::Killfeed)];
+        rebuild(&mut m, "El-Cascadero");
+        assert!(m.kills[0].revive && !m.kills[0].team_kill, "{:?}", m.kills[0]);
+        // The death screen saw it: a real one.
+        m.events = vec![death(Source::DeathScreen)];
+        rebuild(&mut m, "El-Cascadero");
+        assert!(m.kills[0].team_kill, "{:?}", m.kills[0]);
     }
 
     #[test]

@@ -1588,15 +1588,7 @@ fn reconcile_with_killfeed(m: &mut Match, next_id: &mut u32, player_name: &str) 
     // their revive with the colours misread (a "30m" marker's yellow taken
     // for theirs). The death screen is different: you did die, only the
     // killer's name was misread.
-    let teammate_in = |raw: &str| {
-        let words: Vec<&str> = raw.split_whitespace().filter(|w| !crate::text::is_distance(w)).collect();
-        m.lobby.players.iter().filter(|p| p.team.as_deref() == Some(lobby::OWN_SLOT) && !p.is_player).any(|p| {
-            (0..words.len()).any(|k| {
-                let c = words[k..].join(" ");
-                std::iter::once(&p.name).chain(p.aliases.iter()).any(|a| name_similarity(a, &c) >= 0.75)
-            })
-        })
-    };
+    let teammate_in = |raw: &str| lobby::names_teammate(&m.lobby.players, raw);
     let mut misread: Vec<usize> = Vec::new();
     for (i, e) in m.events.iter().enumerate() {
         if e.kind == EventKind::Death && live(e) && !e.user_locked && e.source == Source::Killfeed && !e.detail.as_deref().is_some_and(enemy) && e.raw_detail.as_deref().is_some_and(teammate_in) {
