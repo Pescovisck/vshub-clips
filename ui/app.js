@@ -2521,11 +2521,11 @@ async function renderSettings() {
     $("#f-uhrs").textContent = `≈ ${Math.floor(cap / gb)} h at ${QUALITIES.find((x) => x[0] === quality)?.[1] || ""}`;
   };
   $("#f-cap").addEventListener("input", usage); usage();
-  $("#open-dir").onclick = () => invoke("open_path", { path: $("#f-dir").value });
+  $("#open-dir").onclick = () => invoke("open_path", { path: $("#f-dir").value.trim() }).catch((e) => toast(esc(e)));
 
   // Advanced.
   $("#adv-disc").onclick = () => { const o = $("#adv").hidden; $("#adv").hidden = !o; $("#adv-disc").setAttribute("aria-expanded", String(o)); $("#adv-l").textContent = o ? "Hide" : "Show"; spy(); };
-  $("#open-cfg").onclick = () => invoke("open_config_dir");
+  $("#open-cfg").onclick = () => invoke("open_config_dir").catch((e) => toast(esc(e)));
   $("#run-overhead").onclick = async () => {
     try { await invoke("start_overhead_test"); toast("Measuring overhead for the next 11 minutes."); } catch (err) { toast(esc(err)); }
   };
@@ -2687,7 +2687,7 @@ async function boot() {
     if (ev.path) {
       toast(`${ev.clip && !made?.reel ? "Clip" : "Video"} saved. ${ev.clip ? '<a class="btn small primary" href="#/highlights">See your clips</a> ' : ""}${ev.clip && state.yt ? `<button class="btn small" id="export-yt">Publish to YouTube</button>` : `<button class="btn small ${ev.clip ? "" : "primary"}" id="export-show">Show in folder</button>`}`, 15000);
       if (ev.clip) loadClips();
-      const b = $("#export-show"); if (b) b.onclick = () => invoke("reveal_file", { path: ev.path });
+      const b = $("#export-show"); if (b) b.onclick = () => invoke("reveal_file", { path: ev.path }).catch((e) => toast(esc(e)));
       const y = $("#export-yt"); if (y) y.onclick = async () => {
         const c = ((await invoke("list_clips").catch(() => null)) || []).find((x) => x.path === ev.path);
         $("#toast").hidden = true; if (c) publishClip(c); else toast("That clip is gone.");
@@ -2777,7 +2777,7 @@ var MockBackend = (() => {
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
         case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;
-        case "app_version": return "0.9.0-dev";
+        case "app_version": return "0.9.1-dev";
         case "mic_test_start": mockMic = { volume: args.volume, t0: performance.now() }; return null;
         case "mic_test_stop": mockMic = null; return null;
         case "mic_test_volume": if (mockMic) mockMic.volume = args.volume; return null;

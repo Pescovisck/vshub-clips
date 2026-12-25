@@ -761,10 +761,7 @@ fn delete_clip(state: State<'_, AppState>, path: String) -> Result<(), String> {
 
 #[tauri::command]
 fn open_path(path: String) -> Result<(), String> {
-    let p = std::path::PathBuf::from(&path);
-    let _ = std::fs::create_dir_all(&p);
-    std::process::Command::new("explorer").arg(p).spawn().map_err(|e| e.to_string())?;
-    Ok(())
+    finals_core::explorer::open_folder(path.as_ref()).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -793,8 +790,7 @@ fn open_support() -> Result<(), String> {
 
 #[tauri::command]
 fn reveal_file(path: String) -> Result<(), String> {
-    std::process::Command::new("explorer").arg(format!("/select,{path}")).spawn().map_err(|e| e.to_string())?;
-    Ok(())
+    finals_core::explorer::show_file(path.as_ref()).map_err(|e| format!("{e:#}"))
 }
 
 // ---------------------------------------------------------------- YouTube
