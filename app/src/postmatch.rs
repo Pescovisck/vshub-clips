@@ -54,7 +54,7 @@ fn block_colour(w: usize, h: usize, rgb: impl Fn(usize, usize) -> Option<(f32, f
     if std::env::var("FR_ART_DEBUG").is_ok() {
         eprintln!("ART uniform={uniform:.2} differs={differs:.2} mean={:.0},{:.0},{:.0}", mean.0, mean.1, mean.2);
     }
-    (uniform > 0.92 && saturated && differs > 0.7).then(|| [mean.0.clamp(0.0, 255.0) as u8, mean.1.clamp(0.0, 255.0) as u8, mean.2.clamp(0.0, 255.0) as u8])
+    (uniform > 0.92 && saturated && differs > 0.7).then(|| [mean.0, mean.1, mean.2].map(|c| c.round().clamp(0.0, 255.0) as u8))
 }
 
 /// Loading screens seen live. Recording pauses in the menus and can start
