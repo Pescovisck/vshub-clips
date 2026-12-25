@@ -938,6 +938,19 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Some("rewatch") => {
+            // hud-replay rewatch <root> <session id>: fill in what older
+            // versions didn't read, from the footage of a saved report.
+            let (Some(root), Some(id)) = (args.get(2), args.get(3)) else { anyhow::bail!("usage: rewatch <root> <session id>") };
+            let store = finals_core::store::Store::new(std::path::Path::new(root))?;
+            let due = finals_core::rewatch::pending(&store, &store.load_session(id)?);
+            let t = std::time::Instant::now();
+            let r = finals_core::rewatch::run(&store, id, &|| false)?;
+            let s = store.load_session(id)?;
+            let kills = || s.matches.iter().flat_map(|m| &m.kills);
+            println!("{} in {:.1}s (due: {due}); {} of {} kill feed rows have a weapon; done {:?}", if r.is_some() { "changed" } else { "unchanged" }, t.elapsed().as_secs_f32(), kills().filter(|k| k.weapon.is_some()).count(), kills().count(), s.rewatched);
+            Ok(())
+        }
         Some("rebuild") => {
             // hud-replay rebuild <session.json> [out.json]: re-run the lobby and
             // tally passes on a saved session (after detection rule changes).

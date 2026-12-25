@@ -174,6 +174,10 @@ pub struct Session {
     /// Version of the footage read of the results screens (0 = none).
     #[serde(default)]
     pub results: u32,
+    /// What was filled in from the footage later, and by which version of
+    /// each part (see `rewatch`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub rewatched: std::collections::BTreeMap<String, u32>,
     pub totals: Stats,
     #[serde(default)]
     pub notes: Vec<String>,
@@ -257,6 +261,7 @@ impl Session {
             aligned: 0,
             art: 0,
             results: 0,
+            rewatched: Default::default(),
             totals: Stats::default(),
             notes: Vec::new(),
             next_event_id: 1,
@@ -1618,13 +1623,26 @@ fn name_weapons(m: &mut Match, player_name: &str) {
     }
 }
 
+/// How much each name of a kill feed row is like another read of it: as this
+/// row was read, or as the player it turned out to be.
+fn side_likeness(k: &lobby::KillRec, killer: &str, victim: &str) -> (f32, f32) {
+    let like = |raw: &str, name: &Option<String>, read: &str| {
+        let named = name.as_deref().map_or(0.0, |n| crate::text::name_similarity(n, read));
+        crate::text::name_similarity(raw, read).max(named)
+    };
+    (like(&k.killer_raw, &k.killer, killer), like(&k.victim_raw, &k.victim, victim))
+}
+
+/// Both sides added up: 2 is the same row, under 1.2 another one.
+pub(crate) fn row_likeness(k: &lobby::KillRec, killer: &str, victim: &str) -> f32 {
+    let (a, b) = side_likeness(k, killer, victim);
+    a + b
+}
+
 /// Weapons for the rows without one, from another read of the same row whose
 /// names came out differently (kept as a duplicate).
 fn shared_weapons(kills: &[lobby::KillRec]) -> std::collections::HashMap<usize, String> {
     const SAME_ROW_MS: i64 = 5_000;
-    let like = |a: &Option<String>, a_raw: &str, b: &Option<String>, b_raw: &str| {
-        if a.is_some() && a == b { 1.0 } else { crate::text::name_similarity(a_raw, b_raw) }
-    };
     let mut out = std::collections::HashMap::new();
     for d in kills.iter().filter(|k| k.duplicate && k.weapon.is_some()) {
         // The row it's most like: one name the same, the other not far off.
@@ -1632,7 +1650,11 @@ fn shared_weapons(kills: &[lobby::KillRec]) -> std::collections::HashMap<usize, 
             .iter()
             .enumerate()
             .filter(|(_, k)| !k.duplicate && !k.revive && !k.team_wipe && !k.self_kill && (k.t_ms - d.t_ms).abs() <= SAME_ROW_MS)
-            .map(|(i, k)| (i, like(&k.killer, &k.killer_raw, &d.killer, &d.killer_raw) + like(&k.victim, &k.victim_raw, &d.victim, &d.victim_raw)))
+            .map(|(i, k)| {
+                let as_named = |a: &Option<String>, b: &Option<String>| if a.is_some() && a == b { 1.0 } else { 0.0 };
+                let (a, b) = side_likeness(k, &d.killer_raw, &d.victim_raw);
+                (i, a.max(as_named(&k.killer, &d.killer)) + b.max(as_named(&k.victim, &d.victim)))
+            })
             .filter(|(_, s)| *s >= 1.2)
             .max_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((i, _)) = row.filter(|(i, _)| kills[*i].weapon.is_none()) {

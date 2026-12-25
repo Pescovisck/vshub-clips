@@ -157,6 +157,45 @@ impl VideoReader {
         }
     }
 
+    /// Calls `f` with the first frame at or after each of `at` (ms from the
+    /// start, in order): its place in `at`, its own time and the frame. Skips
+    /// ahead between moments far apart. An error when `stop` says so.
+    pub fn frames_at(&mut self, at: &[i64], stop: &dyn Fn() -> bool, f: &mut dyn FnMut(usize, i64, Image) -> Result<()>) -> Result<()> {
+        /// Further than this, seeking is less work than decoding up to it
+        /// (files have a full picture every two seconds or so).
+        const SEEK_OVER_MS: i64 = 3_000;
+        let mut now = i64::MIN / 2;
+        let mut i = 0;
+        while i < at.len() {
+            if at[i] - now > SEEK_OVER_MS {
+                self.seek(at[i].max(0))?;
+                now = at[i];
+            }
+            if stop() {
+                return Err(anyhow!("stopped"));
+            }
+            let mut flags = 0u32;
+            let mut ts = 0i64;
+            let mut sample: Option<IMFSample> = None;
+            unsafe { self.reader.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))? };
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                return Ok(());
+            }
+            if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
+                self.read_size()?;
+            }
+            let Some(s) = sample else { continue };
+            now = ts / 10_000;
+            // A little early is the frame asked for, by rounding.
+            if now + 5 < at[i] {
+                continue;
+            }
+            f(i, now, self.to_image(&s)?)?;
+            i += 1;
+        }
+        Ok(())
+    }
+
     fn to_image(&self, s: &IMFSample) -> Result<Image> {
         let (w, h, ch) = (self.width as usize, self.height as usize, self.coded_height as usize);
         let bt709 = h >= 720;
