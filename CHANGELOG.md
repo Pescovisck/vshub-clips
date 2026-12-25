@@ -33,6 +33,11 @@ and 1.0.0 is the first public release.
   second one's. Saved matches are corrected the first time the app opens.
 - Scoreboards aren't ignored anymore in matches where the kill feed went unread for a
   while, so repeated deaths and elims in them are caught.
+- An elim of yours whose kill feed row was read badly isn't credited to a teammate too, a
+  revive counts once when name markers drift across its row, and a team wipe is saved when
+  the game announces it. Saved matches are corrected too.
+- Eliminating yourself no longer counts as a death to whoever hurt you before, in new
+  matches.
 - Working a saved match out again always gives the same result.
 - The pass over the footage after a match runs once; it could run twice at the same time.
 - Ready for in-app updates: a new version shows as a button at the top, with what's

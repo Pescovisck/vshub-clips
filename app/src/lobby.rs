@@ -1458,6 +1458,38 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
         }
     }
     m.kills.sort_by_key(|k| k.t_ms);
+    // Your elim read off a kill feed row that names a teammate, with no row of
+    // yours for it: that row is yours, its name half faded in ("ICl" for
+    // yours). Read again a moment later it can run into the row below
+    // and take a teammate's name from there (2026-12-24).
+    {
+        use crate::session::EventStatus::{Duplicate, Inferred, Misread, Removed};
+        let me = players.iter().find(|p| p.is_player).map(|p| p.name.clone());
+        let mine: Vec<(i64, String)> = m
+            .events
+            .iter()
+            .filter(|e| e.kind == EventKind::Elim && matches!(e.source, crate::types::Source::Killfeed | crate::types::Source::Merged) && e.user_who.is_none() && !matches!(e.status, Removed | Duplicate | Misread | Inferred))
+            .filter_map(|e| Some((e.t_ms, e.raw_detail.clone().or_else(|| e.detail.clone())?)))
+            .collect();
+        for (t, read) in mine {
+            let victim = resolve(&read, &players).filter(|&i| players[i].team.as_deref() != Some(OWN_SLOT)).map(|i| players[i].name.clone());
+            let names = |k: &KillRec| (victim.is_some() && k.victim == victim) || name_similarity(&k.victim_raw, &read) >= 0.72;
+            let kill = |k: &KillRec| !k.duplicate && !k.team_wipe && !k.revive && !k.self_kill && names(k);
+            if m.kills.iter().any(|k| kill(k) && k.killer == me && (k.t_ms - t).abs() <= REVIVE_ROW_MS) {
+                continue;
+            }
+            // The very read the elim came from: same frame, same name.
+            let Some(row) = m.kills.iter().position(|k| k.t_ms == t && kill(k) && k.killer_team.as_deref() == Some(OWN_SLOT) && name_similarity(&k.victim_raw, &read) >= 0.9) else { continue };
+            for (i, k) in m.kills.iter_mut().enumerate() {
+                if i == row {
+                    k.killer = me.clone();
+                    k.player_involved = true;
+                } else if !k.second && kill(k) && k.killer_team.as_deref() == Some(OWN_SLOT) && (0..=ROW_SETTLES_MS).contains(&(k.t_ms - t)) {
+                    k.duplicate = true;
+                }
+            }
+        }
+    }
     // One revive row read again with the revived player spelt differently
     // ("like-turtle-por", "e-turtle- or", "like-nude-por"): the same reviver
     // can't pick the same person up twice in a few seconds.
@@ -1535,6 +1567,26 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
                 && m.kills[j].killer == m.kills[i].killer
                 && m.kills[j].victim == m.kills[i].victim
                 && m.kills[j].revive == m.kills[i].revive
+        });
+        m.kills[i].duplicate |= again;
+    }
+    // A revive row still up while teammates' name markers drift across it
+    // ("Cascad'ENE BigHole > SkilledAtlas", "Cascad > BigHole Ski ledAtlas")
+    // or its own name half read ("ole"): the names next to the arrow are still
+    // the first read's, whoever else it was taken for.
+    for i in 0..m.kills.len() {
+        let k = &m.kills[i];
+        if !k.revive || k.second || k.duplicate || k.team_wipe {
+            continue;
+        }
+        let again = m.kills[..i].iter().enumerate().any(|(j, o)| {
+            let (Some(by), Some(who)) = (&o.killer, &o.victim) else { return false };
+            o.revive
+                && !o.duplicate
+                && !o.team_wipe
+                && k.t_ms - o.t_ms <= REVIVE_ROW_MS
+                && !m.kills[j..i].iter().any(|d| !d.revive && !d.duplicate && !d.team_wipe && d.victim.as_ref() == Some(who))
+                && row_ends_with(k, by, who)
         });
         m.kills[i].duplicate |= again;
     }
@@ -1895,6 +1947,9 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
         let dup = events.iter().any(|e| e.kind == LobbyEventKind::Wipe && e.team == *team && (e.t_ms - t_ms).abs() <= 20_000);
         if dup {
             if let Some(e) = events.iter_mut().find(|e| e.kind == LobbyEventKind::Wipe && e.team == *team && (e.t_ms - t_ms).abs() <= 20_000) {
+                // The row says it's over: an elimination read later was
+                // read late.
+                e.t_ms = e.t_ms.min(*t_ms);
                 e.source = "killfeed".into();
                 if e.by_team.is_none() {
                     e.by_team = by.clone();
@@ -2185,6 +2240,91 @@ mod tests {
         rebuild(&mut m, "El-Cascadero");
         assert_eq!(m.events[0].detail.as_deref().map(str::to_uppercase).as_deref(), Some("ICEBEAR"), "{:?}", m.events[0]);
         assert_eq!(m.events[1].detail.as_deref(), Some("Lucky_7"));
+    }
+
+    /// Real case (2026-12-24): your row slid in half faded and read "ICl", a
+    /// second later it ran into the row below (a teammate's name). The elim
+    /// was read off that same row, so it's yours, once.
+    #[test]
+    fn your_elims_row_is_not_a_teammates() {
+        let mut m = base();
+        m.roster_reads.push(scoreboard_read(5_000));
+        m.events = vec![Event { source: Source::Merged, ..elim(1, 391_500, "ICEBÜAR") }];
+        m.kills.push(kill(391_500, "Bigh", BLUE, "icebüar", PINK));
+        m.kills.push(kill(392_500, "SkilledAtlas", BLUE, "Icebear", PINK));
+        // Theirs: the same player again later.
+        m.kills.push(kill(420_000, "SkilledAtlas", BLUE, "Icebear", PINK));
+        rebuild(&mut m, "El-Cascadero");
+        let rows: Vec<(i64, &str, bool)> = m.kills.iter().filter(|k| !k.duplicate).map(|k| (k.t_ms, k.killer.as_deref().unwrap(), k.player_involved)).collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows[0].0 == 391_500 && rows[0].1.eq_ignore_ascii_case("El-Cascadero") && rows[0].2, "{rows:?}");
+        assert!(rows[1].0 == 420_000 && rows[1].1.eq_ignore_ascii_case("SkilledAtlas"), "{rows:?}");
+    }
+
+    /// A popup alone isn't read off a row, and with your own row there a
+    /// teammate's is theirs.
+    #[test]
+    fn a_teammates_elim_next_to_yours_stays_theirs() {
+        let mut m = base();
+        m.roster_reads.push(scoreboard_read(5_000));
+        m.events = vec![Event { source: Source::Popup, ..elim(1, 100_000, "ICEBEAR") }, elim(2, 200_000, "LUCKY_7")];
+        m.kills.push(kill(100_000, "SkilledAtlas", BLUE, "Icebear", PINK));
+        m.kills.push(kill(200_000, "El-Cascadero", BLUE, "Lucky_7", ORANGE));
+        m.kills.push(kill(200_500, "SkilledAtlas", BLUE, "Lucky_7", ORANGE));
+        rebuild(&mut m, "El-Cascadero");
+        assert!(m.kills.iter().all(|k| !k.duplicate), "{:?}", m.kills);
+        assert!(m.kills[0].killer.as_deref().unwrap().eq_ignore_ascii_case("SkilledAtlas"));
+        assert!(m.kills[2].killer.as_deref().unwrap().eq_ignore_ascii_case("SkilledAtlas"));
+    }
+
+    /// Real case (2026-12-23): teammates' name markers drifted across one
+    /// revive row, and it was read again as a revive by each of them.
+    #[test]
+    fn a_revive_row_with_markers_over_it_counts_once() {
+        let mut m = base();
+        m.roster_reads.push(scoreboard_read(5_000));
+        m.kills.push(kill(362_400, "BigHole", BLUE, "SkilledAtlas", BLUE));
+        m.kills.push(kill(366_100, "El-Cascad", BLUE, "BigHole Ski ledAtlas", BLUE));
+        m.kills.push(kill(366_500, "El-Cascad'ENE BigHole", BLUE, "SkilledAtlas", BLUE));
+        rebuild(&mut m, "El-Cascadero");
+        let real: Vec<i64> = m.kills.iter().filter(|k| k.revive && !k.duplicate).map(|k| k.t_ms).collect();
+        assert_eq!(real, vec![362_400], "{:?}", m.kills);
+    }
+
+    /// Eliminated in between, or a reviver read clearly: a revive of its own.
+    #[test]
+    fn two_revives_of_one_player_stay_two() {
+        let mut m = base();
+        m.roster_reads.push(scoreboard_read(5_000));
+        m.kills.push(kill(100_000, "BigHole", BLUE, "SkilledAtlas", BLUE));
+        m.kills.push(kill(104_000, "Lucky_7", ORANGE, "SkilledAtlas", BLUE));
+        m.kills.push(kill(108_000, "El-Cascadero", BLUE, "SkilledAtlas", BLUE));
+        m.kills.push(kill(200_000, "BigHole", BLUE, "SkilledAtlas", BLUE));
+        m.kills.push(kill(205_000, "El-Cascadero", BLUE, "SkilledAtlas", BLUE));
+        rebuild(&mut m, "El-Cascadero");
+        let real: Vec<i64> = m.kills.iter().filter(|k| k.revive && !k.duplicate).map(|k| k.t_ms).collect();
+        assert_eq!(real, vec![100_000, 108_000, 200_000, 205_000], "{:?}", m.kills);
+    }
+
+    /// Real case (2026-12-22): the last elimination's row was read five
+    /// seconds late, after the row that says the team is out.
+    #[test]
+    fn a_wipe_is_no_later_than_its_row() {
+        let mut m = base();
+        let mut r = scoreboard_read(1_000);
+        r.teams = vec![
+            RosterTeam { name: Some("The Jet Setters".into()), rgb: Some(ORANGE), cash: Some(0) },
+            RosterTeam { name: Some("The Overdogs".into()), rgb: Some([211, 62, 157]), cash: Some(0) },
+        ];
+        m.roster_reads.push(r);
+        m.kills.push(kill(20_000, "Lucky_7", ORANGE, "Rodariusmarcell", PINK));
+        m.kills.push(kill(22_000, "Lucky_7", ORANGE, "Icebear", PINK));
+        m.kills.push(kill(27_000, "The Jet Setters", ORANGE, "The Overdogs", PINK));
+        m.kills.push(kill(31_000, "Lucky_7", ORANGE, "Greatjoudini", PINK));
+        m.kills.push(kill(33_000, "The Jet Setters", ORANGE, "The Overdogs", PINK));
+        rebuild(&mut m, "El-Cascadero");
+        let w: Vec<i64> = m.lobby.events.iter().filter(|e| e.kind == LobbyEventKind::Wipe).map(|e| e.t_ms).collect();
+        assert_eq!(w, vec![27_000]);
     }
 
     /// Real case (2026-12-22): a teammate's revive of you, also read as a
@@ -2875,6 +3015,34 @@ mod tests {
 /// How long one killfeed row stays up: a second revive row by the same
 /// reviver of a similar name within this is the same row read again.
 const REVIVE_ROW_MS: i64 = 10_000;
+
+/// A new row slides and fades in for this long: read then, its killer can be
+/// unreadable or the row below's.
+const ROW_SETTLES_MS: i64 = 2_000;
+
+/// `words` read together are `name`, or the end of it ("ole" for BigHole).
+fn is_name_or_end(words: &[&str], name: &str) -> bool {
+    let (w, n) = (norm_alnum(&words.concat()).to_lowercase(), norm_alnum(name).to_lowercase());
+    let (wl, nl) = (w.chars().count(), n.chars().count());
+    wl >= 2 && wl <= nl + 2 && (name_similarity(&w, &n) >= 0.72 || (wl >= 3.min(nl.saturating_sub(1)) && n.ends_with(&w)))
+}
+
+/// The last word or two of a read are `name`, or the end of it.
+fn ends_with_name(raw: &str, name: &str) -> bool {
+    let ws: Vec<&str> = raw.split_whitespace().collect();
+    (1..=2.min(ws.len())).any(|n| is_name_or_end(&ws[ws.len() - n..], name))
+}
+
+/// A row that ends in "`by` > `who`", wherever its read was split, and
+/// couldn't as well be by the player it was taken for.
+fn row_ends_with(k: &KillRec, by: &str, who: &str) -> bool {
+    let row = format!("{} {}", k.killer_raw, k.victim_raw);
+    let ws: Vec<&str> = row.split_whitespace().collect();
+    (1..=2.min(ws.len())).any(|n| is_name_or_end(&ws[ws.len() - n..], who) && {
+        let left = ws[..ws.len() - n].join(" ");
+        ends_with_name(&left, by) && !k.killer.as_deref().is_some_and(|t| t != by && ends_with_name(&left, t))
+    })
+}
 
 /// Two OCR spellings that may be one name: similar, or sharing a run of four
 /// or more letters/digits.
