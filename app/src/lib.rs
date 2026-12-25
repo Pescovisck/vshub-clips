@@ -74,3 +74,4 @@ pub mod text;
 pub mod types;
 pub mod updates;
 pub mod video;
+pub mod weapon;
