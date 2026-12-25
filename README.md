@@ -156,6 +156,10 @@ version, change it in `app/Cargo.toml`, `app/Cargo.lock` and
 `app/tauri.conf.json`, add its section to `CHANGELOG.md`, and once the build is
 handed out tag its commit (`git tag v0.2.0`).
 
+Tests: run `cargo test --lib` in `app` on a Windows PC before handing out a
+version and before merging. GitHub Actions is for release builds; the Test and
+Installer workflows are only started by hand.
+
 Releases: run the Release workflow by hand on a version's tag. It builds the
 installer, signs it for the updater and attaches it with `latest.json` to a draft
 release. Installed apps are offered the update once the release is published.
