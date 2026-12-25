@@ -86,21 +86,23 @@ Start-Sleep 5
 Check "runs only once" (@(Get-Process vshub-clips).Count -eq 1)
 
 # --- record the mock match
-Start-Process powershell.exe "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSScriptRoot\mockmatch.ps1`""
+$mock = Start-Process -PassThru powershell.exe "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSScriptRoot\mockmatch.ps1`""
 Start-Sleep 25
 Screenshot "recording"
 $got = Wait 100 { Get-ChildItem "$rec\chunks\*.mp4" -ErrorAction Ignore | Where-Object Length -gt 100kb }
 Check "records video into the recordings folder" $got ((Get-ChildItem "$rec\chunks" -ErrorAction Ignore | ForEach-Object { "$($_.Name) $($_.Length)" }) -join ", ")
 
 # --- uninstall
-Get-Process vshub-clips, powershell -ErrorAction Ignore | Stop-Process -Force
+Get-Process vshub-clips -ErrorAction Ignore | Stop-Process -Force
+Stop-Process $mock -Force -ErrorAction Ignore
 Start-Sleep 3
 Copy-Item $log "$Out\app.log" -ErrorAction Ignore
+Write-Host "----- app.log"
+Get-Content $log -ErrorAction Ignore
+Write-Host "-----"
 Remove-AppxPackage $pkg.PackageFullName
 Check "uninstalls" ($null -eq (Get-AppxPackage $id.Name))
 Check "leaves no settings behind" (-not (Test-Path $private))
 Check "keeps the recordings" (Test-Path $rec)
 
-Write-Host "----- app.log"
-Get-Content "$Out\app.log" -ErrorAction Ignore
 if ($failed) { throw "failed: $($failed -join '; ')" }
