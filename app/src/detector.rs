@@ -38,6 +38,10 @@ const KILLFEED_MEMORY_MS: i64 = 15_000;
 const KILLFEED_GONE_MS: i64 = 2_500;
 const POPUP_MEMORY_MS: i64 = 3_000;
 
+/// A row unread for longer than this may be another kill when it's back: its
+/// icon no longer counts for the first.
+const ROW_ICON_GAP_MS: i64 = 4_000;
+
 /// A killfeed row with no killer, waiting to prove it's a self-elimination.
 #[derive(Debug, Clone)]
 struct SelfCand {
@@ -612,7 +616,7 @@ impl Detector {
                 Some(i) => {
                     frame_copies[i] += 1;
                     row_icons[i] = icon;
-                    self.feed_seen[i].4.closed |= t - self.feed_seen[i].2 > KILLFEED_GONE_MS;
+                    self.feed_seen[i].4.closed |= t - self.feed_seen[i].2 > ROW_ICON_GAP_MS;
                     self.feed_seen[i].2 = t;
                     if frame_copies[i] > self.feed_seen[i].3.n {
                         extra[i] = Some(Signal::Kill { t, killer: kname, victim: vname, killer_rgb: krgb, victim_rgb: vrgb, second: true });

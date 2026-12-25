@@ -383,7 +383,7 @@ impl Session {
         }
         self.unify_players();
         for m in &mut self.matches {
-            name_weapons(m);
+            name_weapons(m, &self.player_name);
         }
         // The mode is read from the loading screen or the results screens;
         // when both were missed, a single round with three teams can only be
@@ -1579,31 +1579,67 @@ fn clipped(a: &str, b: &str) -> bool {
 
 /// The weapon of each of your elims and deaths: its kill feed row's. A row
 /// counts once, for the nearest event between the same two players.
-fn name_weapons(m: &mut Match) {
+fn name_weapons(m: &mut Match, player_name: &str) {
     /// The feed and the other places an elim is read from are a few seconds
     /// apart at most.
     const NEAR_MS: i64 = 7_000;
     for e in &mut m.events {
         e.weapon = None;
     }
+    let shared = shared_weapons(&m.kills);
+    let weapon = |ki: usize| m.kills[ki].weapon.clone().or_else(|| shared.get(&ki).cloned());
+    // Your name is enough: read in the wrong colour, the row isn't yours to
+    // the lobby.
+    let mine = |n: &Option<String>| n.as_deref().is_some_and(|n| !player_name.is_empty() && crate::text::name_similarity(n, player_name) >= 0.78);
     let live = |e: &Event| matches!(e.kind, EventKind::Elim | EventKind::Death) && matches!(e.status, EventStatus::Confirmed | EventStatus::Unverified | EventStatus::Disputed);
     let mut pairs: Vec<(i64, usize, usize)> = Vec::new();
-    for (ki, k) in m.kills.iter().enumerate().filter(|(_, k)| k.weapon.is_some() && k.player_involved && !k.revive && !k.team_wipe && !k.self_kill) {
+    for (ki, k) in m.kills.iter().enumerate().filter(|(ki, k)| weapon(*ki).is_some() && !k.revive && !k.team_wipe && !k.self_kill) {
         for (ei, e) in m.events.iter().enumerate().filter(|(_, e)| live(e) && e.detail.is_some()) {
-            let other = if e.kind == EventKind::Elim { &k.victim } else { &k.killer };
+            let (you, other) = if e.kind == EventKind::Elim { (&k.killer, &k.victim) } else { (&k.victim, &k.killer) };
             let apart = (k.t_ms - e.t_ms).abs();
-            if *other == e.detail && apart <= NEAR_MS {
+            if (k.player_involved || mine(you)) && *other == e.detail && apart <= NEAR_MS {
                 pairs.push((apart, ei, ki));
             }
         }
     }
     pairs.sort();
     let mut used = std::collections::HashSet::new();
+    let mut named: Vec<(usize, Option<String>)> = Vec::new();
     for (_, ei, ki) in pairs {
-        if m.events[ei].weapon.is_none() && used.insert(ki) {
-            m.events[ei].weapon = m.kills[ki].weapon.clone();
+        if !named.iter().any(|(e, _)| *e == ei) && used.insert(ki) {
+            named.push((ei, weapon(ki)));
         }
     }
+    for (ei, w) in named {
+        m.events[ei].weapon = w;
+    }
+    for (ki, w) in shared {
+        m.kills[ki].weapon = Some(w);
+    }
+}
+
+/// Weapons for the rows without one, from another read of the same row whose
+/// names came out differently (kept as a duplicate).
+fn shared_weapons(kills: &[lobby::KillRec]) -> std::collections::HashMap<usize, String> {
+    const SAME_ROW_MS: i64 = 5_000;
+    let like = |a: &Option<String>, a_raw: &str, b: &Option<String>, b_raw: &str| {
+        if a.is_some() && a == b { 1.0 } else { crate::text::name_similarity(a_raw, b_raw) }
+    };
+    let mut out = std::collections::HashMap::new();
+    for d in kills.iter().filter(|k| k.duplicate && k.weapon.is_some()) {
+        // The row it's most like: one name the same, the other not far off.
+        let row = kills
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| !k.duplicate && !k.revive && !k.team_wipe && !k.self_kill && (k.t_ms - d.t_ms).abs() <= SAME_ROW_MS)
+            .map(|(i, k)| (i, like(&k.killer, &k.killer_raw, &d.killer, &d.killer_raw) + like(&k.victim, &k.victim_raw, &d.victim, &d.victim_raw)))
+            .filter(|(_, s)| *s >= 1.2)
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((i, _)) = row.filter(|(i, _)| kills[*i].weapon.is_none()) {
+            out.entry(i).or_insert_with(|| d.weapon.clone().unwrap());
+        }
+    }
+    out
 }
 
 fn clear_duplicates(m: &mut Match) {
@@ -2438,6 +2474,23 @@ mod tests {
             let got: Vec<_> = s.matches[0].events.iter().filter(|e| matches!(e.kind, EventKind::Elim | EventKind::Death)).map(|e| (e.kind, e.weapon.as_deref())).collect();
             assert_eq!(got, [(EventKind::Elim, Some("AKM")), (EventKind::Elim, None), (EventKind::Elim, Some("Sword")), (EventKind::Death, Some("Bow"))]);
         }
+    }
+
+    #[test]
+    fn a_row_takes_the_weapon_of_its_other_read() {
+        let row = |t_ms, killer: &str, victim: &str, duplicate, weapon: Option<&str>| crate::lobby::KillRec {
+            t_ms,
+            killer_raw: killer.into(),
+            victim_raw: victim.into(),
+            killer: Some(killer.into()),
+            victim: Some(victim.into()),
+            duplicate,
+            weapon: weapon.map(String::from),
+            ..Default::default()
+        };
+        // Harrow's next elim is a row of its own; the misread one is Lantern's.
+        let kills = [row(10_000, "Harrow", "Lantern", false, None), row(11_000, "Harrow", "Okapi", false, None), row(11_500, "Harrow", "Lntrn", true, Some("Bow")), row(30_000, "Harrow", "Lantern", false, None)];
+        assert_eq!(shared_weapons(&kills), std::collections::HashMap::from([(0, "Bow".to_string())]));
     }
 
     #[test]
