@@ -1479,7 +1479,9 @@ function drawReport(hint) {
   const fitHead = () => {
     if (!head?.isConnected) return;
     const title = head.children[1].getBoundingClientRect(), box = head.getBoundingClientRect();
-    if (title.width) head.style.setProperty("--bw", `${Math.ceil(title.right - box.left + 44)}px`);
+    const totals = $(".totals", head)?.getBoundingClientRect();
+    // In a small window it stops before the numbers.
+    if (title.width) head.style.setProperty("--bw", `${Math.ceil(Math.min(title.right + 44, (totals?.left ?? Infinity) - 24) - box.left)}px`);
   };
   fitHead(); document.fonts.ready.then(fitHead);
   $$(".tab").forEach((b) => (b.onclick = () => { if (state.report.tab === b.dataset.tab) return; state.report.tab = b.dataset.tab; drawReport("tab"); }));

@@ -17,6 +17,8 @@ and 1.0.0 is the first public release.
   interface on them. A map shows the pictures in its own folder
   (`maps\<map>\pictures` in the recordings folder), or its color when there are none.
   Loading screens saved earlier stay on disk.
+- The top of a match page shows more of the map's picture, and in a small window the map's
+  color no longer runs under the numbers.
 
 ## 0.3.2 (2026-12-25)
 
