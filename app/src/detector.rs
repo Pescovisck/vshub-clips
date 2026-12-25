@@ -318,7 +318,9 @@ impl Detector {
 
         if Self::in_regions(&rules.death_screen_regions, region) {
             for (i, l) in lines.iter().enumerate() {
-                if any_match(&self.prof.death_screen, &l.text) && in_zone(Claim::DeathScreen, l) {
+                if any_match(&self.prof.death_self, &l.text) && in_zone(Claim::SelfDeath, l) {
+                    self.own_doing(t);
+                } else if any_match(&self.prof.death_screen, &l.text) && in_zone(Claim::DeathScreen, l) {
                     // "GETTING REVIVED" / "RESPAWN AVAILABLE IN" only happen
                     // during a death: soon after one, they're still that death.
                     // The respawn countdown tells them apart: a count that
@@ -825,6 +827,20 @@ impl Detector {
             self.revived_at = t;
             self.dead = false;
             self.respawn_timer = None;
+        }
+    }
+
+    /// "ELIMINATED SELF": you, whoever the damage card names.
+    fn own_doing(&mut self, t: i64) {
+        let you = if self.player.is_empty() { "Hazard".to_string() } else { self.player.clone() };
+        self.death_seen(t, Some(you.clone()), Source::DeathScreen, 0.8);
+        // The damage card or a respawn line may have come first.
+        for p in &mut self.pending {
+            if let Signal::Death { t: pt, killer, .. } = &mut p.sig {
+                if (t - *pt).abs() <= DEATH_CLEAR_MS {
+                    *killer = Some(you.clone());
+                }
+            }
         }
     }
 
@@ -1909,6 +1925,8 @@ enum Claim {
     TeamWipe,
     /// ELIMINATED BY card, GETTING REVIVED, RESPAWN AVAILABLE IN.
     DeathScreen,
+    /// ELIMINATED SELF.
+    SelfDeath,
     /// ELIMINATED <victim> / ELIMINATION +250.
     ElimPopup,
     /// The match clock at the top centre.
@@ -1931,7 +1949,7 @@ fn in_zone(claim: Claim, l: &OcrLine) -> bool {
         // Top left, small.
         Claim::Summary => y <= 0.16 && x <= 0.45,
         // The bottom bar.
-        Claim::TeamWipe => y >= 0.88 && h >= 0.022,
+        Claim::TeamWipe | Claim::SelfDeath => y >= 0.88 && h >= 0.022,
         // The card on the right, GETTING REVIVED mid-screen, the bottom bar.
         Claim::DeathScreen => {
             (x >= 0.6 && (0.1..=0.32).contains(&y)) || ((0.3..=0.6).contains(&x) && (0.44..=0.56).contains(&y)) || (y >= 0.88 && h >= 0.022)
@@ -2602,6 +2620,27 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    /// Real case (2026-12-21): the bottom bar says "ELIMINATED SELF" while
+    /// the damage card lists an enemy who only hurt you.
+    #[test]
+    fn eliminated_self_names_you_not_the_damage_card() {
+        let tall = |s: &str, x: f32, wd: f32| OcrWord { h: 0.029, ..w(s, x, 0.949, wd) };
+        let bar = |t: i64| obs(t, "full", vec![line(vec![tall("ELIMINATED", 0.447, 0.07), tall("SELF", 0.525, 0.03)])]);
+        let card = |t: i64| obs(t, "full", vec![line(vec![tall("RESPAWN", 0.42, 0.06), tall("AVAILABLE", 0.485, 0.06), tall("IN", 0.55, 0.01), tall("6", 0.565, 0.01)]), line(vec![w("BADGUY", 0.75, 0.3, 0.06)])]);
+        for order in [[bar(1_000), card(2_000)], [card(1_000), bar(2_000)]] {
+            let mut d = det();
+            for o in &order {
+                d.feed(o);
+            }
+            let s = drain(&mut d);
+            assert!(matches!(&s[..], [Signal::Death { killer: Some(k), .. }] if k == "Ranger#1234"), "{s:?}");
+        }
+        // The same words mid-screen are something else.
+        let mut d = det();
+        d.feed(&obs(1_000, "full", vec![line(vec![w("ELIMINATED", 0.45, 0.2, 0.07), w("SELF", 0.525, 0.2, 0.03)])]));
+        assert!(drain(&mut d).iter().all(|s| !matches!(s, Signal::Death { .. })));
     }
 
     #[test]
