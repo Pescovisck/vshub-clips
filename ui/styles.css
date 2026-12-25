@@ -595,8 +595,8 @@ input, textarea, .selectable { user-select: text; -webkit-user-select: text; }
 .report-head.styled { position: relative; isolation: isolate; overflow: hidden; align-items: center; padding: 14px 18px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); --bw: 420px; }
 .report-head.styled::after { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
   background: linear-gradient(105deg, var(--mc) 0, var(--mc) var(--bw), color-mix(in srgb, var(--mc) 34%, transparent) var(--bw), color-mix(in srgb, var(--mc) 10%, transparent) calc(var(--bw) + 180px), transparent calc(var(--bw) + 360px)); }
-.report-head.has-art::before { content: ""; position: absolute; inset: 0; z-index: -2; pointer-events: none;
-  background: linear-gradient(90deg, rgba(13,13,13,.05) 0%, rgba(13,13,13,.35) 40%, rgba(13,13,13,.72) 70%, rgba(13,13,13,.82) 100%), var(--art) 100% 60% / calc(100% / .7) auto no-repeat; }
+.report-head.has-art::before { content: ""; position: absolute; inset: 0 0 0 calc(var(--bw) - 60px); z-index: -2; pointer-events: none;
+  background: linear-gradient(270deg, rgba(13,13,13,.8) 0, rgba(13,13,13,.76) 390px, rgba(13,13,13,.06) 560px), var(--art) 0% 45% / 110% auto no-repeat; }
 .report-head.styled h1 { color: #f4f5f7; text-shadow: 0 2px 6px rgba(0,0,0,.35); }
 .report-head.styled h1 .map { color: rgba(255,255,255,.78); }
 .report-head.styled .sub { color: rgba(255,255,255,.88); text-shadow: 0 1px 3px rgba(0,0,0,.45); }
