@@ -5,6 +5,15 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## Unreleased
+
+- Two elims seconds apart each keep their own player and team; the first could get the
+  second one's. Saved matches are corrected the first time the app opens.
+- Scoreboards aren't ignored anymore in matches where the kill feed went unread for a
+  while, so repeated deaths and elims in them are caught.
+- Working a saved match out again always gives the same result.
+- The pass over the footage after a match runs once; it could run twice at the same time.
+
 ## 0.3.3 (2026-12-25)
 
 - Matches no longer use loading screens as map pictures, since they have the game's
