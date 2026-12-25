@@ -1,0 +1,41 @@
+// Puts the player's data into the running app, or checks that it's still there,
+// through WebView2's debugging port. Used by test_update.ps1.
+// usage: node test_update.mjs put|check
+import { chromium } from "playwright-core";
+
+const what = process.argv[2];
+let browser;
+for (let i = 0; !browser; i++) {
+  try { browser = await chromium.connectOverCDP("http://127.0.0.1:9222"); } catch (e) { if (i > 30) throw e; await new Promise((ok) => setTimeout(ok, 1000)); }
+}
+const page = browser.contexts()[0].pages()[0];
+await page.waitForFunction(() => typeof newLook === "function" && document.querySelector("#app")?.childElementCount, null, { timeout: 30000 });
+
+const said = await page.evaluate(async (what) => {
+  const src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const image = { id: "img1", name: "Channel", src, w: 1, h: 1 }, layers = typeof edKeep === "function";
+  const reel = { title: "Kept reel", shape: "tall", items: [{ key: "a@1", id: "a", from: 1000, to: 9000, name: "Kept", why: "", still: "x", stillMs: 0 }] };
+  if (what === "put") {
+    localStorage.setItem("vs.colour", "#FF5722");
+    localStorage.setItem("vs.reel", JSON.stringify(reel));
+    if (!layers) localStorage.setItem("vs.editor", JSON.stringify({ banner: true, bannerText: "Kestrel Cup", images: [image] }));
+    else {
+      await edOpened;
+      const look = { ...newLook(""), banner: true, bannerText: "Kestrel Cup", images: [image], name: "My channel" };
+      if (!(await edKeep("layouts", [{ name: "My channel", look }])) || !(await edKeep("first", "My channel"))) throw new Error("the layout wasn't stored");
+      localStorage.setItem("test.layout", "1");
+    }
+    return ["stored"];
+  }
+  await edOpened;
+  const bad = [], want = (name, ok) => { if (!ok) bad.push(name); };
+  want("highlight color", localStorage.getItem("vs.colour") === "#FF5722");
+  want("reel", JSON.parse(localStorage.getItem("vs.reel") || "{}").title === "Kept reel");
+  if (localStorage.getItem("test.layout")) want("saved layout, and that it's the default", edStore.first === "My channel" && edSaved("My channel")?.look.images[0]?.src === src);
+  const look = newLook();
+  want("banner in the editor", look.banner && look.bannerText === "Kestrel Cup");
+  want("image in the editor", look.images[0]?.src === src);
+  return bad.length ? ["LOST: " + bad.join(", ")] : ["everything is there", await window.__TAURI__.core.invoke("app_version")];
+}, what);
+console.log(said.join(" "));
+process.exit(said[0].startsWith("LOST") ? 1 : 0);

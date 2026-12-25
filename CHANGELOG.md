@@ -5,6 +5,14 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.2.1 (2026-12-25)
+
+- Running a newer installer updates the app in place, from any earlier version. It no
+  longer asks whether to uninstall first, never deletes anything, and opens the app
+  again when it's done. An older installer leaves a newer app alone.
+- Uninstalling asks once more before it deletes saved layouts, the reel and the
+  highlight color. That only happens if you tick the box for it.
+
 ## 0.2.0 (2026-12-25)
 
 - The clip editor packs the kill feed, health and other parts of the game's display

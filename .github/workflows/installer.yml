@@ -1,6 +1,7 @@
 # Builds the Windows installer to try a change before it's released. Runs when
 # a pull request gets the "installer" label (take it off and put it back for a
 # new build), or by hand. The installer is attached to the run for two weeks.
+# It's also tried as an update over the versions already handed out.
 name: Installer
 
 on:
@@ -41,4 +42,91 @@ jobs:
           name: vshub-clips-installer
           path: app/target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
+          retention-days: 14
+
+  # The versions players may have. Built once, then kept in the cache.
+  old:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'installer'
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - { version: 0.1.0, commit: 270dabd }
+          - { version: 0.2.0, commit: c482b7ba6eb9195c07538e96071d480aaa84f42f }
+    steps:
+      - uses: actions/cache@v4
+        id: kept
+        with:
+          path: old-setup
+          key: setup-${{ matrix.version }}
+
+      - uses: actions/checkout@v4
+        if: steps.kept.outputs.cache-hit != 'true'
+        with:
+          fetch-depth: 0
+          path: src
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.kept.outputs.cache-hit != 'true'
+
+      - uses: actions/setup-node@v4
+        if: steps.kept.outputs.cache-hit != 'true'
+        with:
+          node-version: 22
+
+      - name: Build version ${{ matrix.version }}
+        if: steps.kept.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          git -C src checkout --quiet ${{ matrix.commit }}
+          if ($LASTEXITCODE) { throw "no such commit" }
+          Push-Location src/app
+          npx --yes "@tauri-apps/cli@^2" build
+          if ($LASTEXITCODE) { throw "build failed" }
+          Pop-Location
+          New-Item -ItemType Directory -Force old-setup | Out-Null
+          Copy-Item src/app/target/release/bundle/nsis/*-setup.exe old-setup
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: setup-${{ matrix.version }}
+          path: old-setup/*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  update:
+    needs: [windows, old]
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        from: [0.1.0, 0.2.0]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: setup-${{ matrix.from }}
+          path: old
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: vshub-clips-installer
+          path: new
+
+      - run: npm install --no-save --no-package-lock --prefix devtest playwright-core@1
+
+      - name: Update from ${{ matrix.from }}
+        shell: pwsh
+        run: devtest/test_update.ps1 (Get-ChildItem old/*.exe).FullName (Get-ChildItem new/*.exe).FullName out
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-from-${{ matrix.from }}
+          path: out/*
           retention-days: 14
