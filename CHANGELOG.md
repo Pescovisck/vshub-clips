@@ -5,6 +5,10 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## Unreleased
+
+- A match with a single round no longer repeats its numbers in a "Game" line under the Stats table.
+
 ## 0.9.1 (2026-12-25)
 
 - "Show in folder" opens the clip's own folder with the clip selected. It opened Documents

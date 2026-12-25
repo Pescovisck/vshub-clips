@@ -2106,6 +2106,8 @@ function drawStats() {
       <td>${st.combat ?? "—"}</td><td>${st.support ?? "—"}</td><td>${st.objective ?? "—"}</td><td>${money(st.team_cash)}</td><td>${st.calibrated ? st.scoreboard_reads : "—"}</td></tr>`;
   }).join("");
   const t = s.totals;
+  // With one round the sum would repeat the row above it.
+  const total = s.matches.length === 1 ? "" : `<tr class="total"><td>Game</td><td></td><td>${s.ended_ms ? clock(s.ended_ms - s.started_ms) : ""}</td><td class="e">${t.elims}</td><td class="d">${t.deaths}</td><td>${t.assists}</td><td>${t.revives}</td><td>${kd(t.elims, t.deaths)}</td><td>${t.combat ?? "—"}</td><td>${t.support ?? "—"}</td><td>${t.objective ?? "—"}</td><td>${money(t.team_cash)}</td><td>${t.scoreboard_reads || "—"}</td></tr>`;
   const mini = (m) => {
     const end = m.ended_ms ?? (m.events.length ? m.events[m.events.length - 1].t_ms : m.started_ms + 1);
     const span = Math.max(1, end - m.started_ms); const x = (tt) => (((tt - m.started_ms) / span) * 1000).toFixed(1);
@@ -2123,7 +2125,7 @@ function drawStats() {
   body.innerHTML = `<div class="stack">
     <div class="panel"><table class="stats">
       <thead><tr><th>Round</th><th>Result</th><th>Length</th><th>Elims</th><th>Deaths</th><th>Assists</th><th>Revives</th><th>K/D</th><th>Combat</th><th>Support</th><th>Objective</th><th>Team cash</th><th>Scoreboard</th></tr></thead>
-      <tbody>${rows}<tr class="total"><td>Game</td><td></td><td>${s.ended_ms ? clock(s.ended_ms - s.started_ms) : ""}</td><td class="e">${t.elims}</td><td class="d">${t.deaths}</td><td>${t.assists}</td><td>${t.revives}</td><td>${kd(t.elims, t.deaths)}</td><td>${t.combat ?? "—"}</td><td>${t.support ?? "—"}</td><td>${t.objective ?? "—"}</td><td>${money(t.team_cash)}</td><td>${t.scoreboard_reads || "—"}</td></tr></tbody>
+      <tbody>${rows}${total}</tbody>
     </table></div>
     <div class="panel"><h2>Timeline</h2>
       ${s.matches.map((m) => `<div style="margin-bottom:12px"><div class="row note"><b style="color:var(--text)">${esc(m.label)}</b><span class="spacer"></span><span>${clock(0)}</span>–<span>${m.ended_ms ? clock(m.ended_ms - m.started_ms) : "…"}</span></div>${mini(m)}</div>`).join("")}
