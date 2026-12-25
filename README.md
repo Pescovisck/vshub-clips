@@ -175,7 +175,7 @@ under Releases with its changes from `CHANGELOG.md`. That happens once per
 version; a version that already has a release isn't built again. If a build
 fails, run the Release workflow by hand on `main`.
 
-In-app updates are off until `app/tauri.conf.json` has the public half of a
+In-app updates are on because `app/tauri.conf.json` has the public half of a
 signing key. `app/tools/new-update-key.ps1` makes the key, once, on the owner's
 PC. The private half goes into the repository secret `TAURI_SIGNING_PRIVATE_KEY`
 and nowhere else, except a safe backup: installed apps only accept updates

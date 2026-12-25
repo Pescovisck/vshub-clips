@@ -5,6 +5,12 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.9.2 (2026-12-25)
+
+- In-app updates are on. From this version, a new one shows as a button at the top with
+  what's changed, and installs when you say so, once THE FINALS is closed and no video is
+  being saved. This version is the last one to install by hand.
+
 ## 0.9.1 (2026-12-25)
 
 - "Show in folder" opens the clip's own folder with the clip selected. It opened Documents
