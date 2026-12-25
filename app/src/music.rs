@@ -172,8 +172,9 @@ const FADE_IN: usize = RATE * 3 / 10;
 const FADE_OUT: usize = RATE * 2;
 /// Where a song starts over: just enough not to click.
 const SEAM: usize = RATE / 100;
-/// Anything below this (-60 dB) at either end of a song is silence.
-const SILENCE: i16 = 33;
+/// Anything below this (-45 dB) at either end of a song is silence. MP3 and AAC
+/// put a little noise there, which would bring the beat in late.
+const SILENCE: i16 = 184;
 
 fn sample(b: &[u8]) -> f32 {
     i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0
@@ -336,7 +337,7 @@ mod tests {
 
     #[test]
     fn short_songs_start_over() {
-        let mut s = [pcm(0, 500), pcm(9_000, 2_000), pcm(5, 700)].concat();
+        let mut s = [pcm(40, 500), pcm(9_000, 2_000), pcm(5, 700)].concat();
         trim(&mut s, true);
         assert_eq!(s.len() / 4, 2_000);
         let again = s.clone();

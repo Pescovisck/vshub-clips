@@ -13,6 +13,8 @@ and 1.0.0 is the first public release.
   shorter than the reel starts over.
 - Songs are copied into the `music` folder in the recordings folder and stay there for the
   next reel. Files put in that folder by hand show up too.
+- Videos can be made without the graphics card again, when that one can't do it. Windows'
+  own encoder stopped partway with real recordings.
 
 ## 0.4.0 (2026-12-25)
 

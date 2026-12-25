@@ -883,14 +883,17 @@ impl Output {
         }
     }
 
-    /// Holds back until the encoder has caught up.
-    unsafe fn wait(&self) -> Result<()> {
+    /// Holds back until the encoder has caught up. It goes by what is waiting:
+    /// Windows' software encoder leaves frames out when they come faster than
+    /// the rate it was told, and never counts those as processed.
+    unsafe fn wait(&self, scene: &Scene) -> Result<()> {
         unsafe {
+            let most = QUEUE * scene.width as u64 * scene.height as u64 * 4;
             let started = Instant::now();
             loop {
                 let mut s = MF_SINK_WRITER_STATISTICS { cb: std::mem::size_of::<MF_SINK_WRITER_STATISTICS>() as u32, ..Default::default() };
                 self.w.GetStatistics(self.video, &mut s)?;
-                if s.qwNumSamplesReceived.saturating_sub(s.qwNumSamplesProcessed) <= QUEUE {
+                if s.dwByteCountQueued as u64 <= most {
                     return Ok(());
                 }
                 if started.elapsed() > STUCK {
@@ -904,7 +907,7 @@ impl Output {
     /// Writes what is drawn on the card's target.
     unsafe fn picture(&self, card: &Card, scene: &Scene, t: i64, dur: i64) -> Result<()> {
         unsafe {
-            self.wait()?;
+            self.wait(scene)?;
             let sample = match &self.frames {
                 Frames::Pool(pool) => {
                     let started = Instant::now();
@@ -1475,7 +1478,7 @@ mod tests {
         let file = wav("song", 44_100, 1, 2);
         check_music(&file).unwrap();
         let scene = Scene::plain(320, 180);
-        let shots = [(part(1, 0, Some(4_000)), &scene), (part(2, 0, Some(4_000)), &scene)];
+        let shots = [(part(1, 0, Some(4_000)), &scene), (part(2, 1_000, Some(5_000)), &scene)];
         let make_it = |name: &str, balance: f32| {
             let out = temp(name);
             let track = Track { path: file.clone(), from_ms: 500, balance };
