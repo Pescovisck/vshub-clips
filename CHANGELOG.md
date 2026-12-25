@@ -14,9 +14,13 @@ from Finals Replay 0.5.0.
   as a video. Press C to start one, I and O to set its ends. Clips are saved in
   the `clips` folder inside the recordings folder, in the original quality.
 - The Versus Hub look, with pages for tonight's matches, every match by session,
-  and your stats by rank, map and mode. Highlights and Community are marked as
-  still being built.
-- The scoreboard looks like the game's own. Clicking a player or a team still
+  and your stats by rank, map and mode. Community is marked as still being built.
+- Highlights shows your saved clips: play them in the app, rename them, delete
+  them (they go to the Recycle Bin), find them in their folder, or open the match
+  they came from. Finding the best moments for you comes later.
+- Map pictures are kept as soon as the loading screen shows, so maps whose
+  loading screen isn't in the recording get one too.
+- The scoreboard looks like the game's own and takes less room than before. Clicking a player or a team still
   filters the replay.
 - The scoreboard lists everyone who played, including people who left before it
   was read, and a club tag no longer stands in for a player's name.

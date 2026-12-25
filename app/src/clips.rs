@@ -193,6 +193,14 @@ mod tests {
     }
 
     #[test]
+    fn deleting_takes_the_clip_out_of_the_folder() {
+        let root = folder("delete", &["test clip.mp4", "B.mp4"]);
+        delete(&root, &root.join(FOLDER).join("test clip.mp4")).unwrap();
+        assert_eq!(list(&root).iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["B"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn only_touches_the_clips_folder() {
         let root = folder("scope", &["A.mp4"]);
         let chunk = root.join("chunk.mp4");

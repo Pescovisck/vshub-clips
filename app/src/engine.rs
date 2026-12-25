@@ -21,6 +21,7 @@ use crate::capture::{Capture, CaptureEvent, OcrFrame, RecordConfig, Shared};
 use crate::clock;
 use crate::detector::Detector;
 use crate::diagnostics::{self, Diagnostics};
+use crate::postmatch::Stills;
 use crate::game;
 use crate::hud::HudProfile;
 use crate::ocr::Ocr;
@@ -199,6 +200,8 @@ struct Engine {
     mic: audio::MicChoice,
     obs_rx: Receiver<(Observation, f32)>,
     boost_until: Arc<AtomicI64>,
+    /// Loading screens of the maps in the game being played.
+    stills: Arc<Mutex<Stills>>,
     diag: Arc<Mutex<Option<Diagnostics>>>,
     diag_enabled: Arc<AtomicBool>,
     ocr_ok: Arc<AtomicBool>,
@@ -269,9 +272,10 @@ impl Engine {
         let boost_until = Arc::new(AtomicI64::new(0));
         let diag_enabled = Arc::new(AtomicBool::new(settings.diagnostics));
         let diag = Arc::new(Mutex::new(None::<Diagnostics>));
+        let stills = Arc::new(Mutex::new(Stills::default()));
         let ocr_ok = Arc::new(AtomicBool::new(true));
         let (post_tx, post_rx) = unbounded::<(String, PostOutcome)>();
-        spawn_ocr_thread(profile, ocr_rx, obs_tx, boost_until.clone(), diag.clone(), diag_enabled.clone(), shared.clone(), ocr_ok.clone());
+        spawn_ocr_thread(profile, ocr_rx, obs_tx, boost_until.clone(), diag.clone(), diag_enabled.clone(), shared.clone(), ocr_ok.clone(), stills.clone());
 
         let mic = Arc::new(Mutex::new(settings.mic_choice()));
         let mut e = Self {
@@ -288,6 +292,7 @@ impl Engine {
             obs_rx,
             boost_until,
             diag,
+            stills,
             diag_enabled,
             ocr_ok,
             run: None,
@@ -730,6 +735,7 @@ impl Engine {
             // with the rolling buffer.
             log::info!("session {} not kept: {:?} isn't recorded", s.id, s.mode);
             let _ = self.store.delete_session_file(&s.id);
+            self.stills.lock().forget(&s);
             self.shared.cut_request.store(true, Ordering::Relaxed);
             self.publish_status();
             return;
@@ -743,6 +749,7 @@ impl Engine {
             self.pending_saves.retain(|x| x.id != s.id);
             self.pending_saves.push(s.clone());
         }
+        self.stills.lock().save(&self.store, &s);
         self.recent_saved.push_back((s.id.clone(), now));
         self.post_queue.retain(|x| *x != s.id);
         self.post_queue.push_front(s.id.clone());
@@ -1020,6 +1027,7 @@ fn spawn_ocr_thread(
     diag_enabled: Arc<AtomicBool>,
     shared: Arc<Shared>,
     ocr_ok: Arc<AtomicBool>,
+    stills: Arc<Mutex<Stills>>,
 ) {
     std::thread::Builder::new()
         .name("ocr".into())
@@ -1060,6 +1068,7 @@ fn spawn_ocr_thread(
                 // 16:9 1080p frame the reading is tuned on.
                 let layout = crate::layout::current();
                 let raw = std::sync::Arc::new(f.image);
+                stills.lock().look(t, &raw);
                 let frame = crate::ocr::prepare(&raw, &layout);
                 for (name, r) in &regions {
                     let every = if boosted { r.boost_ms.unwrap_or(r.every_ms) } else { r.every_ms } as i64;
