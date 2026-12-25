@@ -50,6 +50,7 @@ pub mod health;
 pub mod engine;
 pub mod export;
 pub mod game;
+pub mod highlights;
 pub mod hud;
 pub mod icons;
 pub mod layout;

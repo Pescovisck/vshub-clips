@@ -8,15 +8,24 @@
 // THE FINALS on a 16:9 screen, as fractions of it. `pin` is the side a part
 // sticks to on wider screens.
 const HUD_PARTS = {
-  score: { name: "Scores", crop: [0.022, 0.036, 0.128, 0.222], pin: 0 },
-  feed: { name: "Kill feed", crop: [0.735, 0.014, 0.26, 0.156], pin: 1 },
-  hp: { name: "Health", crop: [0.032, 0.86, 0.203, 0.095], pin: 0 },
+  score: { name: "Scores", crop: [0.022, 0.036, 0.135, 0.145], pin: 0 },
+  bar: { name: "Objectives", crop: [0.383, 0.05, 0.235, 0.04], pin: 0.5 },
+  feed: { name: "Kill feed", crop: [0.715, 0.014, 0.265, 0.156], pin: 1 },
+  hp: { name: "Health", crop: [0.03, 0.852, 0.212, 0.108], pin: 0 },
   team: { name: "Team", crop: [0.032, 0.684, 0.208, 0.16], pin: 0 },
-  gear: { name: "Loadout", crop: [0.785, 0.8, 0.183, 0.157], pin: 1 },
-  timer: { name: "Clock", crop: [0.48, 0.043, 0.04, 0.038], pin: 0.5 },
+  gear: { name: "Loadout", crop: [0.783, 0.792, 0.187, 0.168], pin: 1 },
+  timer: { name: "Clock", crop: [0.48, 0.043, 0.04, 0.034], pin: 0.5 },
 };
-function hudCrop(id, aspect) {
-  const { crop: [x, y, w, h], pin } = HUD_PARTS[id], k = Math.min(1, 16 / 9 / aspect);
+// How a mode lays its display out: "sides" is one team against another, with
+// a bar at the top in place of scores and clock; "four" has four teams' scores.
+function hudOf(mode) {
+  if (["Point Break", "Power Shift", "Team Deathmatch", "Terminal Attack", "Head 2 Head"].includes(mode)) return "sides";
+  return ["Ranked", "Cashout", "Cashout (Bots)", "World Tour"].includes(mode) ? "four" : "three";
+}
+const hudHas = (hud, id) => (hud === "sides" ? id !== "score" && id !== "timer" : id !== "bar");
+function hudCrop(id, aspect, hud) {
+  const part = HUD_PARTS[id], pin = part.pin;
+  const [x, y, w, h] = id === "score" && hud === "four" ? [0.022, 0.036, 0.135, 0.222] : id === "team" && hud === "sides" ? [0.032, 0.705, 0.145, 0.139] : part.crop, k = Math.min(1, 16 / 9 / aspect);
   return { x: pin + (x - pin) * k, y, w: w * k, h };
 }
 
@@ -25,9 +34,9 @@ function hudCrop(id, aspect) {
 // video. Everything else: left, top and width, on a 324x576 (or 704x396) sheet.
 const ED_SHAPES = { tall: { w: 1080, h: 1920, sheet: [324, 576] }, wide: { w: 1920, h: 1080, sheet: [704, 396] } };
 const ED_LAYOUTS = {
-  mid: { name: "Action in the middle", game: [104 / 576, 296 / 576], title: [72, 8, 180], score: [10, 50, 52], timer: [91, 62, 44], feed: [164, 50, 150], hp: [10, 410, 180], gear: [196, 408, 118], team: [10, 466, 150], image: [246, 472, 58] },
-  fill: { name: "Fill the screen", game: [0, 1], title: [62, 14, 200], score: [10, 66, 84], timer: [112, 66, 44], feed: [176, 66, 138], team: [10, 408, 150], hp: [10, 480, 176], gear: [196, 468, 118], image: [254, 126, 60] },
-  whole: { name: "Whole view", game: [196 / 576, 182 / 576], title: [62, 14, 200], score: [10, 66, 118], feed: [156, 70, 158], timer: [205, 136, 60], hp: [12, 388, 190], gear: [210, 388, 104], team: [12, 448, 190], image: [226, 452, 72] },
+  mid: { name: "Action in the middle", game: [104 / 576, 296 / 576], title: [72, 8, 180], score: [10, 50, 52], bar: [10, 50, 148], timer: [91, 62, 44], feed: [164, 50, 150], hp: [10, 410, 180], gear: [196, 408, 118], team: [10, 466, 150], image: [246, 472, 58] },
+  fill: { name: "Fill the screen", game: [0, 1], title: [62, 14, 200], score: [10, 66, 84], bar: [10, 66, 160], timer: [112, 66, 44], feed: [176, 66, 138], team: [10, 408, 150], hp: [10, 480, 176], gear: [196, 468, 118], image: [254, 126, 60] },
+  whole: { name: "Whole view", game: [196 / 576, 182 / 576], title: [62, 14, 200], score: [10, 66, 118], bar: [10, 66, 140], feed: [156, 70, 158], timer: [205, 136, 60], hp: [12, 388, 190], gear: [210, 388, 104], team: [12, 448, 190], image: [226, 452, 72] },
   wide: { name: "Wide", game: [0, 1], title: [236, 300, 232], image: [630, 30, 50] },
 };
 const ED_BACK = [13, 13, 13], ED_COLOURS = ["#3822FF", "#22FF98", "#FFE600", "#FF5722", "#FFFFFF"];
@@ -52,7 +61,7 @@ function keepLook(ed) {
 }
 
 // Opens the editor on part of a match, or on a saved clip.
-// src: { id | path, title, chunks, in, out, back }
+// src: { id | path, title, mode, chunks, in, out, back }
 function openEditor(src) {
   state.edit = { ...src, look: newLook(), sel: null, cutting: null };
   location.hash = "#/edit";
@@ -75,9 +84,10 @@ function edFrame(ed, vw, vh) {
     const p = look.pos[`${lay}.${id}`] || start(from);
     return { ...p, h: (p.w * W * tall) / H };
   };
-  const pieces = [];
+  const pieces = [], hud = hudOf(ed.mode);
   const cut = (id, name, c, from) => pieces.push({ id, name, kind: "cut", crop: c, ...at(id, (c.h * vh) / (c.w * vw), from) });
-  if (!wide) for (const id in HUD_PARTS) if (!look.off.includes(id)) cut(id, HUD_PARTS[id].name, look.crops[id] || hudCrop(id, aspect));
+  // A video that was made vertical already has no display to cut out.
+  if (!wide && aspect > 1.2) for (const id in HUD_PARTS) if (hudHas(hud, id) && !look.off.includes(id)) cut(id, HUD_PARTS[id].name, look.crops[`${hud}.${id}`] || hudCrop(id, aspect, hud), id === "team" && hud === "sides" ? [L[id][0], L[id][1], L[id][2] * 0.75] : undefined);
   for (const e of look.extra) if (!look.off.includes(e.id)) cut(e.id, e.name, e.crop, [0.3 * shape.sheet[0], 0.4 * shape.sheet[1], 0.4 * shape.sheet[0]]);
   for (const m of look.images) if (!look.off.includes(m.id)) pieces.push({ id: m.id, name: m.name, kind: "image", src: m.src, ...at(m.id, m.h / m.w, L.image) });
   if (look.showTitle && ed.title.trim()) pieces.push({ id: "title", name: "Title", kind: "title", ...at("title", 0.2) });
@@ -179,6 +189,7 @@ function renderEditor() {
     </div></div>`);
 
   const v = $("#ed-v"), canvas = $("#ed-c"), g = canvas.getContext("2d"), over = $("#ed-over"), stage = $("#ed-stage");
+  const hud = hudOf(ed.mode);
   let win = null, playing = false, frame = null, box = null;
 
   // ---- time
@@ -305,7 +316,7 @@ function renderEditor() {
       $("#ed-cut-x").onclick = done;
       $("#ed-cut-ok").onclick = () => {
         const { id, crop } = ed.cutting, own = l.extra.find((e) => e.id === id);
-        if (own) own.crop = crop; else if (id) l.crops[id] = crop;
+        if (own) own.crop = crop; else if (id) l.crops[`${hud}.${id}`] = crop;
         else { const n = "cut" + Date.now(); l.extra.push({ id: n, name: `Your cut ${l.extra.length + 1}`, crop }); ed.sel = n; }
         done();
       };
@@ -313,7 +324,7 @@ function renderEditor() {
     }
     const wide = l.shape === "wide", p = pieceNow();
     const isOn = (id) => (id === "title" ? l.showTitle : id === "banner" ? l.banner : !l.off.includes(id));
-    const parts = [...(wide ? [] : Object.entries(HUD_PARTS).map(([id, h]) => [id, h.name])), ...l.extra.map((e) => [e.id, e.name]), ...l.images.map((m) => [m.id, m.name]), ["title", "Title"], ["banner", "Banner"]];
+    const parts = [...(wide ? [] : Object.entries(HUD_PARTS).filter(([id]) => hudHas(hud, id) && !(v.videoWidth && v.videoWidth / v.videoHeight <= 1.2)).map(([id, h]) => [id, h.name])), ...l.extra.map((e) => [e.id, e.name]), ...l.images.map((m) => [m.id, m.name]), ["title", "Title"], ["banner", "Banner"]];
     const own = p && (l.extra.some((e) => e.id === p.id) || p.kind === "image");
     el.innerHTML = `<section><h2>Shape</h2>${seg("shape", [["tall", "Vertical 9:16"], ["wide", "Wide 16:9"]])}
         ${wide ? "" : `<h3>Layout</h3>${seg("layout", ["mid", "fill", "whole"].map((k) => [k, ED_LAYOUTS[k].name]))}`}
@@ -336,7 +347,7 @@ function renderEditor() {
     on("#ed-btext", "oninput", (e) => { l.bannerText = e.target.value; changed(); });
     on("#ed-new", "onclick", () => { v.pause(); ed.cutting = { id: null, crop: null }; layout(); side(); });
     on("#ed-recut", "onclick", () => { v.pause(); ed.cutting = { id: p.id, crop: p.crop }; layout(); side(); });
-    on("#ed-reset", "onclick", () => { delete l.pos[`${frame.lay}.${p.id}`]; delete l.crops[p.id]; changed(); side(); });
+    on("#ed-reset", "onclick", () => { delete l.pos[`${frame.lay}.${p.id}`]; delete l.crops[`${hud}.${p.id}`]; changed(); side(); });
     on("#ed-del", "onclick", () => { l.extra = l.extra.filter((x) => x.id !== p.id); l.images = l.images.filter((x) => x.id !== p.id); for (const k in l.pos) if (k.endsWith("." + p.id)) delete l.pos[k]; ed.sel = null; changed(); side(); });
     on("#ed-img", "onclick", () => $("#ed-file").click());
     on("#ed-file", "onchange", (e) => addImage(e.target.files[0]));

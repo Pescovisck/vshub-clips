@@ -8,7 +8,7 @@ use finals_core::export::Part;
 use finals_core::scene::Scene;
 use finals_core::session::{EventKind, EventStatus, Session};
 use finals_core::settings::{Settings, config_dir};
-use finals_core::store::{SessionSummary, Store};
+use finals_core::store::{SavedMoment, SessionSummary, Store};
 use finals_core::types::Source;
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -140,6 +140,8 @@ struct SessionView {
     session: Session,
     chunks: Vec<ChunkView>,
     live: bool,
+    /// The best moments, best first.
+    moments: Vec<SavedMoment>,
 }
 
 /// A game still being played: ours, or one Finals Replay is recording (its
@@ -158,7 +160,8 @@ fn session_view(store: &Store, s: Session, live_id: Option<&str>) -> SessionView
         })
         .collect();
     let live = is_live(&s, live_id);
-    SessionView { session: s, chunks, live }
+    let moments = if live { Vec::new() } else { store.moments(&s) };
+    SessionView { session: s, chunks, live, moments }
 }
 
 fn live_id(state: &AppState) -> Option<String> {
@@ -257,8 +260,16 @@ struct ExportEvent {
 enum How {
     /// As it is, which is quick and keeps the quality.
     Copy,
-    /// Drawn again as the scene says, with its pictures (image files).
-    Draw(Scene, Vec<Vec<u8>>),
+    /// Drawn again. Each part has its scene, by index; the pictures (image
+    /// files) are shared.
+    Draw { scenes: Vec<Scene>, which: Vec<usize>, files: Vec<Vec<u8>> },
+}
+
+/// The interface's pictures: image files in base64.
+fn picture_files(pictures: &[String]) -> Result<Vec<Vec<u8>>, String> {
+    use base64::Engine;
+    let files = pictures.iter().map(|p| base64::engine::general_purpose::STANDARD.decode(p)).collect::<Result<Vec<_>, _>>().map_err(|_| "A picture couldn't be read.")?;
+    Ok(files)
 }
 
 /// Writes a video from a game's footage; `prep` picks the parts and the file
@@ -305,11 +316,15 @@ fn run_export(app: AppHandle, state: &AppState, id: String, clip: bool, how: How
         let cancel = &|| stop.load(Ordering::Relaxed);
         let res = match &how {
             How::Copy => finals_core::export::write_parts(&parts, &out, progress, cancel),
-            How::Draw(scene, files) => files
+            How::Draw { scenes, which, files } => files
                 .iter()
                 .map(|f| finals_core::render::picture(f))
                 .collect::<anyhow::Result<Vec<_>>>()
-                .and_then(|pictures| finals_core::render::render(&parts, scene, &pictures, &out, progress, cancel)),
+                .and_then(|pictures| {
+                    // One scene is for every part.
+                    let shots: Vec<_> = parts.iter().enumerate().map(|(i, p)| (p.clone(), &scenes[which.get(i).copied().unwrap_or(0)])).collect();
+                    finals_core::render::render(&shots, &pictures, &out, progress, cancel)
+                }),
         };
         *busy.lock() = None;
         let done = match res {
@@ -379,10 +394,8 @@ fn render_clip(
     scene: Scene,
     pictures: Vec<String>,
 ) -> Result<(), String> {
-    use base64::Engine;
     long_enough(from_ms, to_ms)?;
-    let files = pictures.iter().map(|p| base64::engine::general_purpose::STANDARD.decode(p)).collect::<Result<Vec<_>, _>>().map_err(|_| "A picture couldn't be read.")?;
-    let how = How::Draw(scene, files);
+    let how = How::Draw { scenes: vec![scene], which: Vec::new(), files: picture_files(&pictures)? };
     match (id, path) {
         (Some(id), _) => start_export(app, &state, id, true, how, |store, s| clip_of(store, s, from_ms, to_ms, &title)),
         (None, Some(path)) => {
@@ -394,6 +407,55 @@ fn render_clip(
         }
         _ => Err("There's nothing to save.".into()),
     }
+}
+
+/// One piece of a reel: part of a game (`id`) or of a saved clip (`path`).
+#[derive(serde::Deserialize)]
+struct ReelItem {
+    id: Option<String>,
+    path: Option<String>,
+    from_ms: i64,
+    to_ms: i64,
+    /// Which of the scenes it's drawn with.
+    scene: usize,
+}
+
+/// Saves pieces of games and clips, one after the other, as one video.
+#[tauri::command(async)]
+fn render_reel(app: AppHandle, state: State<'_, AppState>, items: Vec<ReelItem>, title: String, scenes: Vec<Scene>, pictures: Vec<String>) -> Result<(), String> {
+    let files = picture_files(&pictures)?;
+    let store = state.store()?;
+    let (mut parts, mut which) = (Vec::new(), Vec::new());
+    for i in &items {
+        long_enough(i.from_ms, i.to_ms)?;
+        match (&i.id, &i.path) {
+            (Some(id), _) => {
+                let s = store.load_session(id).map_err(|_| "One of the matches in the reel is gone. Take it out and try again.")?;
+                if is_live(&s, live_id(&state).as_deref()) {
+                    return Err("One of the matches in the reel is still recording.".into());
+                }
+                let found = finals_core::export::clip_parts(&store.footage(&s), i.from_ms, i.to_ms);
+                if found.is_empty() {
+                    return Err("The footage of one of the clips is gone. Take it out and try again.".into());
+                }
+                parts.extend(found);
+            }
+            (None, Some(path)) => {
+                let path = finals_core::clips::checked(&store.root, path.as_ref()).map_err(|_| "One of your clips in the reel is gone. Take it out and try again.")?;
+                parts.push(Part { path, from_ms: i.from_ms, to_ms: Some(i.to_ms) });
+            }
+            _ => return Err("There's nothing to save.".into()),
+        }
+        if i.scene >= scenes.len() {
+            return Err("There's nothing to save.".into());
+        }
+        // A piece can run over several files.
+        which.resize(parts.len(), i.scene);
+    }
+    let how = How::Draw { scenes, which, files };
+    let now = chrono::Local::now().format(finals_core::clips::TIME_FORMAT).to_string();
+    let out = new_file(&store, finals_core::clips::FOLDER, &finals_core::export::titled(&title, None, Some(&now)))?;
+    run_export(app, &state, "reel".into(), true, how, parts, out)
 }
 
 /// Stops the video being saved, if there is one.
@@ -1062,6 +1124,7 @@ fn main() {
             export_game,
             export_clip,
             render_clip,
+            render_reel,
             cancel_export,
             list_clips,
             rename_clip,

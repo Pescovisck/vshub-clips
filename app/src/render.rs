@@ -44,20 +44,26 @@ const STUCK: Duration = Duration::from_secs(15);
 /// The message of an export the user stopped.
 pub const CANCELLED: &str = "cancelled";
 
-/// Makes the clip `parts` (one after the other) into `out`, drawn as `scene`
-/// says. `pictures` have premultiplied alpha (see `picture`). `progress` gets
+/// A stretch of footage and how it is drawn.
+pub type Shot<'a> = (Part, &'a Scene);
+
+/// Makes the `shots`, one after the other, into `out`. Their scenes are all
+/// the same size. `pictures` have premultiplied alpha (see `picture`). `progress` gets
 /// 0..1; `cancel` stops early. A file that isn't finished is removed.
-pub fn render(parts: &[Part], scene: &Scene, pictures: &[Image], out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
+pub fn render(shots: &[Shot], pictures: &[Image], out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
     crate::health::mf_start()?;
-    scene.check(pictures.len())?;
-    if parts.is_empty() {
-        bail!("no footage to export");
+    let Some((_, first)) = shots.first() else { bail!("no footage to export") };
+    for (_, scene) in shots {
+        scene.check(pictures.len())?;
+        if (scene.width, scene.height) != (first.width, first.height) {
+            bail!("the parts of a video have different sizes");
+        }
     }
     let tmp = out.with_extension("mp4.part");
     let mut res = Err(anyhow!("not started"));
     for hardware in [true, false] {
         let started = Instant::now();
-        res = make(hardware, parts, scene, pictures, &tmp, progress, cancel);
+        res = make(hardware, shots, pictures, &tmp, progress, cancel);
         // Some graphics cards write footage that plays as solid green.
         if hardware && res.is_ok() {
             res = crate::health::check_picture(&tmp).map_err(|e| anyhow!("the picture is broken: {e}"));
@@ -726,25 +732,25 @@ impl Output {
     }
 }
 
-fn make(hardware: bool, parts: &[Part], scene: &Scene, pictures: &[Image], tmp: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
-    let stretches: Vec<Stretch> = parts
+fn make(hardware: bool, shots: &[Shot], pictures: &[Image], tmp: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
+    let stretches: Vec<Stretch> = shots
         .iter()
-        .map(|p| {
+        .map(|(p, _)| {
             let to = p.to_ms.or_else(|| crate::store::mp4_duration_ms(&p.path)).with_context(|| format!("no video in {}", p.path.display()))?;
             Ok(Stretch { from: p.from_ms.max(0) * TICKS_PER_MS, to: to * TICKS_PER_MS })
         })
         .collect::<Result<_>>()?;
     let total = stretches.iter().map(|s| s.to - s.from).sum::<i64>().max(1);
     unsafe {
-        let mut card = Card::new(hardware, scene, pictures)?;
+        let mut card = Card::new(hardware, shots[0].1, pictures)?;
         let mut has_sound = false;
-        for p in parts {
+        for (p, _) in shots {
             has_sound |= Sound::reader(&p.path)?.is_some();
         }
         let mut out: Option<Output> = None;
         let mut offset = 0i64;
         let mut drawn = 0u64;
-        for (part, stretch) in parts.iter().zip(&stretches) {
+        for ((part, scene), stretch) in shots.iter().zip(&stretches) {
             let mut video = Picture::open(&part.path, &card)?;
             if stretch.from > 0 {
                 seek(&video.r, stretch.from)?;
@@ -804,7 +810,8 @@ mod tests {
     fn soft(name: &str, parts: &[Part], scene: &Scene, pictures: &[Image]) -> PathBuf {
         crate::health::mf_start().unwrap();
         let out = temp(name);
-        make(false, parts, scene, pictures, &out, &mut |_| {}, &|| false).unwrap();
+        let shots: Vec<Shot> = parts.iter().map(|p| (p.clone(), scene)).collect();
+        make(false, &shots, pictures, &out, &mut |_| {}, &|| false).unwrap();
         out
     }
 
@@ -908,11 +915,33 @@ mod tests {
     }
 
     #[test]
+    fn each_part_is_drawn_its_own_way() {
+        crate::health::mf_start().unwrap();
+        let red = Image { width: 2, height: 2, bgra: [0, 0, 255, 255].repeat(4) };
+        let (plain, mut covered) = (Scene::plain(1280, 720), Scene::plain(1280, 720));
+        covered.layers.push(Layer::Picture { index: 0, place: Rect::FULL, opacity: 1.0 });
+        let out = temp("ways");
+        make(false, &[(part(1, 0, Some(500)), &plain), (part(1, 0, Some(500)), &covered)], &[red], &out, &mut |_| {}, &|| false).unwrap();
+        // The middle: blue in the footage, red under the picture.
+        let px = |ms| {
+            let f = frame(&out, ms);
+            let o = ((f.height / 2 * f.width + f.width / 2) * 4) as usize;
+            [f.bgra[o + 2], f.bgra[o + 1], f.bgra[o]]
+        };
+        let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) <= 20);
+        assert!(near(px(100), [5, 0, 254]), "{:?}", px(100));
+        assert!(near(px(700), [255, 0, 0]), "{:?}", px(700));
+        let sizes = render(&[(part(1, 0, None), &plain), (part(1, 0, None), &Scene::plain(320, 180))], &[], &out, &mut |_| {}, &|| false);
+        assert!(sizes.is_err());
+        let _ = std::fs::remove_file(&out);
+    }
+
+    #[test]
     fn a_stopped_or_failed_render_leaves_nothing() {
         let out = temp("stopped");
-        let e = render(&[part(1, 0, None)], &Scene::plain(320, 180), &[], &out, &mut |_| {}, &|| true).unwrap_err();
+        let e = render(&[(part(1, 0, None), &Scene::plain(320, 180))], &[], &out, &mut |_| {}, &|| true).unwrap_err();
         assert_eq!(e.to_string(), CANCELLED);
-        assert!(render(&[part(1, 60_000, Some(61_000))], &Scene::plain(320, 180), &[], &out, &mut |_| {}, &|| false).is_err());
+        assert!(render(&[(part(1, 60_000, Some(61_000)), &Scene::plain(320, 180))], &[], &out, &mut |_| {}, &|| false).is_err());
         assert!(!out.exists() && !out.with_extension("mp4.part").exists());
     }
 
@@ -921,7 +950,7 @@ mod tests {
     fn renders_with_what_the_pc_has() {
         let out = temp("any");
         let mut last = 0.0;
-        render(&[part(1, 500, Some(2_500))], &Scene::plain(1280, 720), &[], &out, &mut |p| last = p, &|| false).unwrap();
+        render(&[(part(1, 500, Some(2_500)), &Scene::plain(1280, 720))], &[], &out, &mut |p| last = p, &|| false).unwrap();
         assert_eq!(last, 1.0);
         let h = crate::health::check_file(&out);
         assert!(h.ok(), "{h:?}");
