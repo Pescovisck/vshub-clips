@@ -51,6 +51,7 @@ pub mod engine;
 pub mod export;
 pub mod game;
 pub mod hud;
+pub mod icons;
 pub mod layout;
 pub mod lobby;
 pub mod mic;

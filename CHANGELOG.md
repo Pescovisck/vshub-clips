@@ -20,6 +20,8 @@ from Finals Replay 0.5.0.
   they came from. Finding the best moments for you comes later.
 - Map pictures are kept as soon as the loading screen shows, so maps whose
   loading screen isn't in the recording get one too.
+- The icon is the plain white logo, redrawn for the small sizes in the tray and
+  taskbar. It turns dark when Windows uses its light theme.
 - The scoreboard looks like the game's own and takes less room than before. Clicking a player or a team still
   filters the replay.
 - The scoreboard lists everyone who played, including people who left before it

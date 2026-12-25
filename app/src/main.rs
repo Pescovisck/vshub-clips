@@ -738,6 +738,18 @@ fn single_instance() -> bool {
     }
 }
 
+/// The logo for the tray, at the size and in the colour it is shown.
+fn tray_logo() -> Option<tauri::image::Image<'static>> {
+    use finals_core::icons;
+    tauri::image::Image::from_bytes(icons::png(icons::sizes().0, icons::light_taskbar())).map_err(|e| log::warn!("tray icon: {e}")).ok()
+}
+
+fn window_logo(w: &tauri::WebviewWindow) {
+    if let Ok(h) = w.hwnd() {
+        finals_core::icons::set_on_window(h.0, finals_core::icons::light_taskbar());
+    }
+}
+
 /// Shows the main window, creating it first if the app started in the tray
 /// (the web view isn't loaded until someone opens it). Returns true if it
 /// already existed.
@@ -751,6 +763,7 @@ fn show_main(app: &AppHandle) -> bool {
     if let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == "main") {
         match tauri::WebviewWindowBuilder::from_config(app, cfg).and_then(|b| b.build()) {
             Ok(w) => {
+                window_logo(&w);
                 let _ = w.set_focus();
             }
             Err(e) => log::error!("couldn't open the window: {e}"),
@@ -909,8 +922,8 @@ fn main() {
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &finish, &quit])?;
             let mut tray = TrayIconBuilder::with_id("main").tooltip("VSHUB Clips").menu(&menu).show_menu_on_left_click(false);
-            if let Some(icon) = app.default_window_icon() {
-                tray = tray.icon(icon.clone());
+            if let Some(icon) = tray_logo() {
+                tray = tray.icon(icon);
             }
             tray.on_menu_event(|app, e| match e.id.as_ref() {
                 "open" => {
@@ -933,7 +946,14 @@ fn main() {
                 }
             })
             .build(app)?;
-            let _ = handle;
+            finals_core::icons::on_theme_change(move || {
+                if let Some(tray) = handle.tray_by_id("main") {
+                    let _ = tray.set_icon(tray_logo());
+                }
+                if let Some(w) = handle.get_webview_window("main") {
+                    window_logo(&w);
+                }
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
