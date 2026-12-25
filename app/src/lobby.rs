@@ -1460,7 +1460,7 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
     m.kills.sort_by_key(|k| k.t_ms);
     // Your elim read off a kill feed row that names a teammate, with no row of
     // yours for it: that row is yours, its name half faded in ("ICl" for
-    // Pescovisck). Read again a moment later it can run into the row below
+    // yours). Read again a moment later it can run into the row below
     // and take a teammate's name from there (2026-12-24).
     {
         use crate::session::EventStatus::{Duplicate, Inferred, Misread, Removed};
@@ -1571,8 +1571,8 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
         m.kills[i].duplicate |= again;
     }
     // A revive row still up while teammates' name markers drift across it
-    // ("BRAVO'ENE Jiesse > Nicolai.Visashi", "BRAVO > Jiesse Ni olai.Visashi")
-    // or its own name half read ("sse"): the names next to the arrow are still
+    // ("Cascad'ENE BigHole > SkilledAtlas", "Cascad > BigHole Ski ledAtlas")
+    // or its own name half read ("ole"): the names next to the arrow are still
     // the first read's, whoever else it was taken for.
     for i in 0..m.kills.len() {
         let k = &m.kills[i];
@@ -2243,7 +2243,7 @@ mod tests {
     }
 
     /// Real case (2026-12-24): your row slid in half faded and read "ICl", a
-    /// second later it ran into the row below ("Jeffrey TrumpKirk"). The elim
+    /// second later it ran into the row below (a teammate's name). The elim
     /// was read off that same row, so it's yours, once.
     #[test]
     fn your_elims_row_is_not_a_teammates() {
@@ -3020,7 +3020,7 @@ const REVIVE_ROW_MS: i64 = 10_000;
 /// unreadable or the row below's.
 const ROW_SETTLES_MS: i64 = 2_000;
 
-/// `words` read together are `name`, or the end of it ("sse" for Jiesse).
+/// `words` read together are `name`, or the end of it ("ole" for BigHole).
 fn is_name_or_end(words: &[&str], name: &str) -> bool {
     let (w, n) = (norm_alnum(&words.concat()).to_lowercase(), norm_alnum(name).to_lowercase());
     let (wl, nl) = (w.chars().count(), n.chars().count());
