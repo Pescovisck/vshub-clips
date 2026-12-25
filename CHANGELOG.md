@@ -5,6 +5,16 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.6.0 (2026-12-25)
+
+- Clips and reels can go straight to your YouTube channel. You connect the channel once, in
+  your browser, then fill in a title, a description and who can watch it. It starts as
+  private, and nothing is uploaded until you press Publish.
+- The upload goes on while you do something else and picks up where it was when the
+  connection drops. When it's done there's a link to the video.
+- This only shows in versions set up with a Google project, which this one isn't yet
+  (`docs/youtube.md`).
+
 ## 0.5.0 (2026-12-25)
 
 - Reels can have music. Add a file of your own (MP3, M4A, AAC, WAV or FLAC), listen to it,

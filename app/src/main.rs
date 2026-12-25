@@ -11,6 +11,8 @@ use finals_core::session::{EventKind, EventStatus, Session};
 use finals_core::settings::{Settings, config_dir};
 use finals_core::store::{SavedMoment, SessionSummary, Store};
 use finals_core::types::Source;
+use finals_core::vault::WindowsVault;
+use finals_core::youtube::{self, Config, Vault};
 use parking_lot::Mutex;
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
@@ -32,6 +34,8 @@ struct AppState {
     updating: std::sync::atomic::AtomicBool,
     /// The microphone check in Settings, while it runs.
     mic_test: Mutex<Option<finals_core::mic_test::MicTest>>,
+    /// Signing in to YouTube or uploading to it, while that goes on: set to stop it.
+    youtube: Arc<Mutex<Option<Arc<AtomicBool>>>>,
 }
 
 impl AppState {
@@ -789,6 +793,149 @@ fn reveal_file(path: String) -> Result<(), String> {
     Ok(())
 }
 
+// ---------------------------------------------------------------- YouTube
+
+/// Opens a web page in the default browser. Explorer, used for the fixed ones,
+/// doesn't take every address with a query.
+fn open_page(url: &str) -> Result<(), String> {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{HSTRING, w};
+    if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1:") {
+        return Err("not a web page".into());
+    }
+    let h = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL) };
+    // Above 32 means it worked.
+    if h.0 as isize > 32 { Ok(()) } else { Err(format!("Windows error {}", h.0 as isize)) }
+}
+
+fn youtube_config() -> Result<Config, String> {
+    Config::built_in().ok_or_else(|| "This version can't publish to YouTube.".into())
+}
+
+fn youtube_vault(config: &Config) -> WindowsVault {
+    WindowsVault::new(if config.test { "VSHUB Clips test/YouTube" } else { "VSHUB Clips/YouTube" })
+}
+
+/// Marks signing in or uploading as going on, one at a time.
+fn youtube_begin(state: &AppState) -> Result<Arc<AtomicBool>, String> {
+    let mut busy = state.youtube.lock();
+    if busy.is_some() {
+        return Err("Something is already on its way to YouTube.".into());
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    *busy = Some(stop.clone());
+    Ok(stop)
+}
+
+#[derive(Serialize)]
+struct YoutubeStatus {
+    connected: bool,
+    /// Not the real YouTube, but a stand-in for trying things out.
+    test: bool,
+}
+
+/// None when this build can't publish, and then nothing about it shows.
+#[tauri::command(async)]
+fn youtube_status() -> Option<YoutubeStatus> {
+    let config = Config::built_in()?;
+    Some(YoutubeStatus { connected: youtube_vault(&config).load().is_some(), test: config.test })
+}
+
+/// Lets the player connect their channel in the browser. Answers when they're
+/// done there.
+#[tauri::command]
+async fn youtube_connect(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let config = youtube_config()?;
+    let stop = youtube_begin(&state)?;
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let vault = youtube_vault(&config);
+        youtube::connect(&config, &vault, &open_page, &|| stop.load(Ordering::Relaxed)).map_err(|e| e.to_string())
+    })
+    .await;
+    *state.youtube.lock() = None;
+    // Back from the browser.
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        show_main(&h);
+    });
+    res.map_err(|e| e.to_string())?
+}
+
+/// Forgets the channel. False if Google couldn't be told.
+#[tauri::command(async)]
+fn youtube_disconnect(state: State<'_, AppState>) -> Result<bool, String> {
+    let config = youtube_config()?;
+    youtube_begin(&state)?;
+    let res = youtube::disconnect(&config, &youtube_vault(&config));
+    *state.youtube.lock() = None;
+    res.map_err(|e| e.to_string())
+}
+
+#[derive(Clone, Serialize)]
+struct YoutubeEvent {
+    /// The clip it's about.
+    path: String,
+    progress: f64,
+    /// The connection is gone and it's being tried again.
+    waiting: bool,
+    video: Option<youtube::Video>,
+    error: Option<String>,
+}
+
+/// Uploads a saved clip in the background: the player's press on Publish, and
+/// the only way anything goes to YouTube. "youtube" events tell how it goes.
+#[tauri::command(async)]
+fn youtube_publish(app: AppHandle, state: State<'_, AppState>, path: String, post: youtube::Post) -> Result<(), String> {
+    let config = youtube_config()?;
+    let file = finals_core::clips::checked(&state.store()?.root, path.as_ref()).map_err(|e| e.to_string())?;
+    let stop = youtube_begin(&state)?;
+    let busy = state.youtube.clone();
+    std::thread::spawn(move || {
+        let ev = |progress: f64, waiting: bool| YoutubeEvent { path: path.clone(), progress, waiting, video: None, error: None };
+        let mut last = (-1.0f64, false);
+        let mut progress = |p| {
+            let (at, waiting) = match p {
+                youtube::Progress::Sending(at) => (at, false),
+                youtube::Progress::Waiting(at) => (at, true),
+            };
+            if (at - last.0).abs() >= 0.005 || waiting != last.1 {
+                last = (at, waiting);
+                let _ = app.emit("youtube", ev(at, waiting));
+            }
+        };
+        let res = youtube::publish(&config, &youtube_vault(&config), &post, &file, &mut progress, stop);
+        *busy.lock() = None;
+        let done = match res {
+            Ok(v) => YoutubeEvent { video: Some(v), ..ev(1.0, false) },
+            Err(e) => YoutubeEvent { error: Some(e.to_string()), ..ev(0.0, false) },
+        };
+        let _ = app.emit("youtube", done);
+    });
+    Ok(())
+}
+
+/// Stops signing in or uploading.
+#[tauri::command]
+fn youtube_stop(state: State<AppState>) {
+    if let Some(stop) = state.youtube.lock().as_ref() {
+        stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Opens one of the pages around publishing; no address comes from the UI.
+#[tauri::command]
+fn youtube_open(page: String, id: Option<String>) -> Result<(), String> {
+    match page.as_str() {
+        "video" => open_page(&youtube::video_url(&id.unwrap_or_default()).ok_or("not a video")?),
+        "terms" => open_page("https://www.youtube.com/t/terms"),
+        "google-privacy" => open_page("https://policies.google.com/privacy"),
+        "access" => open_page("https://security.google.com/settings/security/permissions"),
+        "privacy" => open_page(&youtube_config()?.privacy_url),
+        _ => Err("not a page".into()),
+    }
+}
+
 // ---------------------------------------------------------------- updates
 
 #[derive(Clone, Serialize)]
@@ -1087,7 +1234,7 @@ fn main() {
             if std::env::args().any(|a| a == "--overhead-test") {
                 let _ = eng.tx.send(Command::OverheadTest);
             }
-            app.manage(AppState { settings: Mutex::new(settings.clone()), engine: eng, open_game: Mutex::new(None), exporting: Arc::new(Mutex::new(None)), stop_export: Default::default(), update: Mutex::new(None), updating: Default::default(), mic_test: Mutex::new(None) });
+            app.manage(AppState { settings: Mutex::new(settings.clone()), engine: eng, open_game: Mutex::new(None), exporting: Arc::new(Mutex::new(None)), stop_export: Default::default(), update: Mutex::new(None), updating: Default::default(), mic_test: Mutex::new(None), youtube: Default::default() });
             listen_for_show(handle.clone());
             if finals_core::updates::ENABLED {
                 watch_for_updates(handle.clone());
@@ -1161,6 +1308,12 @@ fn main() {
             list_music,
             add_music,
             open_music_folder,
+            youtube_status,
+            youtube_connect,
+            youtube_disconnect,
+            youtube_publish,
+            youtube_stop,
+            youtube_open,
             list_clips,
             rename_clip,
             delete_clip,

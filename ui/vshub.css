@@ -360,6 +360,23 @@ h1, h2 { font-family: var(--font-title); font-weight: 400; }
 body:has(#clips-page) #toast { right: auto; left: 24px; }
 @media (max-width: 1100px) { .hl { grid-template-columns: minmax(0, 1fr) 290px; gap: 18px; } .rl-row .cc-v { display: none; } }
 
+/* ---------- publishing to YouTube ---------- */
+.yt .cn-b { flex-basis: 360px; }
+.yt .cn-b form { display: block; }
+.yt .cn-b label, .yt .cn-b h3 { display: block; margin: 14px 0 6px; font-size: 14px; font-weight: 700; }
+.yt .cn-b input[type=text], .yt textarea { width: 100%; max-width: none; font-size: 15px; font-weight: 500; }
+.yt textarea { padding: 8px 10px; border: 1px solid var(--line-2); border-radius: 2px; background: var(--panel-2); color: var(--text); font-family: inherit; line-height: 1.4; resize: vertical; }
+.yt h2 { margin: 0; font: 400 22px/1.2 var(--font-title); }
+.yt .cn-b p { margin: 10px 0; }
+.yt .cn-b .switch { display: flex; padding: 0; } .yt .switch input:checked { background: var(--pick); }
+.yt .cn-b .row { margin-top: 18px; }
+.yt .cn-b .yt-bad { padding: 8px 12px; border-left: 4px solid #FF5722; background: var(--panel-2); color: var(--text); }
+.yt .cn-b .yt-small { margin-top: 16px; font-size: 13px; }
+.yt progress { width: 100%; height: 10px; margin-top: 8px; accent-color: var(--pick); }
+.lnk { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
+.lnk:hover { color: var(--text); }
+.lnk:focus-visible, .yt textarea:focus-visible { outline: 2px solid var(--pick); outline-offset: 2px; }
+
 /* ---------- highlight color ---------- */
 .colours { display: flex; flex-wrap: wrap; gap: 10px; }
 .colours button, .colours input { width: 32px; height: 32px; padding: 0; border: 1px solid #525252; border-radius: 2px; background: none; cursor: pointer; }

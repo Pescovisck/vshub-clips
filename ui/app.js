@@ -685,7 +685,7 @@ async function playClip(c, at = 0, play = true) {
   box.innerHTML = `${long.length ? `<div class="cn-v"></div>` : `<video controls playsinline src="${esc(fileSrc(c.path) + part)}"></video>`}
     <div class="cn-b"><form id="cn-form"><input id="cn-title" type="text" maxlength="60" value="${esc(c.title)}" aria-label="Clip title"><button class="btn primary" id="cn-save" hidden>Rename</button></form>
       <p>${c.map ? esc(mapLook(c.map).title) + ", " : ""}${w.day} ${w.time}. ${item ? clock(itemMs(item)) + ", " : ""}${gb(c.bytes)}.</p>
-      <div class="row">${c.length_ms == null ? "" : `<button class="btn" id="cn-edit">Edit</button><button class="btn" id="cn-reel" data-key="${esc(c.path)}"></button>`}${m ? `<a class="btn" href="#/game/${encodeURIComponent(m.id)}">Open the match</a>` : ""}<button class="btn" id="cn-show">Show in folder</button><button class="btn" id="cn-del">Delete</button><button class="btn" id="cn-close">Close</button></div></div>`;
+      <div class="row">${c.length_ms == null ? "" : `<button class="btn" id="cn-edit">Edit</button><button class="btn" id="cn-reel" data-key="${esc(c.path)}"></button>`}${m ? `<a class="btn" href="#/game/${encodeURIComponent(m.id)}">Open the match</a>` : ""}${state.yt && c.length_ms != null ? `<button class="btn" id="cn-yt">Publish to YouTube</button>` : ""}<button class="btn" id="cn-show">Show in folder</button><button class="btn" id="cn-del">Delete</button><button class="btn" id="cn-close">Close</button></div></div>`;
   const seek = long.length ? clipPlayer($(".cn-v", box), long, item.from, item.to) : null, v = $("video", box);
   viewerSound(v);
   if (seek) seek(item.from, play);
@@ -708,6 +708,7 @@ async function playClip(c, at = 0, play = true) {
   };
   $("#cn-show").onclick = () => invoke("reveal_file", { path: c.path }).catch((e) => toast(esc(e)));
   $("#cn-close").onclick = closeClip;
+  if ($("#cn-yt")) $("#cn-yt").onclick = () => publishClip(c);
   if ($("#cn-reel")) $("#cn-reel").onclick = () => toggleReel(clipItem(c));
   if ($("#cn-edit")) $("#cn-edit").onclick = () => editClip(item);
   $("#cn-del").onclick = async () => {
@@ -2310,6 +2311,7 @@ const SET_ICONS = {
 };
 
 async function renderSettings() {
+  await ytRefresh();
   const s = (state.settings = await invoke("get_settings"));
   const sw = (id, on, label) => `<label class="switch"><input type="checkbox" id="${id}" ${on ? "checked" : ""} aria-label="${esc(label)}"/></label>`;
   const row = (k, c, cls = "") => `<div class="srow ${cls}">${k}<div class="c">${c}</div></div>`;
@@ -2350,6 +2352,7 @@ async function renderSettings() {
       ${row(key("Start with Windows", "In the tray"), sw("f-startup", s.start_with_windows, "Start with Windows"))}
       ${row(key("Close to tray", "Keeps recording; reopens on your last game"), sw("f-tray", s.close_to_tray, "Close to tray"))}
       ${row(`<span class="k">Check for updates<small id="f-version"></small></span>`, `<button class="btn small ghost" id="check-update">Check now</button>${sw("f-updates", s.check_updates !== false, "Check for updates")}`)}
+      ${ytRow(row, key)}
       ${row(key("Built on Finals Replay", "The open source recorder by QuentinSoftpaw"), `<button class="btn small ghost" id="kofi-full">Support its author on Ko-fi</button>`)}
     </div>`),
     sec("adv", "06", "Advanced", `<button class="disc" id="adv-disc" aria-expanded="false" aria-controls="adv">${SET_ICONS.chev}<span id="adv-l">Show</span></button>
@@ -2366,7 +2369,7 @@ async function renderSettings() {
     ${state.records ? "" : `<div class="banner"><div><b>Finals Replay is running, so it does the recording.</b> <span class="sub">VSHUB Clips shows its games and leaves its settings alone. To record with VSHUB Clips and the settings here, close Finals Replay and open VSHUB Clips again.</span></div></div>`}
     ${sections.join("")}</div>`);
 
-  wireColours();
+  wireColours(); wireYtRow();
   // Saving: the whole form, whenever anything is committed.
   let quality = s.quality, recordFilter = rf, engine = s.capture_engine === "standard" ? "standard" : "hardware";
   const savedTag = $("#saved");
@@ -2639,6 +2642,7 @@ async function boot() {
   await checkRecorder();
   if (!state.records) setInterval(() => { if (!document.hidden) checkRecorder(); }, 5000);
   renderPill();
+  ytBoot();
   route();
   if (state.settings && state.settings.setup_done === false) showSetup();
   invoke("take_open_game").then((id) => { if (id) location.hash = `#/game/${encodeURIComponent(id)}`; }).catch(() => {});
@@ -2660,9 +2664,13 @@ async function boot() {
     if (btn && btn.dataset.id === ev.id) { btn.textContent = exportLabel(ev.id); btn.disabled = !done; }
     const cb = $("#ct-save"); if (cb) { cb.textContent = clipLabel(); cb.disabled = !done; }
     if (ev.path) {
-      toast(`${ev.clip && !made?.reel ? "Clip" : "Video"} saved. ${ev.clip ? '<a class="btn small primary" href="#/highlights">See your clips</a> ' : ""}<button class="btn small ${ev.clip ? "" : "primary"}" id="export-show">Show in folder</button>`, 15000);
+      toast(`${ev.clip && !made?.reel ? "Clip" : "Video"} saved. ${ev.clip ? '<a class="btn small primary" href="#/highlights">See your clips</a> ' : ""}${ev.clip && state.yt ? `<button class="btn small" id="export-yt">Publish to YouTube</button>` : `<button class="btn small ${ev.clip ? "" : "primary"}" id="export-show">Show in folder</button>`}`, 15000);
       if (ev.clip) loadClips();
       const b = $("#export-show"); if (b) b.onclick = () => invoke("reveal_file", { path: ev.path });
+      const y = $("#export-yt"); if (y) y.onclick = async () => {
+        const c = ((await invoke("list_clips").catch(() => null)) || []).find((x) => x.path === ev.path);
+        $("#toast").hidden = true; if (c) publishClip(c); else toast("That clip is gone.");
+      };
     } else if (ev.error === "cancelled") toast("Stopped. Nothing was saved.");
     else if (ev.error) toast(`Couldn't save the ${ev.clip && !made?.reel ? "clip" : "video"}: ${esc(ev.error)}`, 10000);
   });
@@ -2722,6 +2730,7 @@ var MockBackend = (() => {
   const status = { game_running: true, capturing: true, recording: true, phase: "in_match", errors: [], footage_gb: 3.4, cap_gb: 40, frames_encoded: 1000, perf: { engine: "hardware", frames: 3600, cb_avg_us: 210, cb_max_us: 1900, wait_avg_us: 0, wait_max_us: 0, queue_avg: 0.4, queue_max: 3, duplicated: 0, dropped: 0 }, engine_fallback: false, ocr_ms: 22, ocr_ok: true, player_name_missing: true, diagnostics: true, last_frame_age_ms: 30, profile_warning: null,
     live: { id: "live", started_ms: now - 9 * 60e3, mode: "World Tour", tournament: true, matches: [{ label: "Round 1", ended: true, stats: st(3, 1, 1, 0, true, 12000) }, { label: "Round 2", ended: false, stats: st(1, 0, 0, 1, false, null) }], totals: st(4, 1, 1, 1, true, 12000), recent: [[now - 60e3, "elim", "VICTIM99"], [now - 200e3, "death", "BADGUY"]] } };
   const mockSongs = [];
+  const mockYt = new URLSearchParams(location.search).has("yt") ? { connected: new URLSearchParams(location.search).has("on"), test: false } : null;
   const mockClips = [["Double elim at the vault", "Monaco", s0 + 60e3, 33e3], ["Clip", "Seoul", now - 28 * 3600e3, 12e3], ["Last second steal with a very long title that has to wrap somewhere", "Kyoto 1568", now - 50 * 3600e3, 71e3], ["Named by hand", null, now - 90 * 3600e3, null]]
     .map(([title, map, at_ms, length_ms], i) => ({ title, map, at_ms, length_ms, dated: !!map, bytes: 4.18e7, path: `/devtest/recordings/chunks/c${i % 3 + 1}.webm?${i}` }));
   // Teammates and opponents, and older matches for the graphs. ?few = only a few matches.
@@ -2747,7 +2756,7 @@ var MockBackend = (() => {
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
         case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;
-        case "app_version": return "0.5.0-dev";
+        case "app_version": return "0.6.0-dev";
         case "mic_test_start": mockMic = { volume: args.volume, t0: performance.now() }; return null;
         case "mic_test_stop": mockMic = null; return null;
         case "mic_test_volume": if (mockMic) mockMic.volume = args.volume; return null;
@@ -2773,6 +2782,27 @@ var MockBackend = (() => {
             else if (p < 1) emit({ id, clip, progress: p, path: null, error: null });
             else { clearInterval(t); emit({ id, clip, progress: 1, path: `C:\\Users\\you\\Videos\\Finals Replay\\exports\\${args.id}.mp4`, error: null }); }
           }, 300);
+          return null;
+        }
+        // Dev hooks: ?yt = can publish, &on = connected, &drop = the connection drops, &ytfail = YouTube refuses
+        case "youtube_status": return mockYt ? { ...mockYt } : null;
+        case "youtube_connect": await new Promise((ok, no) => { window.__stopYt = () => no("cancelled"); setTimeout(ok, 1500); }); mockYt.connected = true; return null;
+        case "youtube_disconnect": mockYt.connected = false; return true;
+        case "youtube_open": window.__lastOpen = args; return null;
+        case "youtube_stop": window.__stopYt?.(); return null;
+        case "youtube_publish": {
+          window.__lastPublish = args;
+          const q = new URLSearchParams(location.search), emit = (more) => (mockListeners.youtube || []).forEach((cb) => cb({ payload: { path: args.path, progress: p, waiting: false, video: null, error: null, ...more } }));
+          let p = 0, n = 0;
+          const t = setInterval(() => {
+            n++;
+            if (q.has("drop") && n > 2 && n < 8) return emit({ waiting: true });
+            p = Math.min(1, p + 0.13);
+            if (q.has("ytfail") && p > 0.5) { clearInterval(t); emit({ error: "Your channel has reached YouTube's limit for uploads. Try again tomorrow." }); }
+            else if (n > 10 + (q.has("drop") ? 5 : 0)) { clearInterval(t); emit({ progress: 1, video: { id: "abcDEF123-_", channel: "Ranger", visibility: args.post.visibility } }); }
+            else emit({});
+          }, 300);
+          window.__stopYt = () => { clearInterval(t); emit({ error: "cancelled" }); };
           return null;
         }
         case "list_music": return mockSongs;

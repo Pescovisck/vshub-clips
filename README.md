@@ -144,6 +144,9 @@ cd app
 cargo build --release
 ```
 
+Publishing to YouTube stays hidden in a build without a Google client id: see
+[docs/youtube.md](docs/youtube.md).
+
 This produces `app\target\release\finals-replay.exe` (runs portable) and the
 `hud-replay` developer tool. `app\ship.ps1 -Notes "..."` builds and drops a
 side-by-side build in `dist\builds\<time>\`; add `-Installer` to build the
