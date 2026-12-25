@@ -1042,6 +1042,19 @@ fn main() -> Result<()> {
         }
         // clip <root> <id> <from s> <to s> <out.mp4>: part of a game, timed
         // from its start.
+        // moments <root>: the best moments of every saved game.
+        Some("moments") => {
+            let store = finals_core::store::Store::new(Path::new(args.get(2).context("moments <root>")?))?;
+            for s in store.list_sessions() {
+                let clock = |t: i64| format!("{}:{:02}", (t - s.started_ms) / 60_000, (t - s.started_ms) / 1000 % 60);
+                println!("{} {} {:?}", s.id, s.mode.as_deref().unwrap_or("?"), s.result);
+                for m in store.moments(&s) {
+                    let x = &m.moment;
+                    println!("  {:3} {:?} x{} in {:.1}s, also {:?}: {} to {} | {} @ {:.1}s", x.score, x.kind, x.count, x.span_ms as f32 / 1000.0, x.also, clock(x.from_ms), clock(x.to_ms), m.path.display(), m.still_ms as f32 / 1000.0);
+                }
+            }
+            Ok(())
+        }
         Some("edit") => {
             // edit <video.mp4> <from ms> <to ms> <edit.json> <out.mp4>: an edited clip, as the
             // interface asks for it (see devtest/edit.json).

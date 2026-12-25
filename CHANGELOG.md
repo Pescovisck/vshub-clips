@@ -18,6 +18,10 @@ from Finals Replay 0.5.0.
 - Edit a clip before saving it: vertical (9:16) or wide, with the kill feed, health
   and other parts of the game's display cut out and placed where you like, a title,
   a banner and your own images. Edited clips are cut exactly where you choose.
+- Highlights finds the best moments of your matches by itself: elims close together,
+  team wipes, paybacks, double revives and the elim that won it. Open one to trim it.
+- Reels: put moments and saved clips in order and save them as one video, wide or
+  vertical. Tonight offers one made of your session's best moments.
 - Highlights shows your saved clips: play them in the app, rename them, delete
   them (they go to the Recycle Bin), find them in their folder, or open the match
   they came from. Finding the best moments for you comes later.
