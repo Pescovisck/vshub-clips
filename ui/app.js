@@ -612,17 +612,92 @@ function paintMatches() {
 }
 
 // ------------------------------------------------------------- highlights, community
-// Sections still being built say so, and offer what works today.
-function renderHighlights() {
-  setPage(`<div class="page wide"><section class="soon"><h1>Your highlights will live here</h1>
-    <p>This page is being built. It will show the clips you saved and the best moments found in each match.</p>
-    <p>For now, open a match, press C to cut a clip, and find it in your clips folder.</p>
-    <div class="row"><a class="btn primary" href="#/matches">Pick a match</a><button class="btn" id="open-clips">Open clips folder</button></div></section></div>`);
+// Your saved clips. The best moments of a match get found later, and the page
+// says so.
+const clipName = (p) => p.split(/[\\/]/).pop();
+const clipMatch = (c) => (c.dated ? (state.sessions || []).find((s) => c.at_ms >= s.started_ms && c.at_ms <= (s.ended_ms ?? s.started_ms)) : null);
+async function renderHighlights() {
+  setPage(`<div class="page wide" id="clips-page">
+    <div class="clips-h"><div><h1>Your clips</h1><p id="clips-sum"></p></div><button class="btn" id="open-clips">Open clips folder</button></div>
+    <section id="clip-now" class="clip-now" aria-label="Clip playing" hidden></section>
+    <div id="clip-grid" class="clip-grid"></div></div>`);
   $("#open-clips").onclick = async () => {
     const dir = (await getSettingsCached().catch(() => null))?.recordings_dir;
     if (dir) invoke("open_path", { path: `${dir.replace(/[\\/]+$/, "")}\\clips` }).catch((e) => toast(esc(e)));
   };
+  await loadSessions();
+  await loadClips();
 }
+// Reads the folder again and redraws the list. A clip that is playing goes on.
+async function loadClips() {
+  if (!$("#clips-page")) return;
+  let list;
+  try { list = (await invoke("list_clips")) || []; } catch (e) { toast(`Couldn't read your clips: ${esc(e)}`); return; }
+  const grid = $("#clip-grid"); if (!grid) return; // another page by now
+  state.clips = list;
+  $("#clips-sum").textContent = list.length ? `${plural(list.length, "clip")}, ${gb(list.reduce((n, c) => n + c.bytes, 0))}. Finding the best moments for you is still being built.` : "";
+  grid.innerHTML = list.map((c, i) => {
+    const w = when(c.at_ms);
+    return `<button class="ccard" data-clip="${i}"><span class="cc-v"><video muted playsinline preload="none" tabindex="-1" aria-hidden="true"></video><i>${c.length_ms == null ? "Can't be read" : clock(c.length_ms)}</i></span>
+      <span class="cc-b"><b>${esc(c.title)}</b><small>${c.map ? esc(mapLook(c.map).title) + ", " : ""}${w.day} ${w.time}</small></span></button>`;
+  }).join("") || `<section class="soon"><p>No clips yet. Open a match and press C to cut one.</p><div class="row"><a class="btn primary" href="#/matches">Pick a match</a></div></section>`;
+  $$("[data-clip]", grid).forEach((b) => (b.onclick = () => playClip(state.clips[+b.dataset.clip])));
+  // A still from each clip, only once it scrolls into view.
+  const seen = new IntersectionObserver((es) => es.forEach((e) => {
+    if (!e.isIntersecting) return;
+    seen.unobserve(e.target);
+    const v = $("video", e.target), c = list[+e.target.dataset.clip];
+    if (c.length_ms != null) { v.preload = "metadata"; v.src = `${fileSrc(c.path)}#t=${Math.min(2, c.length_ms / 2000)}`; }
+  }), { root: document.querySelector("main"), rootMargin: "200px" });
+  $$("[data-clip]", grid).forEach((b) => seen.observe(b));
+  markClip();
+}
+const markClip = () => { const on = $("#clip-now")?.dataset.path; $$("[data-clip]").forEach((b) => b.classList.toggle("on", state.clips[+b.dataset.clip].path === on)); };
+function closeClip() {
+  const box = $("#clip-now"); if (!box) return;
+  // Lets go of the file, so it can be renamed or deleted.
+  const v = $("video", box); if (v) { v.pause(); v.removeAttribute("src"); v.load(); }
+  box.hidden = true; box.innerHTML = ""; delete box.dataset.path; markClip();
+}
+function playClip(c, at = 0, play = true) {
+  closeClip();
+  const box = $("#clip-now"), w = when(c.at_ms), m = clipMatch(c);
+  box.dataset.path = c.path; box.hidden = false;
+  box.innerHTML = `<video controls playsinline src="${esc(fileSrc(c.path))}"></video>
+    <div class="cn-b"><form id="cn-form"><input id="cn-title" type="text" maxlength="60" value="${esc(c.title)}" aria-label="Clip title"><button class="btn primary" id="cn-save" hidden>Rename</button></form>
+      <p>${c.map ? esc(mapLook(c.map).title) + ", " : ""}${w.day} ${w.time}. ${c.length_ms == null ? "" : clock(c.length_ms) + ", "}${gb(c.bytes)}.</p>
+      <div class="row">${m ? `<a class="btn" href="#/game/${encodeURIComponent(m.id)}">Open the match</a>` : ""}<button class="btn" id="cn-show">Show in folder</button><button class="btn" id="cn-del">Delete</button><button class="btn" id="cn-close">Close</button></div></div>`;
+  const v = $("video", box);
+  if (at) v.currentTime = at;
+  if (play) v.play().catch(() => {});
+  v.onerror = () => { if (v.getAttribute("src")) toast("This clip can't be played. The file may be damaged or gone."); };
+  const title = $("#cn-title"), save = $("#cn-save");
+  title.oninput = () => (save.hidden = !title.value.trim() || title.value.trim() === c.title);
+  title.onkeydown = (e) => { if (e.key === "Escape") { title.value = c.title; save.hidden = true; title.blur(); } };
+  $("#cn-form").onsubmit = async (e) => {
+    e.preventDefault();
+    if (save.hidden) return;
+    const t = v.currentTime, going = !v.paused, name = title.value.trim();
+    closeClip();
+    let path = c.path;
+    try { path = await invoke("rename_clip", { path, title: name }); } catch (err) { toast(esc(err)); }
+    await loadClips();
+    const now = state.clips.find((x) => clipName(x.path) === clipName(path));
+    if (now && $("#clip-now")) playClip(now, t, going);
+  };
+  $("#cn-show").onclick = () => invoke("reveal_file", { path: c.path }).catch((e) => toast(esc(e)));
+  $("#cn-close").onclick = closeClip;
+  $("#cn-del").onclick = async () => {
+    if (!confirm(`Delete "${c.title}"? It goes to the Recycle Bin.`)) return;
+    closeClip();
+    try { await invoke("delete_clip", { path: c.path }); toast("Clip moved to the Recycle Bin."); } catch (err) { toast(esc(err)); }
+    loadClips();
+  };
+  markClip();
+  document.querySelector("main").scrollTo({ top: 0, behavior: "smooth" });
+}
+
+// Sections still being built say so.
 function renderCommunity() {
   setPage(`<div class="page wide"><section class="soon"><h1>Community comes later</h1>
     <p>Leaderboards, and win rates for maps, weapons and gadgets, will go here once there is real data to show.</p>
@@ -2564,7 +2639,8 @@ async function boot() {
     if (btn && btn.dataset.id === ev.id) { btn.textContent = exportLabel(ev.id); btn.disabled = !done; }
     const cb = $("#ct-save"); if (cb) { cb.textContent = clipLabel(); cb.disabled = !done; }
     if (ev.path) {
-      toast(`${ev.clip ? "Clip" : "Video"} saved. <button class="btn small primary" id="export-show">Show in folder</button>`, 15000);
+      toast(`${ev.clip ? "Clip" : "Video"} saved. ${ev.clip ? '<a class="btn small primary" href="#/highlights">See your clips</a> ' : ""}<button class="btn small ${ev.clip ? "" : "primary"}" id="export-show">Show in folder</button>`, 15000);
+      if (ev.clip) loadClips();
       const b = $("#export-show"); if (b) b.onclick = () => invoke("reveal_file", { path: ev.path });
     } else if (ev.error) toast(`Couldn't save the ${ev.clip ? "clip" : "video"}: ${esc(ev.error)}`, 10000);
   });
@@ -2623,6 +2699,8 @@ var MockBackend = (() => {
   let settings = { player_name: "", quality: "low", record_audio: true, record_mic: false, mic_device: "", mic_device_name: "", mic_volume: 100, recordings_dir: "C:\\Users\\you\\Videos\\Finals Replay", storage_cap_gb: 40, game_process: "Discovery*.exe", diagnostics: true, diagnostics_cap_gb: 3, chunk_seconds: 120, close_to_tray: true, start_with_windows: true, check_updates: true, setup_done: !new URLSearchParams(location.search).has("setup") };
   const status = { game_running: true, capturing: true, recording: true, phase: "in_match", errors: [], footage_gb: 3.4, cap_gb: 40, frames_encoded: 1000, perf: { engine: "hardware", frames: 3600, cb_avg_us: 210, cb_max_us: 1900, wait_avg_us: 0, wait_max_us: 0, queue_avg: 0.4, queue_max: 3, duplicated: 0, dropped: 0 }, engine_fallback: false, ocr_ms: 22, ocr_ok: true, player_name_missing: true, diagnostics: true, last_frame_age_ms: 30, profile_warning: null,
     live: { id: "live", started_ms: now - 9 * 60e3, mode: "World Tour", tournament: true, matches: [{ label: "Round 1", ended: true, stats: st(3, 1, 1, 0, true, 12000) }, { label: "Round 2", ended: false, stats: st(1, 0, 0, 1, false, null) }], totals: st(4, 1, 1, 1, true, 12000), recent: [[now - 60e3, "elim", "VICTIM99"], [now - 200e3, "death", "BADGUY"]] } };
+  const mockClips = [["Double elim at the vault", "Monaco", s0 + 60e3, 33e3], ["Clip", "Seoul", now - 28 * 3600e3, 12e3], ["Last second steal with a very long title that has to wrap somewhere", "Kyoto 1568", now - 50 * 3600e3, 71e3], ["Named by hand", null, now - 90 * 3600e3, null]]
+    .map(([title, map, at_ms, length_ms], i) => ({ title, map, at_ms, length_ms, dated: !!map, bytes: 4.18e7, path: `/devtest/recordings/chunks/c${i % 3 + 1}.webm?${i}` }));
   return {
     invoke: async (cmd, args) => {
       switch (cmd) {
@@ -2657,6 +2735,10 @@ var MockBackend = (() => {
           }, 300);
           return null;
         }
+        // Dev hook: ?noclips = an empty clips folder
+        case "list_clips": return new URLSearchParams(location.search).has("noclips") ? [] : mockClips.map((c) => ({ ...c }));
+        case "rename_clip": { const c = mockClips.find((x) => x.path === args.path); c.title = args.title; return c.path; }
+        case "delete_clip": mockClips.splice(mockClips.findIndex((x) => x.path === args.path), 1); return null;
         case "list_sessions": return summaries;
         case "ranked_history": return new URLSearchParams(location.search).has("norank") ? [] : history;
         case "map_art": return Object.fromEntries([["Fangwai City", "2026-11-27_19-08-07", [186, 23, 68]], ["Galaxy Estates", "2026-11-26_16-06-38", [214, 127, 35]], ["Kyoto 1568", "2026-11-26_15-31-37", [186, 23, 68]], ["Nozomi Citadel", "2026-11-27_11-40-48", [165, 99, 196]]]

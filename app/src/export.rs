@@ -17,7 +17,11 @@ use crate::session::Session;
 /// anything Windows won't take in a file name replaced.
 fn file_name(parts: &[Option<&str>], t_ms: i64, time_format: &str) -> String {
     let when = chrono::DateTime::from_timestamp_millis(t_ms).map(|t| t.with_timezone(&chrono::Local).format(time_format).to_string()).unwrap_or_default();
-    let parts: Vec<&str> = parts.iter().copied().flatten().chain([when.as_str()]).map(str::trim).filter(|p| !p.is_empty()).collect();
+    join_name(&[parts, &[Some(when.as_str())]].concat())
+}
+
+fn join_name(parts: &[Option<&str>]) -> String {
+    let parts: Vec<&str> = parts.iter().copied().flatten().map(str::trim).filter(|p| !p.is_empty()).collect();
     let name: String = parts.join(" - ").chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
     format!("{}.mp4", name.trim().trim_end_matches('.'))
 }
@@ -32,9 +36,17 @@ const MAX_TITLE: usize = 60;
 
 /// File name for a clip: its title, the map and the moment it starts.
 pub fn clip_name(s: &Session, title: &str, from_ms: i64) -> String {
+    file_name(&[Some(&clip_title(title)), s.map.as_deref()], from_ms, crate::clips::TIME_FORMAT)
+}
+
+/// The same for a clip that already has a map and a time in its name.
+pub fn titled(title: &str, map: Option<&str>, time: Option<&str>) -> String {
+    join_name(&[Some(&clip_title(title)), map, time])
+}
+
+fn clip_title(title: &str) -> String {
     let title: String = title.trim().chars().take(MAX_TITLE).collect();
-    let title = if title.is_empty() { "Clip" } else { &title };
-    file_name(&[Some(title), s.map.as_deref()], from_ms, "%Y-%m-%d %H-%M-%S")
+    if title.is_empty() { "Clip".into() } else { title }
 }
 
 /// A path in `dir` for `name` that doesn't exist yet ("x.mp4", "x (2).mp4", ...).

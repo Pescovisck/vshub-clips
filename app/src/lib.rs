@@ -40,6 +40,7 @@ pub mod autostart;
 pub mod calibrate;
 pub mod capture;
 pub mod clip;
+pub mod clips;
 pub mod clock;
 pub mod detector;
 pub mod diagnostics;

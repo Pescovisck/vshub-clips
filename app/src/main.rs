@@ -330,7 +330,7 @@ fn export_clip(app: AppHandle, state: State<AppState>, id: String, from_ms: i64,
         if parts.is_empty() {
             return Err("There's no footage in that part of the game.".into());
         }
-        Ok((parts, new_file(store, "clips", &finals_core::export::clip_name(s, &title, from_ms))?))
+        Ok((parts, new_file(store, finals_core::clips::FOLDER, &finals_core::export::clip_name(s, &title, from_ms))?))
     })
 }
 
@@ -551,6 +551,24 @@ fn add_live_bookmark(state: State<AppState>) {
 #[tauri::command]
 fn start_overhead_test(state: State<AppState>) {
     let _ = state.engine.tx.send(Command::OverheadTest);
+}
+
+/// The clips saved so far, newest first.
+#[tauri::command(async)]
+fn list_clips(state: State<'_, AppState>) -> Result<Vec<finals_core::clips::SavedClip>, String> {
+    Ok(finals_core::clips::list(&state.store()?.root))
+}
+
+/// Gives a clip a new title. Returns its new path.
+#[tauri::command(async)]
+fn rename_clip(state: State<'_, AppState>, path: String, title: String) -> Result<std::path::PathBuf, String> {
+    finals_core::clips::rename(&state.store()?.root, path.as_ref(), &title).map_err(|e| e.to_string())
+}
+
+/// Moves a clip to the Recycle Bin.
+#[tauri::command(async)]
+fn delete_clip(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    finals_core::clips::delete(&state.store()?.root, path.as_ref()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -937,6 +955,9 @@ fn main() {
             take_open_game,
             export_game,
             export_clip,
+            list_clips,
+            rename_clip,
+            delete_clip,
             get_settings,
             save_settings,
             list_mics,
