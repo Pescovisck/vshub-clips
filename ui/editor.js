@@ -31,7 +31,7 @@ function hudCrop(id, aspect, hud) {
 
 // ------------------------------------------------------------- shapes and layouts
 const ED_SHAPES = { tall: { name: "Vertical 9:16", w: 1080, h: 1920 }, wide: { name: "Wide 16:9", w: 1920, h: 1080 }, square: { name: "Square 1:1", w: 1080, h: 1080 }, post: { name: "Portrait 4:5", w: 1080, h: 1350 } };
-const ED_SIDES = [128, 3840]; // what a side can measure, in pixels
+const ED_SIDES = [256, 3840], ED_MOST = 3840 * 2160; // what a side can measure and the whole can hold, in pixels: more, and graphics cards refuse it
 // What each layout does with the game and the cut-outs. "own" is what the
 // player made of one of them.
 const ED_LAYOUTS = {
@@ -126,7 +126,9 @@ function packRows(lists, width, gap, target, tallest) {
   for (const a of splits(lists[0])) for (const b of splits(lists[1])) {
     const rows = [a.map(rowOf), b.map(rowOf)], hs = rows.flat().map((r) => r.h), sum = hs.reduce((n, h) => n + h, 0), mean = sum / hs.length;
     if (!hs.length) return { rows: [[], []], sum: 0 };
-    const cost = Math.abs(Math.log(sum / target)) + 0.2 * hs.reduce((n, h) => n + Math.abs(Math.log(h / mean)), 0) + 2 * hs.reduce((n, h) => n + Math.max(0, Math.log(h / tallest)), 0);
+    const cost = Math.abs(Math.log(sum / target)) + 0.2 * hs.reduce((n, h) => n + Math.abs(Math.log(h / mean)), 0) + 2 * hs.reduce((n, h) => n + Math.max(0, Math.log(h / tallest)), 0)
+      // A row that shares its width has to stay big enough to read.
+      + 3 * rows.flat().reduce((n, r) => n + (r.row.length > 1 ? Math.max(0, Math.log(tallest / 2 / r.h)) : 0), 0);
     if (!best || cost < best.cost) best = { rows, sum, cost };
   }
   return best;
@@ -158,7 +160,8 @@ function edPlaces(lay, W, H, items, look, aspect) {
   };
   let game;
   if (lay === "side") {
-    const col = cuts.length ? Math.round(W * 0.27) : 0, gw = W - 2 * edge - (col ? col + gap : 0), hh = (bottom - top - gap * (cuts.length - 1)) , sum = cuts.reduce((n, c) => n + 1 / c.ar, 0);
+    // The cut-outs get what's left of a very wide video once the whole view fits.
+    const col = cuts.length ? Math.round(Math.max(W * 0.27, Math.min(W * 0.4, W - 2 * edge - gap - (bottom - top) * aspect))) : 0, gw = W - 2 * edge - (col ? col + gap : 0), hh = (bottom - top - gap * (cuts.length - 1)) , sum = cuts.reduce((n, c) => n + 1 / c.ar, 0);
     game = [edge, top, gw, bottom - top];
     let y = top;
     for (const c of [...lists[0], ...lists[1]]) { const h = (hh / c.ar) / sum; set(c.id, edge + gw + gap, y, col, h); y += h + gap; }
@@ -174,7 +177,7 @@ function edPlaces(lay, W, H, items, look, aspect) {
     const width = W - 2 * edge, room = bottom - top, full = width / aspect;
     const n = (rows) => rows[0].length + rows[1].length;
     const want = lay === "whole" ? Math.max(room - full, room * 0.2) : room * 0.31;
-    const p = packRows(lists, width, gap, want, H * 0.2), gaps = gap * n(p.rows);
+    const p = packRows(lists, width, gap, want, H * 0.12), gaps = gap * n(p.rows);
     let f = 1;
     if (lay === "whole" && p.sum) f = Math.min(1.45, Math.max(0.6, (room - full - gaps) / p.sum), (room * 0.6 - gaps) / p.sum);
     else if (p.sum + gaps > room * 0.5) f = (room * 0.5 - gaps) / p.sum;
@@ -522,7 +525,8 @@ function renderEditor() {
     $$("[data-down]", el).forEach((b) => (b.onclick = () => shift(b.dataset.down, -1)));
     $$("[data-col]", el).forEach((b) => (b.onclick = () => { l.colour = b.dataset.col; changed(); side(); }));
     const on = (sel, ev, f) => { const x = $(sel, el); if (x) x[ev] = f; };
-    const sized = () => { const n = ["#ed-w", "#ed-hh"].map((q) => Math.round(Math.max(ED_SIDES[0], Math.min(ED_SIDES[1], +$(q).value || 1080)) / 2) * 2); l.size = n; ed.sel = null; changed(); setTimeout(() => { const at = document.activeElement?.id; side(); if (at) document.getElementById(at)?.focus(); }); };
+    const sized = () => { const n = ["#ed-w", "#ed-hh"].map((q) => Math.round(Math.max(ED_SIDES[0], Math.min(ED_SIDES[1], +$(q).value || 1080)) / 2) * 2); if (n[0] * n[1] > ED_MOST) { n[1] = Math.floor(ED_MOST / n[0] / 2) * 2; toast(`${n[0]} x ${n[1]} is the most a video this wide can have.`); }
+      l.size = n; ed.sel = null; changed(); setTimeout(() => { const at = document.activeElement?.id; side(); if (at) document.getElementById(at)?.focus(); }); };
     on("#ed-w", "onchange", sized); on("#ed-hh", "onchange", sized);
     on("#ed-col", "oninput", (e) => { l.colour = e.target.value; changed(); });
     on("#ed-bcol", "oninput", (e) => { l.back.colour = e.target.value; changed(); });
