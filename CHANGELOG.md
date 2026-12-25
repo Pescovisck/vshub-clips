@@ -5,6 +5,15 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.5.0 (2026-12-25)
+
+- Reels can have music. Add a file of your own (MP3, M4A, AAC, WAV or FLAC), listen to it,
+  choose where in the song it starts and how much you hear of the game and of the music. In
+  the middle both are equally loud, whatever the song. It fades in and out, and a song
+  shorter than the reel starts over.
+- Songs are copied into the `music` folder in the recordings folder and stay there for the
+  next reel. Files put in that folder by hand show up too.
+
 ## 0.4.0 (2026-12-25)
 
 - Reels have transitions: one clip whips, swipes, zooms, spins, flashes or glitches into

@@ -4,7 +4,7 @@
 // opened outside the app, for UI development in a normal browser.
 
 const T = window.__TAURI__;
-const invoke = T ? T.core.invoke : (cmd, args) => MockBackend.invoke(cmd, args);
+const invoke = T ? T.core.invoke : (cmd, args, options) => MockBackend.invoke(cmd, args, options);
 const listen = T ? T.event.listen : (ev, cb) => MockBackend.listen(ev, cb);
 const fileSrc = T ? (p) => T.core.convertFileSrc(p, "media") : (p) => p;
 
@@ -2721,6 +2721,7 @@ var MockBackend = (() => {
   let settings = { player_name: "", quality: "low", record_audio: true, record_mic: false, mic_device: "", mic_device_name: "", mic_volume: 100, recordings_dir: "C:\\Users\\you\\Videos\\Finals Replay", storage_cap_gb: 40, game_process: "Discovery*.exe", diagnostics: true, diagnostics_cap_gb: 3, chunk_seconds: 120, close_to_tray: true, start_with_windows: true, check_updates: true, setup_done: !new URLSearchParams(location.search).has("setup") };
   const status = { game_running: true, capturing: true, recording: true, phase: "in_match", errors: [], footage_gb: 3.4, cap_gb: 40, frames_encoded: 1000, perf: { engine: "hardware", frames: 3600, cb_avg_us: 210, cb_max_us: 1900, wait_avg_us: 0, wait_max_us: 0, queue_avg: 0.4, queue_max: 3, duplicated: 0, dropped: 0 }, engine_fallback: false, ocr_ms: 22, ocr_ok: true, player_name_missing: true, diagnostics: true, last_frame_age_ms: 30, profile_warning: null,
     live: { id: "live", started_ms: now - 9 * 60e3, mode: "World Tour", tournament: true, matches: [{ label: "Round 1", ended: true, stats: st(3, 1, 1, 0, true, 12000) }, { label: "Round 2", ended: false, stats: st(1, 0, 0, 1, false, null) }], totals: st(4, 1, 1, 1, true, 12000), recent: [[now - 60e3, "elim", "VICTIM99"], [now - 200e3, "death", "BADGUY"]] } };
+  const mockSongs = [];
   const mockClips = [["Double elim at the vault", "Monaco", s0 + 60e3, 33e3], ["Clip", "Seoul", now - 28 * 3600e3, 12e3], ["Last second steal with a very long title that has to wrap somewhere", "Kyoto 1568", now - 50 * 3600e3, 71e3], ["Named by hand", null, now - 90 * 3600e3, null]]
     .map(([title, map, at_ms, length_ms], i) => ({ title, map, at_ms, length_ms, dated: !!map, bytes: 4.18e7, path: `/devtest/recordings/chunks/c${i % 3 + 1}.webm?${i}` }));
   // Teammates and opponents, and older matches for the graphs. ?few = only a few matches.
@@ -2738,7 +2739,7 @@ var MockBackend = (() => {
     summaries[6].moments = [mo("elims", 3, now - 29.9 * 3600e3, 11e3, 70, 1)];
   }
   return {
-    invoke: async (cmd, args) => {
+    invoke: async (cmd, args, options) => {
       switch (cmd) {
         case "get_settings": return settings;
         case "save_settings": settings = args.settings; status.player_name_missing = !settings.player_name; return settings;
@@ -2746,7 +2747,7 @@ var MockBackend = (() => {
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
         case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;
-        case "app_version": return "0.4.0-dev";
+        case "app_version": return "0.5.0-dev";
         case "mic_test_start": mockMic = { volume: args.volume, t0: performance.now() }; return null;
         case "mic_test_stop": mockMic = null; return null;
         case "mic_test_volume": if (mockMic) mockMic.volume = args.volume; return null;
@@ -2774,6 +2775,9 @@ var MockBackend = (() => {
           }, 300);
           return null;
         }
+        case "list_music": return mockSongs;
+        case "add_music": { const name = decodeURIComponent(options.headers.name); if (!/\.(mp3|m4a|aac|wav|flac)$/i.test(name)) throw "That kind of file can't be used. Pick an MP3, M4A, AAC, WAV or FLAC file."; const s = { path: URL.createObjectURL(new Blob([args])), name: name.replace(/\.\w+$/, "") }; mockSongs.push(s); return s; }
+        case "open_music_folder": return null;
         // Dev hook: ?noclips = an empty clips folder
         case "list_clips": return new URLSearchParams(location.search).has("noclips") ? [] : mockClips.map((c) => ({ ...c }));
         case "rename_clip": { const c = mockClips.find((x) => x.path === args.path); c.title = args.title; return c.path; }

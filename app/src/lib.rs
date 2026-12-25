@@ -29,7 +29,7 @@
 //!
 //! Pure logic (testable without the game): `types`, `hud`, `text`, `detector`,
 //! `session`, `calibrate`, `lobby`, `ranked`, `settings`, `store`,
-//! `audio_mix`, `clip`.
+//! `audio_mix`, `clip`, `music`.
 //! Windows plumbing: `clock`, `ocr`, `encoder`, `audio`, `mic`, `capture`, `game`,
 //! `diagnostics`, `engine`.
 
@@ -60,6 +60,7 @@ pub mod mic;
 pub mod mic_test;
 pub mod logging;
 pub mod mp4info;
+pub mod music;
 pub mod ocr;
 pub mod overhead;
 pub mod postmatch;

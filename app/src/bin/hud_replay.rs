@@ -852,7 +852,7 @@ fn cmd_health(args: &[String]) -> Result<()> {
 }
 
 /// Draws `clips` (file, from ms, to ms, and again) into one video.
-fn draw(edit: &str, out: &str, clips: &[String], transitions: bool) -> Result<()> {
+fn draw(edit: &str, out: &str, clips: &[String], transitions: bool, music: Option<&finals_core::music::Track>) -> Result<()> {
     use base64::Engine;
     #[derive(serde::Deserialize)]
     struct Edit {
@@ -870,7 +870,7 @@ fn draw(edit: &str, out: &str, clips: &[String], transitions: bool) -> Result<()
         .collect::<Result<Vec<_>>>()?;
     let joins: Vec<usize> = if transitions { (1..shots.len()).collect() } else { Vec::new() };
     let t = Instant::now();
-    finals_core::render::render(&shots, &joins, &pictures, out.as_ref(), &mut |_| {}, &|| false)?;
+    finals_core::render::render(&shots, &joins, &pictures, music, out.as_ref(), &mut |_| {}, &|| false)?;
     println!("made in {:.1} s: {:?}", t.elapsed().as_secs_f32(), finals_core::health::check_file(out.as_ref()));
     Ok(())
 }
@@ -1095,15 +1095,20 @@ fn main() -> Result<()> {
             // edit <video.mp4> <from ms> <to ms> <edit.json> <out.mp4>: an edited clip, as the
             // interface asks for it (see devtest/edit-quick-cash.json).
             let [_, _, video, from, to, edit, out] = args.as_slice() else { anyhow::bail!("usage: edit <video.mp4> <from ms> <to ms> <edit.json> <out.mp4>") };
-            draw(edit, out, &[video.clone(), from.clone(), to.clone()], false)
+            draw(edit, out, &[video.clone(), from.clone(), to.clone()], false, None)
         }
-        // reel <edit.json> <out.mp4> [--cuts] <video.mp4> <from ms> <to ms> ...: several, with
-        // transitions between them, or plain cuts.
+        // reel <edit.json> <out.mp4> [--cuts] [--music=<file>,<from ms>,<balance 0..1>] <video.mp4>
+        // <from ms> <to ms> ...: several, with transitions between them, or plain cuts.
         Some("reel") => {
             let cuts = args.iter().any(|a| a == "--cuts");
-            let args: Vec<String> = args.iter().filter(|a| *a != "--cuts").cloned().collect();
-            let [_, _, edit, out, clips @ ..] = args.as_slice() else { anyhow::bail!("usage: reel <edit.json> <out.mp4> [--cuts] <video.mp4> <from ms> <to ms> ...") };
-            draw(edit, out, clips, !cuts)
+            let music = args.iter().find_map(|a| a.strip_prefix("--music=")).map(|m| {
+                let mut it = m.rsplitn(3, ',');
+                let (Some(balance), Some(from), Some(path)) = (it.next(), it.next(), it.next()) else { anyhow::bail!("--music=<file>,<from ms>,<balance 0..1>") };
+                Ok(finals_core::music::Track { path: path.into(), from_ms: from.parse()?, balance: balance.parse()? })
+            }).transpose()?;
+            let args: Vec<String> = args.iter().filter(|a| *a != "--cuts" && !a.starts_with("--music=")).cloned().collect();
+            let [_, _, edit, out, clips @ ..] = args.as_slice() else { anyhow::bail!("usage: reel <edit.json> <out.mp4> [--cuts] [--music=<file>,<from ms>,<balance>] <video.mp4> <from ms> <to ms> ...") };
+            draw(edit, out, clips, !cuts, music.as_ref())
         }
         Some("clip") => {
             let [root, id, from, to, out] = args.get(2..7).context("clip <root> <id> <from s> <to s> <out.mp4>")? else { unreachable!() };

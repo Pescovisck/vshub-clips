@@ -23,6 +23,8 @@ use windows::core::{GUID, HSTRING, Interface, PCSTR};
 use crate::clip::TICKS_PER_MS;
 use crate::export::Part;
 use crate::ocr::Image;
+use crate::audio_mix::{MicConverter, SampleFormat};
+use crate::music::{Loudness, Mix, Track};
 use crate::scene::{Frame, Layer, Rect, SOUND_BLOCK, Scene, SoundRun, Stretch};
 use crate::transition::{Join, crossfade};
 
@@ -50,8 +52,10 @@ pub type Shot<'a> = (Part, &'a Scene);
 
 /// Makes the `shots`, one after the other, into `out`. Their scenes are all
 /// the same size. Those whose index is in `joins` come in with a transition.
-/// `pictures` have premultiplied alpha (see `picture`). `progress` gets 0..1; `cancel` stops early. A file that isn't finished is removed.
-pub fn render(shots: &[Shot], joins: &[usize], pictures: &[Image], out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
+/// `pictures` have premultiplied alpha (see `picture`). `music` plays from
+/// start to end. `progress` gets 0..1; `cancel` stops early. A file that isn't finished is removed.
+#[allow(clippy::too_many_arguments)]
+pub fn render(shots: &[Shot], joins: &[usize], pictures: &[Image], music: Option<&Track>, out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
     crate::health::mf_start()?;
     let Some((_, first)) = shots.first() else { bail!("no footage to export") };
     for (_, scene) in shots {
@@ -64,7 +68,7 @@ pub fn render(shots: &[Shot], joins: &[usize], pictures: &[Image], out: &Path, p
     let mut res = Err(anyhow!("not started"));
     for hardware in [true, false] {
         let started = Instant::now();
-        res = make(hardware, shots, joins, pictures, &tmp, progress, cancel);
+        res = make(hardware, shots, joins, pictures, music, &tmp, progress, cancel);
         // Some graphics cards write footage that plays as solid green.
         if hardware && res.is_ok() {
             res = crate::health::check_picture(&tmp).map_err(|e| anyhow!("the picture is broken: {e}"));
@@ -637,12 +641,14 @@ fn sound_type() -> Result<IMFMediaType> {
 /// The sound of one part, read apart from its picture.
 struct Sound {
     r: Option<IMFSourceReader>,
+    /// For files Windows doesn't bring to our kind of sound by itself.
+    convert: Option<MicConverter>,
     run: SoundRun,
 }
 
 impl Sound {
     /// The file's sound, or None if it has none.
-    unsafe fn reader(path: &Path) -> Result<Option<IMFSourceReader>> {
+    unsafe fn reader(path: &Path) -> Result<Option<(IMFSourceReader, Option<MicConverter>)>> {
         unsafe {
             let r = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attributes(1)?).with_context(|| format!("open {}", path.display()))?;
             r.SetStreamSelection(ALL, false)?;
@@ -650,18 +656,26 @@ impl Sound {
                 return Ok(None);
             }
             r.SetStreamSelection(AUDIO, true)?;
-            r.SetCurrentMediaType(AUDIO, None, &sound_type()?).context("the sound can't be decoded")?;
-            Ok(Some(r))
+            if r.SetCurrentMediaType(AUDIO, None, &sound_type()?).is_ok() {
+                return Ok(Some((r, None)));
+            }
+            let t = MFCreateMediaType()?;
+            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+            t.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)?;
+            r.SetCurrentMediaType(AUDIO, None, &t).context("the sound can't be decoded")?;
+            let t = r.GetCurrentMediaType(AUDIO)?;
+            let (channels, rate) = (t.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)?, t.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?);
+            Ok(Some((r, Some(MicConverter::new(SampleFormat::F32, channels as usize, rate)))))
         }
     }
 
     unsafe fn open(path: &Path, from: i64) -> Result<Self> {
         unsafe {
-            let r = Self::reader(path)?;
+            let (r, convert) = Self::reader(path)?.map_or((None, None), |(r, c)| (Some(r), c));
             if let Some(r) = r.as_ref().filter(|_| from > SOUND_LEAD) {
                 seek(r, from - SOUND_LEAD)?;
             }
-            Ok(Self { r, run: SoundRun::new(sound_frames(from)) })
+            Ok(Self { r, convert, run: SoundRun::new(sound_frames(from)) })
         }
     }
 
@@ -676,7 +690,13 @@ impl Sound {
                     let buf = s.ConvertToContiguousBuffer()?;
                     let (mut p, mut len) = (std::ptr::null_mut(), 0u32);
                     buf.Lock(&mut p, None, Some(&mut len))?;
-                    self.run.put(sound_frames(ts), std::slice::from_raw_parts(p, len as usize / SOUND_BLOCK * SOUND_BLOCK));
+                    match &mut self.convert {
+                        None => self.run.put(sound_frames(ts), std::slice::from_raw_parts(p, len as usize / SOUND_BLOCK * SOUND_BLOCK)),
+                        Some(c) => {
+                            let pcm: Vec<u8> = c.convert(std::slice::from_raw_parts(p, len as usize)).iter().flatten().flat_map(|s| s.to_le_bytes()).collect();
+                            self.run.put(sound_frames(ts), &pcm);
+                        }
+                    }
                     buf.Unlock()?;
                 } else if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                     self.r = None;
@@ -684,6 +704,76 @@ impl Sound {
             }
             Ok(self.run.take(n))
         }
+    }
+}
+
+/// Can this file be music: does it play, and is there anything to hear?
+pub fn check_music(path: &Path) -> Result<()> {
+    crate::health::mf_start()?;
+    let heard = unsafe { song(path, 0, SOUND_RATE * 60, &|| false) };
+    match heard {
+        Ok(pcm) if pcm.len() >= SOUND_RATE as usize * SOUND_BLOCK => Ok(()),
+        Ok(_) => bail!("There's nothing to hear in that file."),
+        Err(e) => {
+            log::warn!("adding music: {e:#}");
+            bail!("That file can't be played. Pick another one.")
+        }
+    }
+}
+
+/// A song from the frame `from`, up to `frames` of it, without silence at its
+/// ends.
+unsafe fn song(path: &Path, from: i64, frames: i64, cancel: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+    unsafe {
+        let mut s = Sound::open(path, sound_time(from))?;
+        let (mut pcm, mut left) = (Vec::new(), frames);
+        while left > 0 && s.r.is_some() {
+            if cancel() {
+                bail!(CANCELLED);
+            }
+            let n = left.min(SOUND_RATE);
+            pcm.extend(s.take(n)?);
+            left -= n;
+        }
+        crate::music::trim(&mut pcm, s.r.is_none());
+        Ok(pcm)
+    }
+}
+
+/// The music for a video of `total` ticks made of these stretches, as loud as
+/// it has to be next to the game's own sound.
+unsafe fn mix(track: &Track, shots: &[Shot], stretches: &[Stretch], total: i64, cancel: &dyn Fn() -> bool) -> Result<Mix> {
+    unsafe {
+        let frames = sound_frames(total);
+        let from = sound_frames(track.from_ms.max(0) * TICKS_PER_MS);
+        // A little more than needed: silence at the start is cut off.
+        let mut pcm = song(&track.path, from, frames + SOUND_RATE * 5, cancel).context("the music can't be played")?;
+        if pcm.len() < frames as usize * SOUND_BLOCK {
+            let again = song(&track.path, 0, frames + SOUND_RATE * 5, cancel)?;
+            crate::music::lengthen(&mut pcm, &again, frames as usize);
+        }
+        crate::music::lengthen(&mut pcm, &[], frames as usize);
+        if pcm.is_empty() {
+            bail!("there's nothing to hear in the music");
+        }
+        let (mut game, mut music) = (Loudness::default(), Loudness::default());
+        music.put(&pcm);
+        for ((p, _), s) in shots.iter().zip(stretches) {
+            let mut sound = Sound::open(&p.path, s.from)?;
+            let mut left = sound_frames(s.to - s.from);
+            while left > 0 && sound.r.is_some() {
+                if cancel() {
+                    bail!(CANCELLED);
+                }
+                let n = left.min(SOUND_RATE);
+                game.put(&sound.take(n)?);
+                left -= n;
+            }
+        }
+        let (game, music) = (game.get(), music.get());
+        let gains = crate::music::gains(track.balance, game, music);
+        log::info!("music: game {game:?} LUFS, song {music:?} LUFS, played at {gains:?}");
+        Ok(Mix::new(pcm, frames as usize, gains))
     }
 }
 
@@ -701,6 +791,7 @@ struct Output {
     video: u32,
     sound: Option<u32>,
     frames: Frames,
+    music: Option<Mix>,
     /// Frames of sound written so far.
     sound_at: i64,
 }
@@ -723,7 +814,7 @@ unsafe fn picture_type(subtype: &GUID, scene: &Scene, rate: (u32, u32)) -> Resul
 }
 
 impl Output {
-    unsafe fn create(path: &Path, card: &Card, scene: &Scene, rate: (u32, u32), sound: bool) -> Result<Self> {
+    unsafe fn create(path: &Path, card: &Card, scene: &Scene, rate: (u32, u32), sound: bool, music: Option<Mix>) -> Result<Self> {
         unsafe {
             let a = attributes(4)?;
             a.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
@@ -788,7 +879,7 @@ impl Output {
                 }
             };
             w.BeginWriting().context("start the encoder")?;
-            Ok(Self { w, video, sound, frames, sound_at: 0 })
+            Ok(Self { w, video, sound, frames, music, sound_at: 0 })
         }
     }
 
@@ -878,10 +969,13 @@ impl Output {
                         pcm = Some(mixed);
                     }
                 }
-                let pcm = match pcm {
+                let mut pcm = match pcm {
                     Some(p) => p,
                     None => sound.take(n)?,
                 };
+                if let Some(m) = &self.music {
+                    m.under(&mut pcm, self.sound_at as usize);
+                }
                 let buf = MFCreateMemoryBuffer(pcm.len() as u32)?;
                 let mut p = std::ptr::null_mut();
                 buf.Lock(&mut p, None, None)?;
@@ -992,7 +1086,8 @@ fn moving_area(a: &Scene, b: &Scene, steady: usize) -> Rect {
     if x1 - x0 > 0.05 && y1 - y0 > 0.05 { Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } } else { Rect::FULL }
 }
 
-fn make(hardware: bool, shots: &[Shot], joins: &[usize], pictures: &[Image], tmp: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn make(hardware: bool, shots: &[Shot], joins: &[usize], pictures: &[Image], music: Option<&Track>, tmp: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
     let mut ends = Vec::new();
     let mut stretches = Vec::new();
     for (p, _) in shots {
@@ -1005,7 +1100,8 @@ fn make(hardware: bool, shots: &[Shot], joins: &[usize], pictures: &[Image], tmp
     let total = (stretches.iter().map(|s| s.to - s.from).sum::<i64>() - joins.iter().flatten().map(|j| j.len).sum::<i64>()).max(1);
     unsafe {
         let mut card = Card::new(hardware, shots[0].1, pictures)?;
-        let mut has_sound = false;
+        let mut mixed = music.map(|m| mix(m, shots, &stretches, total, cancel)).transpose()?;
+        let mut has_sound = mixed.is_some();
         for (p, _) in shots {
             has_sound |= Sound::reader(&p.path)?.is_some();
         }
@@ -1020,7 +1116,7 @@ fn make(hardware: bool, shots: &[Shot], joins: &[usize], pictures: &[Image], tmp
             };
             let out = match &mut out {
                 Some(o) => o,
-                None => out.insert(Output::create(tmp, &card, now.scene, now.video.rate, has_sound)?),
+                None => out.insert(Output::create(tmp, &card, now.scene, now.video.rate, has_sound, mixed.take())?),
             };
             let end = now.end();
             offset = end;
@@ -1095,7 +1191,7 @@ mod tests {
         crate::health::mf_start().unwrap();
         let out = temp(name);
         let shots: Vec<Shot> = parts.iter().map(|p| (p.clone(), scene)).collect();
-        make(false, &shots, &[], pictures, &out, &mut |_| {}, &|| false).unwrap();
+        make(false, &shots, &[], pictures, None, &out, &mut |_| {}, &|| false).unwrap();
         out
     }
 
@@ -1205,7 +1301,7 @@ mod tests {
         let (plain, mut covered) = (Scene::plain(1280, 720), Scene::plain(1280, 720));
         covered.layers.push(Layer::Picture { index: 0, place: Rect::FULL, opacity: 1.0 });
         let out = temp("ways");
-        make(false, &[(part(1, 0, Some(500)), &plain), (part(1, 0, Some(500)), &covered)], &[], &[red], &out, &mut |_| {}, &|| false).unwrap();
+        make(false, &[(part(1, 0, Some(500)), &plain), (part(1, 0, Some(500)), &covered)], &[], &[red], None, &out, &mut |_| {}, &|| false).unwrap();
         // Inside the fourth bar: blue in the footage, red under the picture.
         let px = |ms| {
             let f = frame(&out, ms);
@@ -1215,7 +1311,7 @@ mod tests {
         let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) <= 20);
         assert!(near(px(100), [0, 0, 255]), "{:?}", px(100));
         assert!(near(px(700), [255, 0, 0]), "{:?}", px(700));
-        let sizes = render(&[(part(1, 0, None), &plain), (part(1, 0, None), &Scene::plain(320, 180))], &[], &[], &out, &mut |_| {}, &|| false);
+        let sizes = render(&[(part(1, 0, None), &plain), (part(1, 0, None), &Scene::plain(320, 180))], &[], &[], None, &out, &mut |_| {}, &|| false);
         assert!(sizes.is_err());
         let _ = std::fs::remove_file(&out);
     }
@@ -1223,9 +1319,9 @@ mod tests {
     #[test]
     fn a_stopped_or_failed_render_leaves_nothing() {
         let out = temp("stopped");
-        let e = render(&[(part(1, 0, None), &Scene::plain(320, 180))], &[], &[], &out, &mut |_| {}, &|| true).unwrap_err();
+        let e = render(&[(part(1, 0, None), &Scene::plain(320, 180))], &[], &[], None, &out, &mut |_| {}, &|| true).unwrap_err();
         assert_eq!(e.to_string(), CANCELLED);
-        assert!(render(&[(part(1, 60_000, Some(61_000)), &Scene::plain(320, 180))], &[], &[], &out, &mut |_| {}, &|| false).is_err());
+        assert!(render(&[(part(1, 60_000, Some(61_000)), &Scene::plain(320, 180))], &[], &[], None, &out, &mut |_| {}, &|| false).is_err());
         assert!(!out.exists() && !out.with_extension("mp4.part").exists());
     }
 
@@ -1234,7 +1330,7 @@ mod tests {
     fn renders_with_what_the_pc_has() {
         let out = temp("any");
         let mut last = 0.0;
-        render(&[(part(1, 500, Some(2_500)), &Scene::plain(1280, 720))], &[], &[], &out, &mut |p| last = p, &|| false).unwrap();
+        render(&[(part(1, 500, Some(2_500)), &Scene::plain(1280, 720))], &[], &[], None, &out, &mut |p| last = p, &|| false).unwrap();
         assert_eq!(last, 1.0);
         let h = crate::health::check_file(&out);
         assert!(h.ok(), "{h:?}");
@@ -1259,7 +1355,7 @@ mod tests {
         let out = temp("joined");
         // The files go on past the cut, so nothing gets shorter.
         let shots = [(part(1, 1_000, Some(3_000)), &scene), (part(2, 2_000, Some(4_000)), &scene), (part(1, 2_000, Some(4_000)), &scene)];
-        make(false, &shots, &[1, 2], &[], &out, &mut |_| {}, &|| false).unwrap();
+        make(false, &shots, &[1, 2], &[], None, &out, &mut |_| {}, &|| false).unwrap();
         let h = crate::health::check_file(&out);
         assert!(h.ok(), "{h:?}");
         assert!(h.video_frames.abs_diff(180) <= 2, "{h:?}");
@@ -1282,7 +1378,7 @@ mod tests {
         b.layers.push(title(1));
         assert_eq!(steady_layers(&a, &b, &[red(), red()]), 1);
         let out = temp("title");
-        make(false, &[(part(1, 0, Some(1_500)), &a), (part(2, 0, Some(1_500)), &b)], &[1], &[red(), red()], &out, &mut |_| {}, &|| false).unwrap();
+        make(false, &[(part(1, 0, Some(1_500)), &a), (part(2, 0, Some(1_500)), &b)], &[1], &[red(), red()], None, &out, &mut |_| {}, &|| false).unwrap();
         for ms in [1_300, 1_400, 1_500, 1_600] {
             let f = frame(&out, ms);
             let o = ((f.height / 10 * f.width + f.width / 2) * 4) as usize;
@@ -1338,6 +1434,71 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// A 16-bit WAV file with a tone at 440 Hz.
+    fn wav(name: &str, rate: u32, channels: u16, secs: u32) -> PathBuf {
+        let data: Vec<u8> = (0..rate * secs)
+            .flat_map(|n| (((n as f64 * 440.0 * std::f64::consts::TAU / rate as f64).sin() * 16_000.0) as i16).to_le_bytes().repeat(channels as usize))
+            .collect();
+        let mut b = b"RIFF".to_vec();
+        b.extend((36 + data.len() as u32).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        b.extend(16u32.to_le_bytes());
+        b.extend([1u16, channels].iter().flat_map(|v| v.to_le_bytes()));
+        b.extend([rate, rate * channels as u32 * 2].iter().flat_map(|v| v.to_le_bytes()));
+        b.extend([channels * 2, 16].iter().flat_map(|v| v.to_le_bytes()));
+        b.extend(b"data");
+        b.extend((data.len() as u32).to_le_bytes());
+        b.extend(data);
+        let p = std::env::temp_dir().join(format!("vshub-render-{name}-{}.wav", std::process::id()));
+        std::fs::write(&p, b).unwrap();
+        p
+    }
+
+    /// How much of 440 Hz there is in the sound between two times, 0..1.
+    fn hum(path: &Path, from_ms: i64, to_ms: i64) -> f64 {
+        crate::health::mf_start().unwrap();
+        let pcm = unsafe { Sound::open(path, from_ms * TICKS_PER_MS).unwrap().take((to_ms - from_ms) * 48).unwrap() };
+        let (mut re, mut im, n) = (0.0, 0.0, pcm.len() / SOUND_BLOCK);
+        for (i, f) in pcm.chunks_exact(SOUND_BLOCK).enumerate() {
+            let (v, a) = (i16::from_le_bytes([f[0], f[1]]) as f64 / 32768.0, i as f64 * 440.0 * std::f64::consts::TAU / 48_000.0);
+            (re, im) = (re + v * a.cos(), im + v * a.sin());
+        }
+        2.0 * re.hypot(im) / n as f64
+    }
+
+    #[test]
+    fn music_plays_to_the_end_of_the_video() {
+        // Mono at 44.1 kHz, and shorter than the video: it starts over.
+        let file = wav("song", 44_100, 1, 2);
+        check_music(&file).unwrap();
+        let scene = Scene::plain(320, 180);
+        let shots = [(part(1, 0, Some(4_000)), &scene), (part(2, 0, Some(4_000)), &scene)];
+        let make_it = |name: &str, balance: f32| {
+            let out = temp(name);
+            let track = Track { path: file.clone(), from_ms: 500, balance };
+            make(false, &shots, &[1], &[], Some(&track), &out, &mut |_| {}, &|| false).unwrap();
+            out
+        };
+        let out = make_it("music", 1.0);
+        let h = crate::health::check_file(&out);
+        assert!(h.ok(), "{h:?}");
+        assert!((h.audio_s.unwrap() - 8.0).abs() < 0.06, "{h:?}");
+        // As loud all the way: -14 LUFS, which is about 0.2 for this tone.
+        let there = [(500, 1_000), (2_000, 2_500), (4_500, 5_000), (5_300, 5_800)].map(|(a, b)| hum(&out, a, b));
+        assert!(there.iter().all(|v| (0.15..0.27).contains(v)), "{there:?}");
+        // Gone by the end.
+        assert!(hum(&out, 7_900, 8_000) < 0.02);
+        let without = make_it("game", 0.0);
+        assert!(hum(&without, 500, 1_000) < there[0] / 4.0);
+        // Not music at all.
+        let bad = temp("bad").with_extension("mp3");
+        std::fs::write(&bad, b"not a song").unwrap();
+        assert!(check_music(&bad).is_err());
+        for f in [file, out, without, bad] {
+            let _ = std::fs::remove_file(f);
         }
     }
 }

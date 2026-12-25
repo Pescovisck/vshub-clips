@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use finals_core::engine::{self, Command, EngineEvent, EngineHandle, Status};
 use finals_core::export::Part;
+use finals_core::music::Track;
 use finals_core::scene::Scene;
 use finals_core::session::{EventKind, EventStatus, Session};
 use finals_core::settings::{Settings, config_dir};
@@ -98,6 +99,11 @@ fn media_response(root: &std::path::Path, req: &tauri::http::Request<Vec<u8>>) -
         "mp4" => "video/mp4",
         "jpg" | "jpeg" => "image/jpeg",
         "png" => "image/png",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
         _ => "application/octet-stream",
     };
     let range = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).map(|h| parse_range(h, len));
@@ -262,7 +268,7 @@ enum How {
     Copy,
     /// Drawn again. Each part has its scene, by index; the pictures (image
     /// files) are shared. The parts in `joins` come in with a transition.
-    Draw { scenes: Vec<Scene>, which: Vec<usize>, joins: Vec<usize>, files: Vec<Vec<u8>> },
+    Draw { scenes: Vec<Scene>, which: Vec<usize>, joins: Vec<usize>, files: Vec<Vec<u8>>, music: Option<Track> },
 }
 
 /// The interface's pictures: image files in base64.
@@ -316,14 +322,14 @@ fn run_export(app: AppHandle, state: &AppState, id: String, clip: bool, how: How
         let cancel = &|| stop.load(Ordering::Relaxed);
         let res = match &how {
             How::Copy => finals_core::export::write_parts(&parts, &out, progress, cancel),
-            How::Draw { scenes, which, joins, files } => files
+            How::Draw { scenes, which, joins, files, music } => files
                 .iter()
                 .map(|f| finals_core::render::picture(f))
                 .collect::<anyhow::Result<Vec<_>>>()
                 .and_then(|pictures| {
                     // One scene is for every part.
                     let shots: Vec<_> = parts.iter().enumerate().map(|(i, p)| (p.clone(), &scenes[which.get(i).copied().unwrap_or(0)])).collect();
-                    finals_core::render::render(&shots, joins, &pictures, &out, progress, cancel)
+                    finals_core::render::render(&shots, joins, &pictures, music.as_ref(), &out, progress, cancel)
                 }),
         };
         *busy.lock() = None;
@@ -393,9 +399,11 @@ fn render_clip(
     title: String,
     scene: Scene,
     pictures: Vec<String>,
+    music: Option<Track>,
 ) -> Result<(), String> {
     long_enough(from_ms, to_ms)?;
-    let how = How::Draw { scenes: vec![scene], which: Vec::new(), joins: Vec::new(), files: picture_files(&pictures)? };
+    let music = music_file(&state, music)?;
+    let how = How::Draw { scenes: vec![scene], which: Vec::new(), joins: Vec::new(), files: picture_files(&pictures)?, music };
     match (id, path) {
         (Some(id), _) => start_export(app, &state, id, true, how, |store, s| clip_of(store, s, from_ms, to_ms, &title)),
         (None, Some(path)) => {
@@ -423,7 +431,18 @@ struct ReelItem {
 /// Saves pieces of games and clips, one after the other, as one video. With
 /// `transitions`, one becomes the next instead of just ending.
 #[tauri::command(async)]
-fn render_reel(app: AppHandle, state: State<'_, AppState>, items: Vec<ReelItem>, title: String, scenes: Vec<Scene>, pictures: Vec<String>, transitions: bool) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+fn render_reel(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    items: Vec<ReelItem>,
+    title: String,
+    scenes: Vec<Scene>,
+    pictures: Vec<String>,
+    transitions: bool,
+    music: Option<Track>,
+) -> Result<(), String> {
+    let music = music_file(&state, music)?;
     let files = picture_files(&pictures)?;
     let store = state.store()?;
     let (mut parts, mut which, mut joins) = (Vec::new(), Vec::new(), Vec::new());
@@ -456,10 +475,37 @@ fn render_reel(app: AppHandle, state: State<'_, AppState>, items: Vec<ReelItem>,
         // A piece can run over several files.
         which.resize(parts.len(), i.scene);
     }
-    let how = How::Draw { scenes, which, joins, files };
+    let how = How::Draw { scenes, which, joins, files, music };
     let now = chrono::Local::now().format(finals_core::clips::TIME_FORMAT).to_string();
     let out = new_file(&store, finals_core::clips::FOLDER, &finals_core::export::titled(&title, None, Some(&now)))?;
     run_export(app, &state, "reel".into(), true, how, parts, out)
+}
+
+/// The music for a video, if its song is still in the music folder.
+fn music_file(state: &AppState, music: Option<Track>) -> Result<Option<Track>, String> {
+    let Some(t) = music else { return Ok(None) };
+    let path = finals_core::music::checked(&state.store()?.root, &t.path).map_err(|e| e.to_string())?;
+    Ok(Some(Track { path, ..t }))
+}
+
+/// The songs in the music folder.
+#[tauri::command(async)]
+fn list_music(state: State<'_, AppState>) -> Result<Vec<finals_core::music::Song>, String> {
+    Ok(finals_core::music::list(&state.store()?.root))
+}
+
+#[tauri::command]
+fn open_music_folder(state: State<AppState>) -> Result<(), String> {
+    open_path(state.store()?.root.join(finals_core::music::FOLDER).to_string_lossy().into_owned())
+}
+
+/// Copies a song into the music folder. The file is the body of the call, its
+/// name (percent-encoded) a header.
+#[tauri::command(async)]
+fn add_music(state: State<'_, AppState>, request: tauri::ipc::Request<'_>) -> Result<finals_core::music::Song, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("That file can't be read.".into()) };
+    let name = percent_decode(request.headers().get("name").and_then(|v| v.to_str().ok()).unwrap_or_default());
+    finals_core::music::add(&state.store()?.root, &name, bytes, finals_core::render::check_music).map_err(|e| e.to_string())
 }
 
 /// Stops the video being saved, if there is one.
@@ -1112,6 +1158,9 @@ fn main() {
             render_clip,
             render_reel,
             cancel_export,
+            list_music,
+            add_music,
+            open_music_folder,
             list_clips,
             rename_clip,
             delete_clip,

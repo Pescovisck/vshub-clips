@@ -225,7 +225,7 @@ async function editClip(item) {
 // items: { key, id | path, mode, from, to, name, why, still, stillMs, base }
 const REEL_KEY = "vs.reel", REEL_MOST = 8, REEL_MS = 150000;
 function getReel() {
-  if (!state.reel) { state.reel = { title: "", layout: null, transitions: true, items: [] }; try { Object.assign(state.reel, JSON.parse(localStorage.getItem(REEL_KEY) || "{}")); } catch {} state.reel.items = state.reel.items.filter((i) => !i.off); }
+  if (!state.reel) { state.reel = { title: "", layout: null, transitions: true, music: null, items: [] }; try { Object.assign(state.reel, JSON.parse(localStorage.getItem(REEL_KEY) || "{}")); } catch {} state.reel.items = state.reel.items.filter((i) => !i.off); }
   return state.reel;
 }
 const keepReel = () => { try { localStorage.setItem(REEL_KEY, JSON.stringify(state.reel)); } catch {} };
@@ -277,13 +277,16 @@ const reelPanel = () => `<aside class="rl" aria-label="Your reel"><div class="rl
     <div class="rl-list" id="rl-list" role="list"></div>
     <div class="rl-f"><div class="rl-lh"><h3 id="rl-lt">Layout</h3><a href="#/layouts">Edit layouts</a></div><div class="rl-lays" id="rl-lays" role="group" aria-labelledby="rl-lt"></div>
       <label class="switch" id="rl-trans"><input type="checkbox"><span>Transitions between clips</span></label>
+      ${musicPicker()}
       <label for="rl-title">Name</label><input type="text" id="rl-title" maxlength="60"><p id="rl-note" hidden>This layout shows it as the title.</p>
-      <div class="row"><button class="btn primary" id="rl-save"></button><button class="btn" id="rl-stop" hidden>Stop</button></div></div></aside>`;
+</div>
+    <div class="row rl-go"><button class="btn primary" id="rl-save"></button><button class="btn" id="rl-stop" hidden>Stop</button></div></aside>`;
 async function wireReel() {
   await edOpened;
   const r = getReel(); if (!$("#rl-list")) return;
   $("#rl-title").oninput = (e) => { r.title = e.target.value; keepReel(); reelThumbs(); };
   $("#rl-trans input").checked = r.transitions; $("#rl-trans input").onchange = (e) => { r.transitions = e.target.checked; keepReel(); };
+  wireMusic();
   $("#rl-clear").onclick = () => setReel([], "Reel cleared.");
   $("#rl-save").onclick = saveReel;
   $("#rl-stop").onclick = () => invoke("cancel_export").catch(() => {});
@@ -362,6 +365,68 @@ function dragRow(el, row, n, moved, click) {
     row.onpointerup = () => end(true); row.onpointercancel = () => end(false);
   };
 }
+// ------------------------------------------------------------- its music
+// getReel().music: { path, from, balance } or null. The songs are the files in
+// the music folder; "Add a file" copies one there.
+const SONG_KINDS = ".mp3,.m4a,.aac,.wav,.flac";
+const reelMusic = () => { const m = getReel().music; return m && { path: m.path, from_ms: Math.round(m.from * 1000), balance: m.balance }; };
+const musicPicker = () => `<label for="rl-song">Music</label><div class="rl-mu"><select id="rl-song"></select><button class="btn small" id="rl-hear" hidden>Listen</button></div>
+      <div class="rl-mix" id="rl-mix" hidden><label for="rl-at">Starts at</label><input type="range" id="rl-at" min="0" max="0" step="0.1"><output id="rl-at-t" for="rl-at"></output>
+        <label for="rl-bal">Game</label><input type="range" id="rl-bal" min="0" max="1" step="0.05" aria-label="Balance between game and music"><span>Music</span></div>
+      <p id="rl-mine" hidden>Pick music you're allowed to post. Other songs can get a video muted or blocked.</p>
+      <input type="file" id="rl-file" accept="${SONG_KINDS}" hidden><audio id="rl-audio" preload="metadata"></audio>`;
+async function wireMusic() {
+  const r = getReel(), pick = $("#rl-song"), hear = $("#rl-hear"), at = $("#rl-at"), bal = $("#rl-bal"), au = $("#rl-audio"), file = $("#rl-file");
+  viewerSound(au); au.muted = false;
+  let songs = [];
+  const time = () => { $("#rl-at-t").textContent = clock(at.value * 1000); at.setAttribute("aria-valuetext", clock(at.value * 1000)); };
+  function paint() {
+    const m = r.music;
+    pick.innerHTML = `<option value="">No music</option>${songs.map((s) => `<option value="${esc(s.path)}">${esc(s.name)}</option>`).join("")}<option value="+">Add a file…</option>${songs.length ? `<option value="/">Open the music folder</option>` : ""}`;
+    pick.value = m?.path || "";
+    hear.hidden = $("#rl-mix").hidden = $("#rl-mine").hidden = !m;
+    if (!m) { au.pause(); au.removeAttribute("src"); return; }
+    bal.value = m.balance;
+    if (au._path !== m.path || !au.src) { au._path = m.path; au.src = fileSrc(m.path); at.max = Math.max(m.from, 0); }
+    at.value = m.from; time();
+  }
+  const choose = (path) => { r.music = path ? { path, from: 0, balance: r.music?.balance ?? 0.5 } : null; keepReel(); paint(); };
+  const load = async () => {
+    try { songs = await invoke("list_music"); } catch { songs = []; }
+    // Its file was taken out of the folder.
+    if (r.music && !songs.some((s) => s.path === r.music.path)) { r.music = null; keepReel(); }
+    if (pick.isConnected) paint();
+  };
+  au.onloadedmetadata = () => { if (!r.music || !isFinite(au.duration)) return; at.max = Math.max(0, au.duration - 1).toFixed(1); at.value = r.music.from; time(); };
+  au.onplay = au.onpause = () => { hear.textContent = au.paused ? "Listen" : "Stop"; };
+  pick.onchange = () => {
+    const to = pick.value; pick.value = r.music?.path || "";
+    if (to === "+") file.click();
+    else if (to === "/") invoke("open_music_folder").catch((e) => toast(esc(e?.message || e)));
+    else choose(to);
+  };
+  file.onchange = async () => {
+    const f = file.files[0]; file.value = ""; if (!f) return;
+    pick.disabled = true;
+    try {
+      const s = await invoke("add_music", new Uint8Array(await f.arrayBuffer()), { headers: { name: encodeURIComponent(f.name) } });
+      choose(s.path); await load();
+    } catch (e) { toast(esc(e?.message || e)); }
+    pick.disabled = false;
+  };
+  // Listening starts where the music will; dragging the bar moves along.
+  const from = () => { au.currentTime = +at.value; };
+  hear.onclick = () => { if (!au.paused) au.pause(); else { from(); au.play().catch(() => toast("That song can't be played here.")); } };
+  at.oninput = () => { if (!r.music) return; r.music.from = +at.value; time(); keepReel(); if (!au.paused) from(); };
+  bal.oninput = () => { if (r.music) { r.music.balance = +bal.value; keepReel(); } };
+  await load();
+  // Files put into the folder by hand show up when the window is back.
+  const back = () => { if (!pick.isConnected) window.removeEventListener("focus", back); else if (!pick.disabled) load(); };
+  window.addEventListener("focus", back);
+}
+// A video that plays stops the song.
+document.addEventListener("play", (e) => { if (e.target.tagName === "VIDEO") $("#rl-audio")?.pause(); }, true);
+
 // The layout the reel uses. The first time, it's the default from 0.2, or a
 // vertical one.
 function reelLayout() {
@@ -386,7 +451,7 @@ async function saveReel() {
       scenes.push(s.scene); pictures.push(...s.pictures);
     }
     // One clip keeps its map and time in the name of the file.
-    if (on.length === 1) { const [i] = on; await invoke("render_clip", { id: i.id || null, path: i.path || null, fromMs: Math.round(i.from), toMs: Math.round(i.to), title, scene: scenes[0], pictures }); return; }
-    await invoke("render_reel", { items: on.map((i) => ({ id: i.id || null, path: i.path || null, from_ms: Math.round(i.from), to_ms: Math.round(i.to), scene: huds.indexOf(hudOf(i.mode)) })), title: title || "Reel", scenes, pictures, transitions: r.transitions });
+    if (on.length === 1) { const [i] = on; await invoke("render_clip", { id: i.id || null, path: i.path || null, fromMs: Math.round(i.from), toMs: Math.round(i.to), title, scene: scenes[0], pictures, music: reelMusic() }); return; }
+    await invoke("render_reel", { items: on.map((i) => ({ id: i.id || null, path: i.path || null, from_ms: Math.round(i.from), to_ms: Math.round(i.to), scene: huds.indexOf(hudOf(i.mode)) })), title: title || "Reel", scenes, pictures, transitions: r.transitions, music: reelMusic() });
   } catch (e) { state.exporting = null; reelSaving(); toast(esc(e?.message || e)); }
 }
