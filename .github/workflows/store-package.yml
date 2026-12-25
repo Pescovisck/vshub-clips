@@ -80,6 +80,9 @@ jobs:
           [xml]$r = Get-Content out/certification.xml
           $r.SelectNodes("//TEST") | ForEach-Object { "{0,-8} {1}" -f $_.RESULT.InnerText, $_.NAME; $_.MESSAGES.MESSAGE.TEXT | ForEach-Object { "           $_" } }
           "Overall: $($r.REPORT.OVERALL_RESULT)"
+          # "Blocked executables" only matters for Windows in S mode and doesn't
+          # count: Tauri's shell code names cmd.exe.
+          if ($r.REPORT.OVERALL_RESULT -ne "PASS") { throw "certification failed" }
 
       - uses: actions/upload-artifact@v4
         if: always()

@@ -25,6 +25,9 @@ function Wait([int]$s, [scriptblock]$until) {
     [bool](& $until)
 }
 
+# PowerShell 7 can't load Windows' package commands itself.
+Import-Module Appx -UseWindowsPowerShell -WarningAction SilentlyContinue
+
 try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "resolution: $_" }
 
 # --- sign and install
@@ -37,7 +40,7 @@ $signed = "$Out\signed.msix"
 Copy-Item $Msix $signed
 $cert = New-SelfSignedCertificate -Type Custom -Subject $id.Publisher -KeyUsage DigitalSignature -FriendlyName test `
     -CertStoreLocation Cert:\CurrentUser\My -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}")
-Export-Certificate $cert -FilePath "$env:RUNNER_TEMP\test.cer" | Out-Null
+Export-Certificate -Cert $cert -FilePath "$env:RUNNER_TEMP\test.cer" | Out-Null
 Import-Certificate "$env:RUNNER_TEMP\test.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
 & $bin sign /fd SHA256 /sha1 $cert.Thumbprint $signed | Out-Null
 if ($LASTEXITCODE) { throw "signtool failed" }
