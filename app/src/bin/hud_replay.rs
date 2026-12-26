@@ -108,7 +108,7 @@ fn cmd_check(args: &[String]) -> Result<()> {
         capture_engine: if arg_value(args, "--engine").as_deref() == Some("standard") { CaptureEngine::Standard } else { CaptureEngine::Hardware },
         ..Default::default()
     };
-    if game::find_game_window(exe).is_none() {
+    if game::find_game_window(exe).is_none() && game::find_minimized_window(exe).is_none() {
         return Err(anyhow!("{exe} has no window"));
     }
     let started = Instant::now();

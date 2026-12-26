@@ -106,7 +106,8 @@ impl Check {
     /// `own` is the app's window, recorded while the game is closed.
     pub fn start(settings: Settings, own: isize) -> Self {
         let dir = settings.recordings_dir.join(FOLDER);
-        let open = game::find_game_window(&settings.game_process).map(|(_, h)| h.0 as isize);
+        let exe = &settings.game_process;
+        let open = game::find_game_window(exe).map(|(_, h)| h).or_else(|| game::find_minimized_window(exe)).map(|h| h.0 as isize);
         let progress = Arc::new(Mutex::new(Progress { step: Step::Recording, game: open.is_some(), sound: 0.0, mic: 0.0, report: None }));
         let stop = Arc::new(AtomicBool::new(false));
         let (p, s, d) = (progress.clone(), stop.clone(), dir.clone());
@@ -339,6 +340,8 @@ fn judge_mic(on: bool, opened: bool, level: f32) -> Finding {
     match () {
         _ if !on => found(Grade::Off, "off"),
         _ if !opened => found(Grade::Bad, "not_opened"),
+        // Even a quiet room makes some noise: nothing at all is a mute button.
+        _ if level <= 0.0 => found(Grade::Look, "muted"),
         _ if level < HEARD => found(Grade::Look, "quiet"),
         _ => found(Grade::Good, "ok"),
     }
@@ -411,6 +414,7 @@ mod tests {
 
         assert_eq!(grade(judge_mic(false, false, 0.0)), (Grade::Off, "off"));
         assert_eq!(grade(judge_mic(true, false, 0.0)), (Grade::Bad, "not_opened"));
+        assert_eq!(grade(judge_mic(true, true, 0.0)), (Grade::Look, "muted"));
         // A quiet room is about -50 dBFS; talking peaks well above -39.
         assert_eq!(grade(judge_mic(true, true, meter_level(&[[104, -104]]))), (Grade::Look, "quiet"));
         assert_eq!(grade(judge_mic(true, true, meter_level(&[[2600, 0]]))), (Grade::Good, "ok"));

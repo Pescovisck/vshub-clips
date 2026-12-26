@@ -28,6 +28,7 @@ const CHECK_WORDS = {
     off: () => ["Off. Turn it on under Audio in Settings if you want your voice in your videos."],
     untested: () => ["Not checked, because there was no recording."],
     not_opened: () => ["Windows didn't let the app use a microphone.", "Plug it in, and let desktop apps use your microphone in Windows' privacy settings.", "microphone"],
+    muted: () => ["It's on, but no sound came from it.", "Check that it isn't muted, on the microphone itself or in Windows, then check again.", "sound"],
     quiet: () => ["It's on, but it hardly heard anything.", "Say something while it records. If you did, pick another microphone or turn its volume up under Audio in Settings."],
   },
   reading: {

@@ -6,8 +6,8 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindow, GetWindowRect, GetWindowThreadProcessId, GW_OWNER, IsIconic,
-    IsWindowVisible,
+    EnumWindows, GetForegroundWindow, GetWindow, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, GW_OWNER,
+    IsIconic, IsWindowVisible, WINDOWPLACEMENT,
 };
 use windows::core::BOOL;
 
@@ -21,6 +21,36 @@ pub fn find_game_window(exe_name: &str) -> Option<(u32, HWND)> {
     find_processes(exe_name).into_iter().filter_map(|pid| find_main_window(pid).map(|h| (pid, h))).max_by_key(|(_, h)| {
         window_size(*h).map(|(w, hh)| w as u64 * hh as u64).unwrap_or(0)
     })
+}
+
+/// A minimised window of this program, when that's all it shows. Windows
+/// shrinks those to a title bar, so `find_game_window` passes them over: the
+/// size that counts is the one it goes back to.
+pub fn find_minimized_window(exe_name: &str) -> Option<HWND> {
+    let mut all: Vec<HWND> = Vec::new();
+    unsafe extern "system" fn collect(hwnd: HWND, lp: LPARAM) -> BOOL {
+        unsafe { (*(lp.0 as *mut Vec<HWND>)).push(hwnd) };
+        BOOL(1)
+    }
+    unsafe {
+        let _ = EnumWindows(Some(collect), LPARAM(&mut all as *mut _ as isize));
+    }
+    let pids = find_processes(exe_name);
+    all.into_iter()
+        .filter(|&h| unsafe {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            pids.contains(&pid) && IsWindowVisible(h).as_bool() && is_minimized(h) && GetWindow(h, GW_OWNER).map(|o| o.is_invalid()).unwrap_or(true)
+        })
+        .filter_map(|h| {
+            let mut p = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            unsafe { GetWindowPlacement(h, &mut p).ok()? };
+            let r = p.rcNormalPosition;
+            let area = (r.right - r.left) as i64 * (r.bottom - r.top) as i64;
+            (area > 200 * 200).then_some((h, area))
+        })
+        .max_by_key(|(_, area)| *area)
+        .map(|(h, _)| h)
 }
 
 /// Match an executable name against a pattern list: comma-separated, case
