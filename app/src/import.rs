@@ -27,6 +27,9 @@ const READS: u32 = 1;
 /// A video up to this long was cut around something: it is one moment. Even
 /// a match joined just before its end takes longer.
 pub const CLIP_MS: i64 = 180_000;
+/// Readers for one long video. Getting going and the last part to finish leave
+/// readers waiting, so it's better to have more videos at once than parts.
+const PARTS: usize = 3;
 /// What the player said about an elim is about the one this near.
 const FIX_NEAR_MS: i64 = 1_200;
 /// Reports of old recordings have ids that start with this.
@@ -352,15 +355,14 @@ impl Library {
                     break;
                 }
                 let Some(v) = self.next() else { break };
-                let want = if v.is_clip() || v.reads == READS { 1 } else { ((v.length_ms / vod::PART_MS) as usize).clamp(1, slots) };
+                let want = if v.is_clip() || v.reads == READS { 1 } else { ((v.length_ms / vod::PART_MS) as usize).clamp(1, PARTS.min(slots)) };
                 let n = {
                     let mut f = free.lock();
-                    while *f < want.min(slots.div_ceil(2)) {
+                    while *f < want {
                         back.wait(&mut f);
                     }
-                    let n = want.min(*f);
-                    *f -= n;
-                    n
+                    *f -= want;
+                    want
                 };
                 going.lock().push((v.id.clone(), 0.0));
                 let (free, back, going, failed) = (&free, &back, &going, &failed);

@@ -5,7 +5,7 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
-## 0.15.0 (2026-12-26)
+## 0.15.1 (2026-12-26)
 
 - Old recordings count your elims right: each row of the kill feed is followed while it's on screen, so
   an elim counts once however often its name is read, and at the time it happened. More of them have
@@ -14,8 +14,9 @@ and 1.0.0 is the first public release.
   wasn't, or to add one that's missing.
 - Add other names you've played under, and your elims in videos from back then count as yours.
 - A video of three minutes or less is a clip and stays whole. Longer ones are read as matches.
-- Old recordings are read much faster, several at once. What was read is kept, so a later version or a
-  new name doesn't have to go through the videos again. This version reads them once more.
+- Old recordings are read many times faster: only the pictures that are looked at are unpacked, and
+  several videos are read at once. What was read is kept, so a later version or a new name doesn't
+  have to go through the videos again. This version reads them once more.
 - An elim read twice in one of your own matches is shown once in your highlights.
 - Your reel is made in steps now: the clips, then the layout and the name, then the music. Next and
   Back go through them, and you can open any step by its name. The songs are listed right there.

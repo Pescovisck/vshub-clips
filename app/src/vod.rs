@@ -91,6 +91,8 @@ pub fn read(job: &Job, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64)
 /// prepared for it alone.
 fn regions(prof: &HudProfile) -> Vec<(String, RegionDef)> {
     let mut v = ocr::region_order(prof);
+    // Who left and joined says nothing about your moments.
+    v.retain(|(n, _)| n != "chat");
     v.sort_by_key(|(n, _)| n == "killfeed");
     v
 }

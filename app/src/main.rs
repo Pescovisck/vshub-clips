@@ -1147,7 +1147,8 @@ fn pause_old(app: AppHandle, on: bool) -> Result<OldView, String> {
 fn read_old_recordings(app: AppHandle) {
     use std::time::{Duration, Instant};
     let run = move || {
-        let slots = std::thread::available_parallelism().map_or(2, |n| n.get());
+        // More than there are processors: some always wait for the disk.
+        let slots = std::thread::available_parallelism().map_or(2, |n| n.get() * 3 / 2);
         // Not while the app is starting.
         std::thread::sleep(Duration::from_secs(5));
         app.state::<AppState>().old.look_again();
