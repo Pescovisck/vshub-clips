@@ -14,6 +14,7 @@ use finals_core::store::{SavedMoment, SessionSummary, Store};
 use finals_core::taught::{self, Taught};
 use finals_core::types::Source;
 use finals_core::vault::WindowsVault;
+use finals_core::browser::open_page;
 use finals_core::youtube::{self, Config, Vault};
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -905,20 +906,6 @@ fn reveal_file(path: String) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------- YouTube
-
-/// Opens a web page in the default browser. Explorer, used for the fixed ones,
-/// doesn't take every address with a query.
-fn open_page(url: &str) -> Result<(), String> {
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    use windows::core::{HSTRING, w};
-    if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1:") {
-        return Err("not a web page".into());
-    }
-    let h = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL) };
-    // Above 32 means it worked.
-    if h.0 as isize > 32 { Ok(()) } else { Err(format!("Windows error {}", h.0 as isize)) }
-}
 
 fn youtube_config() -> Result<Config, String> {
     Config::built_in().ok_or_else(|| "This version can't publish to YouTube.".into())

@@ -14,6 +14,9 @@
 //!       per-chunk capture/encode cost and the process's CPU use.
 //!   hud-replay edit <video.mp4> <from ms> <to ms> <edit.json> <out.mp4>
 //!       Make an edited clip the way the editor does (devtest/edit-quick-cash.json).
+//!   hud-replay youtube [video.mp4]
+//!       Connect a real YouTube channel and upload one video as private, the way
+//!       the app does it (run it through tools/youtube-trial.ps1).
 //!   hud-replay health <chunks_dir|file.mp4> [--json]
 //!       Footage health check: timestamps, gaps, keyframes, A/V drift.
 
@@ -86,6 +89,66 @@ fn ocr_all_regions(ocr: &Ocr, prof: &HudProfile, img: &Image, t: i64) -> Result<
         out.push(finals_core::ocr::observe(ocr, prof, &name, &r, img, t)?);
     }
     Ok(out)
+}
+
+/// One real upload, always private and only after a yes. Without a file it
+/// takes the newest saved clip. The connection is kept nowhere and cancelled
+/// at the end; the app and its settings aren't touched.
+fn cmd_youtube(args: &[String]) -> Result<()> {
+    use finals_core::youtube::{Config, Post, Progress, Vault, Visibility, connect, disconnect, publish, video_url};
+    #[derive(Default)]
+    struct Here(std::sync::Mutex<Option<String>>);
+    impl Vault for Here {
+        fn load(&self) -> Option<String> {
+            self.0.lock().ok()?.clone()
+        }
+        fn save(&self, token: &str) -> Result<(), String> {
+            *self.0.lock().map_err(|e| e.to_string())? = Some(token.into());
+            Ok(())
+        }
+        fn clear(&self) -> Result<(), String> {
+            *self.0.lock().map_err(|e| e.to_string())? = None;
+            Ok(())
+        }
+    }
+    let var = |n: &str| std::env::var(n).ok().filter(|v| !v.trim().is_empty()).with_context(|| format!("{n} isn't set: run tools/youtube-trial.ps1"));
+    let config = Config::for_trial(&var("VSHUB_YOUTUBE_CLIENT_ID")?, &var("VSHUB_YOUTUBE_CLIENT_SECRET")?);
+    let (file, title) = match args.get(2) {
+        Some(f) => (PathBuf::from(f), Path::new(f).file_stem().unwrap_or_default().to_string_lossy().into_owned()),
+        None => {
+            let root = finals_core::settings::Settings::load().recordings_dir;
+            let clip = finals_core::clips::list(&root).into_iter().find(|c| c.length_ms.is_some()).context("There's no saved clip to try it with.")?;
+            (clip.path, clip.title)
+        }
+    };
+    let mb = std::fs::metadata(&file).with_context(|| format!("can't read {}", file.display()))?.len() as f64 / 1e6;
+    println!("This connects your YouTube channel and uploads one video, as private:\n  {} ({mb:.0} MB)\nType yes to go on.", file.display());
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    if !answer.trim().eq_ignore_ascii_case("yes") {
+        println!("Nothing was done.");
+        return Ok(());
+    }
+    let vault = Here::default();
+    println!("Finish signing in in your browser...");
+    connect(&config, &vault, &finals_core::browser::open_page, &|| false).map_err(|e| anyhow!("{e}"))?;
+    println!("Connected. Uploading...");
+    let title: String = title.chars().filter(|c| !"<>".contains(*c)).take(50).collect();
+    let post = Post { title, description: "Test upload".into(), visibility: Visibility::Private, made_for_kids: false };
+    let mut last = -1;
+    let done = publish(&config, &vault, &post, &file, &mut |p| match p {
+        Progress::Sending(p) if (p * 10.0) as i32 != last => {
+            last = (p * 10.0) as i32;
+            println!("  {:.0}%", p * 100.0);
+        }
+        Progress::Waiting(_) => println!("  no connection, trying again"),
+        _ => {}
+    }, Default::default());
+    let told = disconnect(&config, &vault);
+    let video = done.map_err(|e| anyhow!("{e}"))?;
+    println!("\nIt worked. {} on {}: {}", video.visibility, video.channel, video_url(&video.id).unwrap_or_default());
+    println!("{}", if told == Ok(true) { "The connection is cancelled again. Delete the video in YouTube Studio when you've seen it." } else { "Google couldn't be told to cancel the connection: remove it on your Google account's security page." });
+    Ok(())
 }
 
 fn cmd_ocr(args: &[String]) -> Result<()> {
@@ -927,6 +990,7 @@ fn main() -> Result<()> {
         Some("replay") => cmd_replay(&args),
         Some("vod") => cmd_vod(&args),
         Some("capture-test") => cmd_capture_test(&args),
+        Some("youtube") => cmd_youtube(&args),
         Some("health") => cmd_health(&args),
         Some("align") => cmd_align(&args),
         Some("kfbench") => {
