@@ -10,7 +10,7 @@ the game: everything it knows, it reads off the screen.
 
 **[Download the latest version](../../releases/latest)** · [What's new](CHANGELOG.md) · [What's planned](../../issues)
 
-The app is in early development, and 1.0.0 will be the first finished version.
+The app is in early development. Version 1.0.0 will be the first full release.
 
 ![The Stats page, with K/D over time](docs/screenshots/stats.png)
 
@@ -65,7 +65,7 @@ the text on the screen. Windows 10 is untested.
 3. Play. Your match is under **Matches** when it ends, and its best moments are
    under **Highlights**.
 
-New versions show as an **Update** button at the top of the app. Updating keeps
+From 0.9.2 on, new versions show as an **Update** button at the top of the app. Updating keeps
 your recordings, clips, layouts and settings, and waits until THE FINALS is closed
 and no video is being saved.
 
@@ -178,10 +178,15 @@ New features raise the middle number, and fixes raise the last one.
    with that section of the changelog, once per version. If a build fails, run the
    Release workflow by hand on `main`.
 
-Installed apps only accept updates signed with the project's key. The private half
-is the repository secret `TAURI_SIGNING_PRIVATE_KEY`, and the public half is in
-`app/tauri.conf.json`. A fork needs a key of its own, made with
-`app/tools/new-update-key.ps1`, and its own address in `plugins.updater.endpoints`.
+Publishing a release offers it to installed apps, which only accept updates signed
+with the project's key. The public half is in `app/tauri.conf.json`. The private half
+is the repository secret `TAURI_SIGNING_PRIVATE_KEY` and is kept nowhere else, except
+a safe backup. Each release is signed and checked before it's published. Apps look for
+updates without an account, so the repository in `plugins.updater.endpoints` has to be
+public.
+
+A fork needs its own address there and a key of its own, made once with
+`app/tools/new-update-key.ps1`.
 
 ## Credits and license
 

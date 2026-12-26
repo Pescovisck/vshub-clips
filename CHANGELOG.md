@@ -5,6 +5,12 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.9.2 (2026-12-25)
+
+- In-app updates are on. From this version, a new one shows as a button at the top with
+  what's changed, and installs when you say so, once THE FINALS is closed and no video is
+  being saved. This version is the last one to install by hand.
+
 ## 0.9.1 (2026-12-25)
 
 - "Show in folder" opens the clip's own folder with the clip selected. It opened Documents
@@ -28,6 +34,27 @@ and 1.0.0 is the first public release.
   how loud you usually talk. This all happens on your PC, and only the times are kept. There's
   a switch under Microphone in Settings.
 - Matches recorded before this version don't get them: their sound has the game mixed in.
+
+## 0.7.0 (2026-12-25)
+
+- The app reads the weapon or gadget of each elim from its icon in the kill feed, for new
+  matches. It's shown under your elims and deaths and in the full kill feed. An icon that
+  isn't clear, or one the app doesn't know, stays blank.
+- Highlights can show only the moments with one weapon, and Stats has a Weapons page.
+- Two elims seconds apart each keep their own player and team; the first could get the
+  second one's. Saved matches are corrected the first time the app opens.
+- Scoreboards aren't ignored anymore in matches where the kill feed went unread for a
+  while, so repeated deaths and elims in them are caught.
+- An elim of yours whose kill feed row was read badly isn't credited to a teammate too, a
+  revive counts once when name markers drift across its row, and a team wipe is saved when
+  the game announces it. Saved matches are corrected too.
+- Eliminating yourself no longer counts as a death to whoever hurt you before, in new
+  matches.
+- Working a saved match out again always gives the same result.
+- The pass over the footage after a match runs once; it could run twice at the same time.
+- Ready for in-app updates: a new version shows as a button at the top, with what's
+  changed, and installs when you say so. It waits until THE FINALS is closed and no video
+  is being saved. Still off until the first public release.
 
 ## 0.6.0 (2026-12-25)
 

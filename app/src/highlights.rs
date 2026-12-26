@@ -43,6 +43,8 @@ pub struct Moment {
     pub who: Option<String>,
     /// What else happened in it.
     pub also: Vec<MomentKind>,
+    /// The weapon of each of your elims in it, in order (None: not known).
+    pub weapons: Vec<Option<String>>,
     /// The part of the footage to show.
     pub from_ms: i64,
     pub to_ms: i64,
@@ -122,7 +124,7 @@ fn runs<'a>(events: &[&'a Event], gap: i64) -> Vec<Vec<&'a Event>> {
 /// `at` is when each thing that counts happened, in order.
 fn moment(kind: MomentKind, count: usize, at: Vec<i64>, score: u32) -> Moment {
     let (first, last) = (at[0], at[at.len() - 1]);
-    Moment { kind, count: count as u32, wipes: 0, span_ms: last - first, who: None, also: Vec::new(), from_ms: first - LEAD, to_ms: last + TAIL, score, at }
+    Moment { kind, count: count as u32, wipes: 0, span_ms: last - first, who: None, also: Vec::new(), weapons: Vec::new(), from_ms: first - LEAD, to_ms: last + TAIL, score, at }
 }
 
 fn times(events: &[&Event]) -> Vec<i64> {
@@ -223,6 +225,9 @@ fn of_match(m: &Match, reactions: &[Reaction]) -> Vec<Moment> {
         alone += matches!(m.kind, MomentKind::Laugh | MomentKind::Shout) as usize;
         alone <= REACTIONS || !matches!(m.kind, MomentKind::Laugh | MomentKind::Shout)
     });
+    for x in &mut out {
+        x.weapons = elims.iter().filter(|e| x.at.contains(&e.t_ms)).map(|e| e.weapon.clone()).collect();
+    }
     out
 }
 
@@ -280,6 +285,7 @@ mod tests {
             detail: (!who.is_empty()).then(|| who.into()),
             raw_detail: None,
             team: (!team.is_empty()).then(|| team.into()),
+            weapon: None,
             source: Source::Killfeed,
             confidence: 1.0,
             status: EventStatus::Confirmed,
@@ -331,6 +337,13 @@ mod tests {
         assert_eq!(m.len(), 1, "{m:?}");
         assert_eq!((m[0].kind, m[0].count, m[0].span_ms), (MomentKind::Elims, 3, 15_000));
         assert_eq!((m[0].from_ms, m[0].to_ms), (92_000, 119_000));
+    }
+
+    #[test]
+    fn a_moment_knows_its_weapons() {
+        let with = |t, who: &str, weapon: Option<&str>| Event { weapon: weapon.map(String::from), ..elim(t, who, "pink") };
+        let m = find(&game(vec![with(100_000, "A", Some("AKM")), with(106_000, "B", None), with(300_000, "C", Some("Sword"))], &[], None));
+        assert_eq!(m[0].weapons, [Some("AKM".to_string()), None]);
     }
 
     #[test]

@@ -278,7 +278,7 @@ pub fn read_results(s: &Session, chunk_path: &dyn Fn(&str) -> PathBuf, stop: &dy
                 let raw = std::sync::Arc::new(crate::ocr::Image { width: w as u32, height: h as u32, bgra: px });
                 let img = crate::ocr::prepare(&raw, &crate::layout::current());
                 let lines = crate::ocr::recognize_region(&ocr, &prof, &name, &def, &img)?;
-                let sigs = det.feed(&crate::types::Observation { t_ms: t, region: name.clone(), lines });
+                let sigs = det.feed(&crate::types::Observation { t_ms: t, region: name.clone(), lines, icons: Vec::new() });
                 out.extend(sigs.into_iter().filter(|s| matches!(s, Signal::Placement { .. } | Signal::RsUpdate { .. } | Signal::FinalStats { .. })));
             }
             t += RESULTS_STEP_MS;
@@ -306,9 +306,35 @@ fn apply_results(s: &mut Session, sigs: &[Signal]) -> bool {
     s.ranked != before
 }
 
+/// Reports being worked on right now. The background pass and a game page
+/// opened right after the match both ask for the work; one of them does it.
+static BUSY: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Holds one report's place in `BUSY`.
+struct Claim(String);
+
+impl Claim {
+    fn take(id: &str) -> Option<Claim> {
+        let mut busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        if busy.iter().any(|b| b == id) {
+            return None;
+        }
+        busy.push(id.to_string());
+        Some(Claim(id.to_string()))
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        BUSY.lock().unwrap_or_else(|e| e.into_inner()).retain(|b| *b != self.0);
+    }
+}
+
 /// Do the post-match work for one report. Returns the updated report when
-/// event times changed (so an open page can refresh), None otherwise.
+/// event times changed (so an open page can refresh), None otherwise, also
+/// while someone else is already doing it.
 pub fn run(store: &Store, id: &str, stop: &dyn Fn() -> bool) -> Result<Option<Session>> {
+    let Some(_claim) = Claim::take(id) else { return Ok(None) };
     let s = store.load_session(id)?;
     if !pending(&s) || !footage_ready(store, &s) {
         return Ok(None);
@@ -380,6 +406,15 @@ mod tests {
     use super::*;
     use crate::ocr::Image;
     use crate::session::Stats;
+
+    #[test]
+    fn one_pass_per_report_at_a_time() {
+        let first = Claim::take("2026-12-25_test").expect("free");
+        assert!(Claim::take("2026-12-25_test").is_none(), "already being worked on");
+        assert!(Claim::take("2026-12-25_other").is_some(), "another report can go on");
+        drop(first);
+        assert!(Claim::take("2026-12-25_test").is_some(), "free again");
+    }
 
     /// A 1080p frame: a red block over a picture, or a plain dark menu.
     fn frame(loading: bool, shade: u8) -> Image {

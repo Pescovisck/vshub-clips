@@ -641,10 +641,13 @@ async function renderHighlights() {
 function paintMoments(all = false) {
   paintMoments.again = () => paintMoments(all);
   const el = $("#moments"); if (!el) return;
-  const groups = playSessions(state.sessions || []).filter((g) => momentsOf(g).length);
+  // Only the weapons these moments have, and only when there's a choice.
+  const arms = [...new Set(momentsOf(state.sessions).flatMap((m) => m.weapons || []).filter(Boolean))].sort();
+  if (!arms.includes(state.arm)) state.arm = "";
+  const groups = playSessions(withWeapon(state.sessions || [], state.arm)).filter((g) => momentsOf(g).length);
   if (!groups.length) { el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Your best moments show up here after a match: multiple elims, team wipes, paybacks and wins. With your microphone in the recording, also when you laugh or shout.</p></div></div>`; return; }
   const shown = groups.slice(0, all ? groups.length : 2);
-  el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Click the ones you want in your reel, pick a layout and create the video.</p></div></div>` + shown.map((g, i) => `<section class="night" data-g="${i}"><div class="night-h"><h2>${esc(sessionName(g).day)}</h2><span class="sub">${plural(momentsOf(g).length, "moment")}</span>${bestOf(g).length > 1 ? `<button class="btn small" data-best="${i}">Pick the best ${bestOf(g).length}</button>` : ""}</div><div class="clip-grid"></div></section>`).join("")
+  el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Click the ones you want in your reel, pick a layout and create the video.</p></div>${arms.length > 1 ? `<select id="mo-arm" aria-label="Weapon"><option value="">Every weapon</option>${arms.map((w) => `<option ${w === state.arm ? "selected" : ""}>${esc(w)}</option>`).join("")}</select>` : ""}</div>` + shown.map((g, i) => `<section class="night" data-g="${i}"><div class="night-h"><h2>${esc(sessionName(g).day)}</h2><span class="sub">${plural(momentsOf(g).length, "moment")}</span>${bestOf(g).length > 1 ? `<button class="btn small" data-best="${i}">Pick the best ${bestOf(g).length}</button>` : ""}</div><div class="clip-grid"></div></section>`).join("")
     + (groups.length > shown.length ? `<div class="row more"><button class="btn" id="mo-more">Show older moments</button></div>` : "");
   shown.forEach((g, i) => {
     const grid = $(`[data-g="${i}"] .clip-grid`, el), list = momentsOf(g).sort((a, b) => b.score - a.score);
@@ -652,6 +655,7 @@ function paintMoments(all = false) {
     draw(list.length > 8 ? 7 : 8);
     const best = $(`[data-best="${i}"]`, el); if (best) best.onclick = () => openReelOf(g, `Best of ${sessionName(g).day.toLowerCase()}`);
   });
+  if ($("#mo-arm")) $("#mo-arm").onchange = (e) => { state.arm = e.target.value; paintMoments(all); $("#mo-arm")?.focus(); };
   if ($("#mo-more")) $("#mo-more").onclick = () => paintMoments(true);
 }
 // Reads the folder again and redraws the list. A clip that is playing goes on.
@@ -1336,15 +1340,17 @@ function rangeStats() {
   return matchIdx >= 0 ? s.matches[matchIdx].stats : s.totals;
 }
 
+// What an elim was made with, under it.
+const withArm = (w) => (w ? ` <small>${esc(w)}</small>` : "");
 function evLabel(e, origin) {
   const who = e.detail && !/^(Missed|Added|Manual)/.test(e.detail) ? e.detail : "";
   const range = e.status === "inferred" && e.range_start_ms != null ? `${clock(e.range_start_ms - origin)}–${clock(e.t_ms - origin)}` : "";
   switch (e.kind) {
-    case "elim": return e.status === "inferred" ? `Missed elim <small>Scoreboard shows one between ${range}</small>` : `You eliminated ${who ? nameHtml(who, e.team) : "someone"}`;
+    case "elim": return e.status === "inferred" ? `Missed elim <small>Scoreboard shows one between ${range}</small>` : `You eliminated ${who ? nameHtml(who, e.team) : "someone"}${withArm(e.weapon)}`;
     case "death":
       if (e.status === "inferred") return `Missed death <small>Scoreboard shows one between ${range}</small>`;
       if (e.team === "blue" && who && who === playerName(e.match || state.report?.view?.session?.matches?.[0] || {})) return `You eliminated yourself`;
-      return `${who ? nameHtml(who, e.team) : "Someone"} eliminated you${e.team === "blue" && who ? ` <small>friendly fire</small>` : ""}`;
+      return `${who ? nameHtml(who, e.team) : "Someone"} eliminated you${e.team === "blue" && who ? ` <small>friendly fire</small>` : ""}${withArm(e.weapon)}`;
     case "assist": { const k = assistKill(e, e.match); return k ? `Assist <span class="arrow">·</span> ${nameHtml(k.killer, k.killer_team)} <span class="arrow">›</span> ${nameHtml(k.victim, k.victim_team)}` : "Assist"; }
     case "revive": return "Revive";
     case "bookmark": return esc(e.detail || "Bookmark");
@@ -1373,7 +1379,7 @@ function itemLabel(it, origin) {
       return `${nameHtml(k.killer, k.killer_team)} revived ${nameHtml(k.victim, k.victim_team)}${nc}`;
     }
     if (k.self_kill) return `${nameHtml(k.victim, k.victim_team)} eliminated themselves`;
-    return `${nameHtml(k.killer, k.killer_team)} <span class="arrow">›</span> ${nameHtml(k.victim, k.victim_team)}`;
+    return `${nameHtml(k.killer, k.killer_team)} <span class="arrow">›</span> ${nameHtml(k.victim, k.victim_team)}${withArm(k.weapon)}`;
   }
   const le = it.le;
   if (le.kind === "wipe") {
@@ -2558,14 +2564,20 @@ function showUpdate() {
     <h1 id="upd-title">VSHUB Clips ${esc(u.version)}</h1>
     <div class="sub from">Installed: ${esc(u.current)}</div>
     ${u.notes && u.notes.trim() ? `<div class="update-notes">${esc(u.notes.trim())}</div>` : ""}
+    <p class="sub upd-why" id="upd-why" aria-live="polite"></p>
     <div class="row setup-actions"><button class="btn ghost" id="upd-notes">Release notes</button><span class="spacer"></span><button class="btn ghost" id="upd-later">Later</button><button class="btn primary" id="upd-go">Update now</button></div>
   </div>`;
   document.body.appendChild(el);
   const close = () => { el.classList.add("out"); setTimeout(() => el.parentNode && el.parentNode.removeChild(el), 180); };
   const go = $("#upd-go");
-  const busy = () => { const p = state.updateP; go.disabled = p != null; go.textContent = p == null ? "Update now" : p >= 1 ? "Restarting…" : `Downloading ${Math.round(p * 100)}%`; };
+  // What it's waiting for (THE FINALS is open, a video is being saved), if anything.
+  let why = null;
+  const busy = () => { const p = state.updateP; $("#upd-why").textContent = p == null && why || "The app closes, updates and opens again. Your recordings, clips, layouts and settings stay as they are."; go.disabled = p != null || !!why; go.textContent = p == null ? "Update now" : p >= 1 ? "Restarting…" : `Downloading ${Math.round(p * 100)}%`; };
   showUpdate.refresh = () => { if (go.isConnected) busy(); };
   busy();
+  const ask = async () => { try { why = await invoke("update_blocked"); } catch { why = null; } if (go.isConnected) busy(); };
+  ask();
+  const asking = setInterval(() => (go.isConnected ? ask() : clearInterval(asking)), 1000);
   $("#upd-notes").onclick = () => invoke("open_release_notes", { version: u.version }).catch(() => {});
   $("#upd-later").onclick = close;
   el.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
@@ -2713,7 +2725,7 @@ var MockBackend = (() => {
   const session = {
     schema: 1, id: "2026-11-26_11-00-00", started_ms: s0, ended_ms: s0 + 26 * 60e3, mode: "Ranked", tournament: true, result: "out", player_name: "Ranger", footage_deleted: false, notes: [], next_event_id: 20,
     matches: [
-      { index: 1, label: "Round 1", started_ms: s0, ended_ms: s0 + 12 * 60e3, end_kind: "advance", events: [mkEv(1, s0 + 60e3, "elim", "confirmed", "VICTIM99"), mkEv(2, s0 + 150e3, "death", "confirmed", "BADGUY", "merged"), mkEv(3, s0 + 300e3, "elim", "inferred", "Missed", "scoreboard", { range_start_ms: s0 + 200e3 }), mkEv(4, s0 + 420e3, "elim", "disputed", "GHOST", "popup"), mkEv(5, s0 + 500e3, "assist", "unverified", null, "popup")], scoreboards: [], stats: st(4, 1, 2, 1, true, 18500) },
+      { index: 1, label: "Round 1", started_ms: s0, ended_ms: s0 + 12 * 60e3, end_kind: "advance", events: [mkEv(1, s0 + 60e3, "elim", "confirmed", "VICTIM99", "killfeed", { weapon: "AKM" }), mkEv(2, s0 + 150e3, "death", "confirmed", "BADGUY", "merged", { weapon: "Throwing Knives" }), mkEv(3, s0 + 300e3, "elim", "inferred", "Missed", "scoreboard", { range_start_ms: s0 + 200e3 }), mkEv(4, s0 + 420e3, "elim", "disputed", "GHOST", "popup"), mkEv(5, s0 + 500e3, "assist", "unverified", null, "popup")], scoreboards: [], stats: st(4, 1, 2, 1, true, 18500) },
       { index: 2, label: "Round 2", started_ms: s0 + 13 * 60e3, ended_ms: s0 + 26 * 60e3, end_kind: "out", events: [mkEv(6, s0 + 14 * 60e3, "elim", "unverified", "SOMEONE"), mkEv(7, s0 + 20 * 60e3, "death", "unverified", null, "death_screen"), mkEv(8, s0 + 21 * 60e3, "bookmark", "confirmed", "Manual bookmark", "manual")], scoreboards: [], stats: st(1, 1, 0, 0, false, null) },
     ],
     chunks: [], totals: st(5, 2, 2, 1, true, 18500),
@@ -2743,17 +2755,17 @@ var MockBackend = (() => {
   const mockClips = [["Double elim at the vault", "Monaco", s0 + 60e3, 33e3], ["Clip", "Seoul", now - 28 * 3600e3, 12e3], ["Last second steal with a very long title that has to wrap somewhere", "Kyoto 1568", now - 50 * 3600e3, 71e3], ["Named by hand", null, now - 90 * 3600e3, null]]
     .map(([title, map, at_ms, length_ms], i) => ({ title, map, at_ms, length_ms, dated: !!map, bytes: 4.18e7, path: `/devtest/recordings/chunks/c${i % 3 + 1}.webm?${i}` }));
   // Teammates and opponents, and older matches for the graphs. ?few = only a few matches.
-  summaries.forEach((s, i) => (s.company = { build: "LMLLHLM"[i % 7], mates: [["Moss", "Juno"], ["Moss", "Okapi"], ["Juno", "Lantern"]][i % 3], foes: [{ name: "BADGUY", elims: i % 3, deaths: 2 }, { name: "VICTIM99", elims: 3, deaths: i % 2 }] }));
+  summaries.forEach((s, i) => (s.company = { build: "LMLLHLM"[i % 7], mates: [["Moss", "Juno"], ["Moss", "Okapi"], ["Juno", "Lantern"]][i % 3], foes: [{ name: "BADGUY", elims: i % 3, deaths: 2 }, { name: "VICTIM99", elims: 3, deaths: i % 2 }], weapons: [{ AKM: 3, Mine: 1 }, { Sword: 5, "Throwing Knives": 2 }, {}][i % 3] }));
   if (!new URLSearchParams(location.search).has("few")) for (let i = 0; i < 46; i++) {
     const at = now - (2 + Math.floor(i / 3) * 1.7) * 86400e3 - (i % 3) * 1500e3, k = (i * 7) % 11;
     summaries.push({ ...summaries[1 + (i % 2)], id: `older-${i}`, started_ms: at, ended_ms: at + 9e5, map: ["Monaco", "Kyoto 1568", "Seoul", "Fangwai City", "Galaxy Estates"][k % 5], mode: ["Quick Cash", "Point Break", "Quick Cash", "Team Deathmatch"][k % 4], result: k % 3 ? "defeat" : "victory", totals: st(4 + k, 5 + ((i * 5) % 7), k % 6, k % 5, true, 9000), footage_deleted: true, footage_bytes: 0,
-      company: { build: "LMLH"[k % 4], mates: [["Moss", "Juno"], ["Moss", "Okapi"], ["Lantern", "A_very_long_teammate_name_here"]][k % 3], foes: [{ name: ["BADGUY", "VICTIM99", "Harrow", "Pike"][k % 4], elims: k % 3, deaths: (k + 1) % 3 }] } });
+      company: { build: "LMLH"[k % 4], mates: [["Moss", "Juno"], ["Moss", "Okapi"], ["Lantern", "A_very_long_teammate_name_here"]][k % 3], foes: [{ name: ["BADGUY", "VICTIM99", "Harrow", "Pike"][k % 4], elims: k % 3, deaths: (k + 1) % 3 }], weapons: k % 2 ? { AKM: 2 + (k % 4), "Frag Grenade": 1 } : { Sword: 1 + (k % 3) } } });
   }
   // Dev hook: ?nomoments = none found
   if (!new URLSearchParams(location.search).has("nomoments")) {
     const mo = (kind, count, at, span, score, i, more = {}) => ({ kind, count, wipes: kind === "team_wipe" ? 1 : 0, span_ms: span, who: null, also: [], from_ms: at - span - 8000, to_ms: at + 4000, score, path: `/devtest/recordings/chunks/c${i}.webm`, still_ms: 1000 * i, ...more });
-    summaries[0].moments = [mo("team_wipe", 3, s0 + 5e5, 13e3, 120, 1, { also: ["elims", "winner", "shout"] }), mo("elims", 2, s0 + 9e5, 6e3, 40, 2), mo("payback", 1, s0 + 2e5, 19e3, 30, 3, { who: "BADGUY" }), mo("laugh", 1, s0 + 11e5, 4e3, 31, 1), mo("shout", 1, s0 + 7e5, 2e3, 26, 2)];
-    summaries[1].moments = [mo("elims", 4, s0 - 0.5 * 3600e3, 21e3, 90, 2), mo("winner", 1, s0 - 0.4 * 3600e3, 0, 50, 3), mo("revives", 2, s0 - 0.45 * 3600e3, 7e3, 35, 1)];
+    summaries[0].moments = [mo("team_wipe", 3, s0 + 5e5, 13e3, 120, 1, { also: ["elims", "winner", "shout"], weapons: ["AKM", "AKM", "AKM"] }), mo("elims", 2, s0 + 9e5, 6e3, 40, 2, { weapons: ["AKM", null] }), mo("payback", 1, s0 + 2e5, 19e3, 30, 3, { who: "BADGUY" }), mo("laugh", 1, s0 + 11e5, 4e3, 31, 1), mo("shout", 1, s0 + 7e5, 2e3, 26, 2)];
+    summaries[1].moments = [mo("elims", 4, s0 - 0.5 * 3600e3, 21e3, 90, 2, { weapons: ["Sword", "Sword", "Throwing Knives", "Sword"] }), mo("winner", 1, s0 - 0.4 * 3600e3, 0, 50, 3), mo("revives", 2, s0 - 0.45 * 3600e3, 7e3, 35, 1)];
     summaries[6].moments = [mo("elims", 3, now - 29.9 * 3600e3, 11e3, 70, 1)];
   }
   return {
@@ -2765,7 +2777,7 @@ var MockBackend = (() => {
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
         case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;
-        case "app_version": return "0.9.1-dev";
+        case "app_version": return "0.9.2-dev";
         case "mic_test_start": mockMic = { volume: args.volume, t0: performance.now() }; return null;
         case "mic_test_stop": mockMic = null; return null;
         case "mic_test_volume": if (mockMic) mockMic.volume = args.volume; return null;
@@ -2773,6 +2785,7 @@ var MockBackend = (() => {
         case "list_mics": return [{ id: "{0.0.1.00000000}.{mic-array}", name: "Microphone Array (Realtek Audio)" }, { id: "{0.0.1.00000000}.{headset}", name: "Headset Microphone (USB Audio)" }];
         case "get_update": case "check_update":
           return new URLSearchParams(location.search).has("update") ? { version: "0.3.0", current: "0.2.0", notes: "- Update from inside the app\n- Faster exports" } : null;
+        case "update_blocked": return new URLSearchParams(location.search).get("update") === "wait" ? "Close THE FINALS first, so no match is cut off." : null; // Dev hook: ?update=wait
         case "install_update": {
           let p = 0;
           await new Promise((done) => { const t = setInterval(() => { p = Math.min(1, p + 0.25); (mockListeners["update-progress"] || []).forEach((cb) => cb({ payload: p })); if (p >= 1) { clearInterval(t); done(); } }, 300); });

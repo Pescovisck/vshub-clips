@@ -44,7 +44,23 @@ pub fn recalibrate(m: &mut Match) {
             .count() as i64
     };
     let lobby_known = !m.lobby.players.is_empty();
-    let too_many: Vec<bool> = m.scoreboards.iter().map(|s| lobby_known && s.row.assists.is_some_and(|a| a > team_elims_by(s.t_ms) + ASSIST_SLACK)).collect();
+    // The feed can have gone unread for part of a round (Point Break,
+    // 2026-12-12: its first row came 15 minutes in), so what counts is how
+    // far the assists rose since the last good read, not only the total.
+    let mut good: Option<(i64, i64)> = None;
+    let mut too_many: Vec<bool> = Vec::with_capacity(m.scoreboards.len());
+    for s in &m.scoreboards {
+        let bad = lobby_known
+            && s.row.assists.is_some_and(|a| {
+                let by_now = team_elims_by(s.t_ms);
+                let since = good.map_or(0, |(t, v)| v + by_now - team_elims_by(t));
+                a > by_now.max(since) + ASSIST_SLACK
+            });
+        if let (false, Some(a)) = (bad, s.row.assists) {
+            good = Some((s.t_ms, a));
+        }
+        too_many.push(bad);
+    }
     for (s, bad) in m.scoreboards.iter_mut().zip(too_many) {
         s.rejected |= bad;
     }
@@ -154,6 +170,7 @@ pub fn recalibrate(m: &mut Match) {
                             detail: Some("Missed by screen detection; the scoreboard shows it happened in this window".into()),
                             raw_detail: None,
                             team: None,
+                            weapon: None,
                             source: Source::Scoreboard,
                             confidence: 0.5,
                             status: EventStatus::Inferred,
@@ -257,7 +274,7 @@ mod tests {
     use crate::types::ScoreRow;
 
     fn ev(id: u32, t: i64, kind: EventKind, conf: f32) -> Event {
-        Event { id, t_ms: t, kind, detail: None, raw_detail: None, team: None, source: Source::Killfeed, confidence: conf, status: EventStatus::Unverified, range_start_ms: None, user_locked: false, user_who: None }
+        Event { id, t_ms: t, kind, detail: None, raw_detail: None, team: None, source: Source::Killfeed, confidence: conf, status: EventStatus::Unverified, weapon: None, range_start_ms: None, user_locked: false, user_who: None }
     }
     fn sb(t: i64, e: i64, d: i64) -> ScoreSnapshot {
         ScoreSnapshot { t_ms: t, row: ScoreRow { elims: Some(e), deaths: Some(d), assists: Some(0), revives: Some(0), ..Default::default() }, rejected: false, final_screen: false }
@@ -355,6 +372,20 @@ mod tests {
         recalibrate(&mut m);
         assert!(!m.scoreboards[0].rejected && m.scoreboards[1].rejected);
         assert_eq!(m.stats.assists, 2);
+    }
+
+    /// Point Break, 2026-12-12: no killfeed row was read for the first 15
+    /// minutes, and every board from then on was thrown out for its assists,
+    /// though they rose one by one.
+    #[test]
+    fn assists_are_not_bounded_by_a_feed_nobody_read() {
+        use crate::lobby::LobbyPlayer;
+        let read = |t: i64, a: i64| ScoreSnapshot { t_ms: t, row: ScoreRow { elims: Some(0), deaths: Some(0), assists: Some(a), revives: Some(0), ..Default::default() }, rejected: false, final_screen: false };
+        let mut m = mk(vec![], vec![read(100_000, 2), read(200_000, 5), read(300_000, 9), read(400_000, 50), read(500_000, 12)]);
+        m.lobby.players = vec![LobbyPlayer { name: "Me".into(), is_player: true, ..Default::default() }];
+        recalibrate(&mut m);
+        assert_eq!(m.scoreboards.iter().map(|s| s.rejected).collect::<Vec<_>>(), [false, false, false, true, false]);
+        assert_eq!(m.stats.assists, 12);
     }
 
     #[test]

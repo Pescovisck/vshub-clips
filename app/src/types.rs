@@ -66,6 +66,9 @@ pub struct Observation {
     pub t_ms: i64,
     pub region: String,
     pub lines: Vec<OcrLine>,
+    /// The weapon icons of the kill feed's rows (that region only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub icons: Vec<crate::weapon::IconRead>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -180,6 +183,9 @@ pub enum Signal {
         #[serde(default)]
         second: bool,
     },
+    /// The weapon of a `Kill` sent earlier, by its time and names: a row's
+    /// icon takes several reads to be sure of. None takes it back.
+    Weapon { t: i64, killer: String, victim: String, weapon: Option<String> },
     /// Every player row read from a scoreboard.
     Roster { t: i64, rows: Vec<crate::lobby::RosterRow>, teams: Vec<crate::lobby::RosterTeam> },
     /// A player left or joined (chat box).
@@ -224,6 +230,7 @@ impl Signal {
             | Signal::MatchEnd { t, .. }
             | Signal::Menu { t }
             | Signal::Kill { t, .. }
+            | Signal::Weapon { t, .. }
             | Signal::Roster { t, .. }
             | Signal::Chat { t, .. }
             | Signal::OwnTeamWiped { t }

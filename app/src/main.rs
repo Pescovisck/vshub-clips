@@ -713,6 +713,7 @@ fn add_event(state: State<AppState>, session_id: String, t_ms: i64, kind: String
         detail: Some("Added manually".into()),
         raw_detail: None,
         team: None,
+        weapon: None,
         source: Source::Manual,
         confidence: 1.0,
         status: EventStatus::Unverified,
@@ -944,9 +945,29 @@ struct UpdateInfo {
     notes: String,
 }
 
+fn updates_on(app: &AppHandle) -> bool {
+    finals_core::updates::enabled(app.config().plugins.0.get("updater"))
+}
+
+/// Why an update can't be installed now, if it can't.
+fn update_blocked_by(app: &AppHandle) -> Option<&'static str> {
+    let st = app.state::<AppState>();
+    let game_open = finals_core::game::find_process(&st.settings.lock().game_process).is_some();
+    let saving = st.exporting.lock().is_some();
+    finals_core::updates::blocked(game_open, st.engine.status.lock().as_ref(), saving)
+}
+
+fn check_failed(e: tauri_plugin_updater::Error) -> String {
+    log::warn!("update check: {e}");
+    match e {
+        tauri_plugin_updater::Error::ReleaseNotFound => "Couldn't find any version to download.".into(),
+        _ => "Couldn't check for updates. Are you online?".into(),
+    }
+}
+
 /// Asks GitHub for the latest release; tells the window when it's newer.
 async fn find_update(app: &AppHandle) -> Result<Option<UpdateInfo>, String> {
-    let found = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| format!("Couldn't check for updates: {e}"))?;
+    let found = app.updater().map_err(|e| e.to_string())?.check().await.map_err(check_failed)?;
     let info = found.map(|u| UpdateInfo { version: u.version.clone(), current: u.current_version.clone(), notes: u.body.clone().unwrap_or_default() });
     *app.state::<AppState>().update.lock() = info.clone();
     if let Some(i) = &info {
@@ -963,8 +984,9 @@ fn watch_for_updates(app: AppHandle) {
         std::thread::sleep(std::time::Duration::from_secs(FIRST_CHECK_AFTER_S));
         loop {
             let on = app.state::<AppState>().settings.lock().check_updates;
-            if on && let Err(e) = tauri::async_runtime::block_on(find_update(&app)) {
-                log::warn!("{e}");
+            if on {
+                // A failed check is in the log; the next one is hours away.
+                let _ = tauri::async_runtime::block_on(find_update(&app));
             }
             std::thread::sleep(std::time::Duration::from_secs(CHECK_EVERY_S));
         }
@@ -983,59 +1005,82 @@ fn get_update(state: State<AppState>) -> Option<UpdateInfo> {
 
 #[tauri::command]
 async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
-    if !finals_core::updates::ENABLED {
+    if !updates_on(&app) {
         return Err("This early version doesn't update itself yet.".into());
     }
     find_update(&app).await
+}
+
+/// Asked while the update window is open, to say what it's waiting for.
+#[tauri::command]
+fn update_blocked(app: AppHandle) -> Option<&'static str> {
+    update_blocked_by(&app)
 }
 
 /// Downloads the new installer (its signature is checked), then closes the
 /// app cleanly and runs it; the new version starts when it's done.
 #[tauri::command]
 async fn install_update(app: AppHandle) -> Result<(), String> {
-    use std::sync::atomic::Ordering;
-    let guard = |app: &AppHandle| finals_core::updates::can_install(app.state::<AppState>().engine.status.lock().as_ref());
-    guard(&app)?;
+    if !updates_on(&app) {
+        return Err("This version doesn't update itself.".into());
+    }
     let st = app.state::<AppState>();
     if st.updating.swap(true, Ordering::SeqCst) {
         return Err("Already updating.".into());
     }
-    let res = async {
-        let tx = st.engine.tx.clone();
-        let updater = app
-            .updater_builder()
-            .on_before_exit(move || {
-                let _ = std::fs::write(finals_core::updates::marker_path(), b"");
-                let _ = tx.send(Command::Shutdown);
-                // Same grace as Quit: the engine finalises the running chunk.
-                std::thread::sleep(std::time::Duration::from_millis(2500));
-            })
-            .build()
-            .map_err(|e| e.to_string())?;
-        let Some(update) = updater.check().await.map_err(|e| format!("Couldn't check for updates: {e}"))? else {
-            return Err("Already up to date.".to_string());
-        };
-        let (mut got, h) = (0usize, app.clone());
-        let bytes = update
-            .download(
-                |n, total| {
-                    got += n;
-                    if let Some(t) = total.filter(|t| *t > 0) {
-                        let _ = h.emit("update-progress", (got as f64 / t as f64).min(1.0));
-                    }
-                },
-                || {},
-            )
-            .await
-            .map_err(|e| format!("Download failed: {e}"))?;
-        // A game may have started during the download.
-        guard(&app)?;
-        log::info!("installing {}", update.version);
-        update.install(bytes).map_err(|e| format!("Couldn't start the installer: {e}"))
-    }
-    .await;
+    let stopped = Arc::new(AtomicBool::new(false));
+    let res = download_and_install(&app, stopped.clone()).await;
     st.updating.store(false, Ordering::SeqCst);
+    if stopped.load(Ordering::SeqCst) {
+        // The installer didn't start, but the engine is already stopped: start
+        // over, or the next match wouldn't be recorded.
+        log::error!("update: {}", res.as_ref().err().map_or("the installer didn't start", |e| e));
+        // Safe: only read by the process started here, which waits for this one.
+        unsafe { std::env::set_var(RESTARTED, "1") };
+        app.restart();
+    }
     res
+}
+
+/// Only returns if the update wasn't installed: the installer replaces this
+/// process. `stopped` is set once the engine has been stopped for it.
+async fn download_and_install(app: &AppHandle, stopped: Arc<AtomicBool>) -> Result<(), String> {
+    let ready = || update_blocked_by(app).map_or(Ok(()), |why| Err(why.to_string()));
+    ready()?;
+    let (engine, h) = (app.state::<AppState>().engine.clone(), app.clone());
+    let updater = app
+        .updater_builder()
+        .on_before_exit(move || {
+            stopped.store(true, Ordering::SeqCst);
+            let _ = std::fs::write(finals_core::updates::marker_path(), b"");
+            engine.stop(finals_core::updates::STOP_WITHIN);
+            h.cleanup_before_exit();
+        })
+        .build()
+        .map_err(|e| e.to_string())?;
+    let Some(update) = updater.check().await.map_err(check_failed)? else {
+        return Err("Already up to date.".to_string());
+    };
+    let mut got = 0usize;
+    let bytes = update
+        .download(
+            |n, total| {
+                got += n;
+                if let Some(t) = total.filter(|t| *t > 0) {
+                    let _ = app.emit("update-progress", (got as f64 / t as f64).min(1.0));
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| {
+            log::warn!("update download: {e}");
+            "The download didn't finish. Nothing was changed; try again.".to_string()
+        })?;
+    // The game may have been opened during the download.
+    ready()?;
+    log::info!("installing {}", update.version);
+    update.install(bytes).map_err(|e| format!("Couldn't start the installer: {e}"))
 }
 
 /// Opens a release's page on GitHub (only ever a version from the update check).
@@ -1235,7 +1280,7 @@ fn main() {
             }
             app.manage(AppState { settings: Mutex::new(settings.clone()), engine: eng, open_game: Mutex::new(None), exporting: Arc::new(Mutex::new(None)), stop_export: Default::default(), update: Mutex::new(None), updating: Default::default(), mic_test: Mutex::new(None), youtube: Default::default() });
             listen_for_show(handle.clone());
-            if finals_core::updates::ENABLED {
+            if updates_on(&handle) {
                 watch_for_updates(handle.clone());
             }
             if !tray_start {
@@ -1345,6 +1390,7 @@ fn main() {
             app_version,
             get_update,
             check_update,
+            update_blocked,
             install_update,
             open_release_notes
         ])

@@ -62,6 +62,10 @@ pub struct Event {
     /// Team slot of the other player (victim for elims, killer for deaths).
     #[serde(default)]
     pub team: Option<String>,
+    /// What it was done with, from its kill feed row. Worked out again on
+    /// every recompute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weapon: Option<String>,
     pub source: Source,
     pub confidence: f32,
     pub status: EventStatus,
@@ -200,7 +204,7 @@ pub struct Session {
 }
 
 /// Bump whenever recompute logic changes in a way saved games should get.
-pub const LOGIC_VERSION: u32 = 24;
+pub const LOGIC_VERSION: u32 = 26;
 
 /// Modes with one side against the other. Event modes are told by the red of
 /// their opponents (`lobby::rebuild`). Ranked and Cashout finals have two
@@ -366,9 +370,15 @@ impl Session {
                 }
             }
             lobby::repair_sides_columns(m);
+            // From the reads alone, not from what the last rebuild made of
+            // them: the same report rebuilt twice has to come out the same.
+            m.lobby = Default::default();
+            clear_duplicates(m);
             calibrate::recalibrate(m);
             lobby::rebuild(m, &self.player_name);
             m.lobby.two_sides |= self.mode.as_deref().is_some_and(|x| TWO_SIDED_MODES.contains(&x));
+            // Which boards are misread takes the lobby.
+            calibrate::recalibrate(m);
             reconcile_with_killfeed(m, &mut self.next_event_id, &self.player_name);
             // The lobby pass can drop misreads (a revive read as an elim):
             // count again without them.
@@ -376,6 +386,9 @@ impl Session {
             own_row_from_stats(m);
         }
         self.unify_players();
+        for m in &mut self.matches {
+            name_weapons(m, &self.player_name);
+        }
         // The mode is read from the loading screen or the results screens;
         // when both were missed, a single round with three teams can only be
         // Quick Cash (Bank It and tournaments have four, others two).
@@ -613,7 +626,7 @@ impl Session {
         let id = self.next_event_id;
         self.next_event_id += 1;
         let m = &mut self.matches[match_idx];
-        m.events.push(Event { id, t_ms, kind, detail, raw_detail: None, team: None, source, confidence, status: EventStatus::Unverified, range_start_ms: None, user_locked: false, user_who: None });
+        m.events.push(Event { id, t_ms, kind, detail, raw_detail: None, team: None, source, confidence, status: EventStatus::Unverified, weapon: None, range_start_ms: None, user_locked: false, user_who: None });
         m.events.sort_by_key(|e| e.t_ms);
     }
 }
@@ -975,7 +988,7 @@ impl SessionManager {
         let mut out = Vec::new();
         let gameplay = matches!(
             sig,
-            Signal::Elim { .. } | Signal::Death { .. } | Signal::Assist { .. } | Signal::Revive { .. } | Signal::Kill { .. } | Signal::Chat { .. } | Signal::OwnTeamWiped { .. }
+            Signal::Elim { .. } | Signal::Death { .. } | Signal::Assist { .. } | Signal::Revive { .. } | Signal::Kill { .. } | Signal::Weapon { .. } | Signal::Chat { .. } | Signal::OwnTeamWiped { .. }
         );
         if gameplay {
             let t = sig.t();
@@ -1123,6 +1136,12 @@ impl SessionManager {
                     second: *second,
                     ..Default::default()
                 });
+            }
+            Signal::Weapon { t, killer, victim, weapon } => {
+                let kills = self.session.iter_mut().flat_map(|s| &mut s.matches).flat_map(|m| &mut m.kills);
+                if let Some(k) = kills.into_iter().find(|k| k.t_ms == *t && !k.second && k.killer_raw == *killer && k.victim_raw == *victim) {
+                    k.weapon = weapon.clone();
+                }
             }
             Signal::Roster { t, rows, teams } => {
                 if self.session.is_some() || self.phase == Phase::InMatch {
@@ -1563,13 +1582,82 @@ fn clipped(a: &str, b: &str) -> bool {
     a != b && a.len().min(b.len()) >= 3 && (a.ends_with(&b) || b.ends_with(&a))
 }
 
-fn reconcile_with_killfeed(m: &mut Match, next_id: &mut u32, player_name: &str) {
-    use crate::text::name_similarity;
+/// The weapon of each of your elims and deaths: its kill feed row's. A row
+/// counts once, for the nearest event between the same two players.
+fn name_weapons(m: &mut Match, player_name: &str) {
+    /// The feed and the other places an elim is read from are a few seconds
+    /// apart at most.
+    const NEAR_MS: i64 = 7_000;
+    for e in &mut m.events {
+        e.weapon = None;
+    }
+    let shared = shared_weapons(&m.kills);
+    let weapon = |ki: usize| m.kills[ki].weapon.clone().or_else(|| shared.get(&ki).cloned());
+    // Your name is enough: read in the wrong colour, the row isn't yours to
+    // the lobby.
+    let mine = |n: &Option<String>| n.as_deref().is_some_and(|n| !player_name.is_empty() && crate::text::name_similarity(n, player_name) >= 0.78);
+    let live = |e: &Event| matches!(e.kind, EventKind::Elim | EventKind::Death) && matches!(e.status, EventStatus::Confirmed | EventStatus::Unverified | EventStatus::Disputed);
+    let mut pairs: Vec<(i64, usize, usize)> = Vec::new();
+    for (ki, k) in m.kills.iter().enumerate().filter(|(ki, k)| weapon(*ki).is_some() && !k.revive && !k.team_wipe && !k.self_kill) {
+        for (ei, e) in m.events.iter().enumerate().filter(|(_, e)| live(e) && e.detail.is_some()) {
+            let (you, other) = if e.kind == EventKind::Elim { (&k.killer, &k.victim) } else { (&k.victim, &k.killer) };
+            let apart = (k.t_ms - e.t_ms).abs();
+            if (k.player_involved || mine(you)) && *other == e.detail && apart <= NEAR_MS {
+                pairs.push((apart, ei, ki));
+            }
+        }
+    }
+    pairs.sort();
+    let mut used = std::collections::HashSet::new();
+    let mut named: Vec<(usize, Option<String>)> = Vec::new();
+    for (_, ei, ki) in pairs {
+        if !named.iter().any(|(e, _)| *e == ei) && used.insert(ki) {
+            named.push((ei, weapon(ki)));
+        }
+    }
+    for (ei, w) in named {
+        m.events[ei].weapon = w;
+    }
+    for (ki, w) in shared {
+        m.kills[ki].weapon = Some(w);
+    }
+}
+
+/// Weapons for the rows without one, from another read of the same row whose
+/// names came out differently (kept as a duplicate).
+fn shared_weapons(kills: &[lobby::KillRec]) -> std::collections::HashMap<usize, String> {
+    const SAME_ROW_MS: i64 = 5_000;
+    let like = |a: &Option<String>, a_raw: &str, b: &Option<String>, b_raw: &str| {
+        if a.is_some() && a == b { 1.0 } else { crate::text::name_similarity(a_raw, b_raw) }
+    };
+    let mut out = std::collections::HashMap::new();
+    for d in kills.iter().filter(|k| k.duplicate && k.weapon.is_some()) {
+        // The row it's most like: one name the same, the other not far off.
+        let row = kills
+            .iter()
+            .enumerate()
+            .filter(|(_, k)| !k.duplicate && !k.revive && !k.team_wipe && !k.self_kill && (k.t_ms - d.t_ms).abs() <= SAME_ROW_MS)
+            .map(|(i, k)| (i, like(&k.killer, &k.killer_raw, &d.killer, &d.killer_raw) + like(&k.victim, &k.victim_raw, &d.victim, &d.victim_raw)))
+            .filter(|(_, s)| *s >= 1.2)
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((i, _)) = row.filter(|(i, _)| kills[*i].weapon.is_none()) {
+            out.entry(i).or_insert_with(|| d.weapon.clone().unwrap());
+        }
+    }
+    out
+}
+
+fn clear_duplicates(m: &mut Match) {
     for e in &mut m.events {
         if matches!(e.status, EventStatus::Duplicate | EventStatus::Misread) {
             e.status = EventStatus::Unverified;
         }
     }
+}
+
+fn reconcile_with_killfeed(m: &mut Match, next_id: &mut u32, player_name: &str) {
+    use crate::text::name_similarity;
+    clear_duplicates(m);
     // Mid-round the detector still holds a death for a few seconds while its
     // sources merge; the killfeed row is already here. Wait for the round.
     if m.ended_ms.is_none() {
@@ -1583,15 +1671,7 @@ fn reconcile_with_killfeed(m: &mut Match, next_id: &mut u32, player_name: &str) 
     // their revive with the colours misread (a "30m" marker's yellow taken
     // for theirs). The death screen is different: you did die, only the
     // killer's name was misread.
-    let teammate_in = |raw: &str| {
-        let words: Vec<&str> = raw.split_whitespace().filter(|w| !crate::text::is_distance(w)).collect();
-        m.lobby.players.iter().filter(|p| p.team.as_deref() == Some(lobby::OWN_SLOT) && !p.is_player).any(|p| {
-            (0..words.len()).any(|k| {
-                let c = words[k..].join(" ");
-                std::iter::once(&p.name).chain(p.aliases.iter()).any(|a| name_similarity(a, &c) >= 0.75)
-            })
-        })
-    };
+    let teammate_in = |raw: &str| lobby::names_teammate(&m.lobby.players, raw);
     let mut misread: Vec<usize> = Vec::new();
     for (i, e) in m.events.iter().enumerate() {
         if e.kind == EventKind::Death && live(e) && !e.user_locked && e.source == Source::Killfeed && !e.detail.as_deref().is_some_and(enemy) && e.raw_detail.as_deref().is_some_and(teammate_in) {
@@ -1757,6 +1837,7 @@ fn reconcile_with_killfeed(m: &mut Match, next_id: &mut u32, player_name: &str) 
             detail: Some(killer),
             raw_detail: None,
             team,
+            weapon: None,
             source: Source::Killfeed,
             confidence: 0.75,
             status: EventStatus::Confirmed,
@@ -2251,7 +2332,7 @@ mod tests {
         use crate::lobby::{RosterRead, RosterRow};
         let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false };
         let kill = |t, k: &str, kc, v: &str, vc, revive| KillRec { t_ms: t, killer_raw: k.into(), victim_raw: v.into(), killer_rgb: Some(kc), victim_rgb: Some(vc), revive, ..Default::default() };
-        let death = |id, t| Event { id, t_ms: t, kind: EventKind::Death, detail: None, raw_detail: Some("PEERLESSEFFORT".into()), team: None, source: Source::DeathScreen, confidence: 0.8, status: EventStatus::Confirmed, range_start_ms: None, user_locked: false, user_who: None };
+        let death = |id, t| Event { id, t_ms: t, kind: EventKind::Death, detail: None, raw_detail: Some("PEERLESSEFFORT".into()), team: None, source: Source::DeathScreen, confidence: 0.8, status: EventStatus::Confirmed, weapon: None, range_start_ms: None, user_locked: false, user_who: None };
         let (blue, orange) = ([0, 133, 187], [213, 114, 28]);
         let mut m = Match {
             index: 1, label: "Match 1".into(), started_ms: 0, ended_ms: Some(600_000), end_kind: None, end_text: None,
@@ -2306,7 +2387,7 @@ mod tests {
         use crate::lobby::{RosterRead, RosterRow};
         let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false };
         let kill = |t, k: &str, kc, v: &str, vc, revive| KillRec { t_ms: t, killer_raw: k.into(), victim_raw: v.into(), killer_rgb: Some(kc), victim_rgb: Some(vc), revive, ..Default::default() };
-        let ev = |id, t, kind, raw: &str, source, confidence| Event { id, t_ms: t, kind, detail: Some(raw.into()), raw_detail: Some(raw.into()), team: None, source, confidence, status: EventStatus::Unverified, range_start_ms: None, user_locked: false, user_who: None };
+        let ev = |id, t, kind, raw: &str, source, confidence| Event { id, t_ms: t, kind, detail: Some(raw.into()), raw_detail: Some(raw.into()), team: None, source, confidence, status: EventStatus::Unverified, weapon: None, range_start_ms: None, user_locked: false, user_who: None };
         let (blue, orange) = ([0, 133, 187], [240, 110, 0]);
         Match {
             index: 1, label: "Match 1".into(), started_ms: 0, ended_ms: Some(600_000), end_kind: None, end_text: None,
@@ -2378,6 +2459,43 @@ mod tests {
         let before: Vec<_> = m.events.iter().map(|e| e.status).collect();
         s.recompute();
         assert_eq!(before, s.matches[0].events.iter().map(|e| e.status).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_weapon_goes_to_its_own_elim() {
+        let mut m = sm();
+        hud(&mut m, 0, 200_000);
+        for (t, who, weapon) in [(100_000, "Harrow", Some("AKM")), (103_000, "Lantern", None), (150_000, "Harrow", Some("Sword"))] {
+            feed(&mut m, t, "Ranger", who);
+            m.on_signal(&Signal::Elim { t: t - 400, victim: Some(who.to_uppercase()), source: Source::Merged, confidence: 1.0 });
+            m.on_signal(&Signal::Weapon { t, killer: "Ranger".into(), victim: who.into(), weapon: weapon.map(String::from) });
+        }
+        m.on_signal(&Signal::Kill { t: 170_000, killer: "Harrow".into(), victim: "Ranger".into(), killer_rgb: Some([194, 10, 47]), victim_rgb: Some([0, 133, 196]), second: false });
+        m.on_signal(&Signal::Death { t: 170_000, killer: Some("HARROW".into()), source: Source::Merged, confidence: 1.0 });
+        m.on_signal(&Signal::Weapon { t: 170_000, killer: "Harrow".into(), victim: "Ranger".into(), weapon: Some("Bow".into()) });
+        let s = m.session.as_mut().unwrap();
+        for _ in 0..2 {
+            s.recompute();
+            let got: Vec<_> = s.matches[0].events.iter().filter(|e| matches!(e.kind, EventKind::Elim | EventKind::Death)).map(|e| (e.kind, e.weapon.as_deref())).collect();
+            assert_eq!(got, [(EventKind::Elim, Some("AKM")), (EventKind::Elim, None), (EventKind::Elim, Some("Sword")), (EventKind::Death, Some("Bow"))]);
+        }
+    }
+
+    #[test]
+    fn a_row_takes_the_weapon_of_its_other_read() {
+        let row = |t_ms, killer: &str, victim: &str, duplicate, weapon: Option<&str>| crate::lobby::KillRec {
+            t_ms,
+            killer_raw: killer.into(),
+            victim_raw: victim.into(),
+            killer: Some(killer.into()),
+            victim: Some(victim.into()),
+            duplicate,
+            weapon: weapon.map(String::from),
+            ..Default::default()
+        };
+        // Harrow's next elim is a row of its own; the misread one is Lantern's.
+        let kills = [row(10_000, "Harrow", "Lantern", false, None), row(11_000, "Harrow", "Okapi", false, None), row(11_500, "Harrow", "Lntrn", true, Some("Bow")), row(30_000, "Harrow", "Lantern", false, None)];
+        assert_eq!(shared_weapons(&kills), std::collections::HashMap::from([(0, "Bow".to_string())]));
     }
 
     #[test]
@@ -2508,7 +2626,7 @@ mod tests {
     #[test]
     fn what_happened_before_the_recording_is_not_a_miss() {
         let snap = |t: i64, e: i64, d: i64| ScoreSnapshot { t_ms: t, row: ScoreRow { elims: Some(e), deaths: Some(d), assists: Some(0), revives: Some(0), ..Default::default() }, rejected: false, final_screen: false };
-        let elim = |id, t| Event { id, t_ms: t, kind: EventKind::Elim, detail: Some("X".into()), raw_detail: None, team: None, source: Source::Popup, confidence: 0.9, status: EventStatus::Unverified, range_start_ms: None, user_locked: false, user_who: None };
+        let elim = |id, t| Event { id, t_ms: t, kind: EventKind::Elim, detail: Some("X".into()), raw_detail: None, team: None, source: Source::Popup, confidence: 0.9, status: EventStatus::Unverified, weapon: None, range_start_ms: None, user_locked: false, user_who: None };
         let mut s = Session::new(0, "El-Cascadero");
         s.mode = Some("Quick Cash".into());
         s.ended_ms = Some(455_000);
@@ -2626,9 +2744,9 @@ mod tests {
         // Lippy, read as "30M. LIPPY" eliminating you.
         let mut m = kyoto_match();
         let (blue, _) = ([0, 133, 187], [240, 110, 0]);
-        m.events.push(Event { id: 50, t_ms: 300_000, kind: EventKind::Death, detail: None, raw_detail: Some("30M. RULERYP".into()), team: None, source: Source::Killfeed, confidence: 0.75, status: EventStatus::Unverified, range_start_ms: None, user_locked: false, user_who: None });
+        m.events.push(Event { id: 50, t_ms: 300_000, kind: EventKind::Death, detail: None, raw_detail: Some("30M. RULERYP".into()), team: None, source: Source::Killfeed, confidence: 0.75, status: EventStatus::Unverified, weapon: None, range_start_ms: None, user_locked: false, user_who: None });
         // The death screen naming a teammate is still a death (the name was misread).
-        m.events.push(Event { id: 51, t_ms: 400_000, kind: EventKind::Death, detail: None, raw_detail: Some("RULERYP".into()), team: None, source: Source::DeathScreen, confidence: 0.8, status: EventStatus::Unverified, range_start_ms: None, user_locked: false, user_who: None });
+        m.events.push(Event { id: 51, t_ms: 400_000, kind: EventKind::Death, detail: None, raw_detail: Some("RULERYP".into()), team: None, source: Source::DeathScreen, confidence: 0.8, status: EventStatus::Unverified, weapon: None, range_start_ms: None, user_locked: false, user_who: None });
         m.kills.push(KillRec { t_ms: 298_000, killer_raw: "RulerYP".into(), victim_raw: "El-Cascadero".into(), killer_rgb: Some(blue), victim_rgb: Some(blue), ..Default::default() });
         let mut s = Session::new(0, "El-Cascadero");
         s.matches.push(m);
@@ -2756,7 +2874,7 @@ mod tests {
     fn nameless_elim_popup_takes_the_enemy_who_went_down() {
         let mut m = kyoto_match();
         let (blue, orange) = ([0, 133, 187], [240, 110, 0]);
-        m.events.push(Event { id: 60, t_ms: 450_000, kind: EventKind::Elim, detail: None, raw_detail: None, team: None, source: Source::Popup, confidence: 0.7, status: EventStatus::Unverified, range_start_ms: None, user_locked: false, user_who: None });
+        m.events.push(Event { id: 60, t_ms: 450_000, kind: EventKind::Elim, detail: None, raw_detail: None, team: None, source: Source::Popup, confidence: 0.7, status: EventStatus::Unverified, weapon: None, range_start_ms: None, user_locked: false, user_who: None });
         m.kills.push(KillRec { t_ms: 450_400, killer_raw: "TreeFiddy".into(), victim_raw: "Nemo".into(), killer_rgb: Some(blue), victim_rgb: Some(orange), ..Default::default() });
         let mut s = Session::new(0, "El-Cascadero");
         s.matches.push(m);
@@ -2771,7 +2889,7 @@ mod tests {
     fn nameless_elim_popup_takes_a_killerless_row_just_after() {
         let mut m = kyoto_match();
         let orange = [240, 110, 0];
-        m.events.push(Event { id: 61, t_ms: 450_000, kind: EventKind::Elim, detail: None, raw_detail: None, team: None, source: Source::Popup, confidence: 0.7, status: EventStatus::Unverified, range_start_ms: None, user_locked: false, user_who: None });
+        m.events.push(Event { id: 61, t_ms: 450_000, kind: EventKind::Elim, detail: None, raw_detail: None, team: None, source: Source::Popup, confidence: 0.7, status: EventStatus::Unverified, weapon: None, range_start_ms: None, user_locked: false, user_who: None });
         m.kills.push(KillRec { t_ms: 452_300, killer_raw: "".into(), victim_raw: "Nemo".into(), killer_rgb: None, victim_rgb: Some(orange), ..Default::default() });
         let mut s = Session::new(0, "El-Cascadero");
         s.matches.push(m);
@@ -2790,6 +2908,35 @@ mod tests {
                 .collect(),
             teams: vec![],
         }
+    }
+
+    /// 2026-12-12: one death read twice a second apart, and boards whose
+    /// assists the feed can't explain. Which of them counted hung on what the
+    /// rebuild before had left behind.
+    #[test]
+    fn rebuilding_twice_changes_nothing() {
+        let (blue, orange) = (Some([0, 133, 187]), Some([240, 110, 0]));
+        let mut m = kyoto_match();
+        let death = |id, t: i64| Event { id, t_ms: t, kind: EventKind::Death, detail: Some("Nemo".into()), raw_detail: None, team: None, source: Source::DeathScreen, confidence: 0.8, status: EventStatus::Unverified, weapon: None, range_start_ms: None, user_locked: false, user_who: None };
+        m.events = vec![death(1, 60_000), death(2, 61_000)];
+        // The feed is only read from 103 s on.
+        m.kills = (0..6).map(|i| KillRec { t_ms: 103_000 + i * 1_000, killer_raw: "RulerYP".into(), victim_raw: if i % 2 == 0 { "Nemo" } else { "AbsoluteNift" }.into(), killer_rgb: blue, victim_rgb: orange, second: true, ..Default::default() }).collect();
+        m.roster_reads = vec![board(10_000, &[("EL-CASCADERO", None, true, 0, 0), ("RULERYP", blue, false, 0, 0), ("NEMO", orange, false, 0, 0), ("ABSOLUTENIFT", orange, false, 0, 0)])];
+        let read = |t: i64, a: i64, d: i64| ScoreSnapshot { t_ms: t, row: ScoreRow { elims: Some(0), assists: Some(a), deaths: Some(d), ..Default::default() }, rejected: false, final_screen: false };
+        m.scoreboards = vec![read(50_000, 4, 0), read(90_000, 7, 1), read(120_000, 9, 2)];
+        let mut s = Session::new(0, "El-Cascadero");
+        s.matches.push(m);
+        s.recompute();
+        let seen = |s: &Session| serde_json::to_string(s).unwrap();
+        let once = seen(&s);
+        let st = |id| s.matches[0].events.iter().find(|e| e.id == id).unwrap().status;
+        assert_eq!((st(1), st(2)), (EventStatus::Confirmed, EventStatus::Duplicate), "the board at 90 s counts one");
+        s.recompute();
+        assert_eq!(seen(&s), once);
+        // Nor does it matter what was worked out before.
+        s.matches[0].lobby = Default::default();
+        s.recompute();
+        assert_eq!(seen(&s), once);
     }
 
     #[test]
