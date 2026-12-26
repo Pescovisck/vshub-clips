@@ -275,16 +275,18 @@ impl Library {
         Ok(true)
     }
 
-    /// How the kill feed is drawn in the video closest in time that says.
+    /// How the kill feed is drawn in the video closest in time that says, if
+    /// it's from around then.
     fn feed_around(&self, at_ms: i64) -> Option<Feed> {
-        self.0.lock().list.videos.iter().filter(|v| v.feed.is_some()).min_by_key(|v| (v.at_ms - at_ms).abs()).and_then(|v| v.feed)
+        const AROUND: i64 = 60 * 24 * 3_600_000;
+        self.0.lock().list.videos.iter().filter(|v| v.feed.is_some() && (v.at_ms - at_ms).abs() < AROUND).min_by_key(|v| (v.at_ms - at_ms).abs()).and_then(|v| v.feed)
     }
 
     fn sessions(&self, v: &Video, player: &str, prof: &HudProfile, threads: usize, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<(Option<Feed>, Vec<Session>)> {
         crate::health::mf_start()?;
         let layout = Default::default();
         let told = vod::feed_of(&v.path, prof, &layout, stop)?;
-        let feed = told.or_else(|| self.feed_around(v.at_ms)).unwrap_or_default();
+        let feed = told.or_else(|| self.feed_around(v.at_ms)).unwrap_or_else(|| Feed::likely(v.at_ms));
         let job = vod::Job { file: &v.path, player, prof, layout, feed, base: v.at_ms, from: 0, to: i64::MAX, threads };
         let got = vod::read(&job, stop, progress)?;
         let mut a = Analysis::new(prof.clone(), player);

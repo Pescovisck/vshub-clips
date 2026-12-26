@@ -16,7 +16,16 @@ pub enum Feed {
 /// Where the icon's box starts left of the ">" box, in 1080p pixels.
 const ICON_LEFT_TILTED: i32 = 52;
 
+/// The latest video seen with a tilted feed is of 25 August 2025; those of
+/// December 2026 are level. Until 1 September 2025 it was surely tilted.
+const TILTED_UNTIL: i64 = 1_756_684_800_000;
+
 impl Feed {
+    /// The likely one for a video of this time, when its own icons don't say.
+    pub fn likely(at_ms: i64) -> Self {
+        if at_ms < TILTED_UNTIL { Feed::Tilted } else { Feed::Level }
+    }
+
     pub fn icon_left(self) -> i32 {
         match self {
             Feed::Level => crate::weapon::ICON_LEFT,

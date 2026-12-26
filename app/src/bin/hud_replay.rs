@@ -412,7 +412,7 @@ fn cmd_vod(args: &[String]) -> Result<()> {
         _ => vod::feed_of(&file, &prof, &layout, &|| false)?,
     };
     println!("kill feed: {feed:?} ({:.1} s to tell)", started.elapsed().as_secs_f32());
-    let job = vod::Job { file: &file, player: &player, prof: &prof, layout, feed: feed.unwrap_or_default(), base, from, to, threads };
+    let job = vod::Job { file: &file, player: &player, prof: &prof, layout, feed: feed.unwrap_or_else(|| Feed::likely(base)), base, from, to, threads };
     let noted = std::sync::atomic::AtomicI64::new(60);
     let got = vod::read(&job, &|| false, &|ms| {
         let s = started.elapsed().as_secs() as i64;
