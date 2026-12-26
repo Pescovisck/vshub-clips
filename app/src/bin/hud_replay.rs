@@ -7,6 +7,7 @@
 //!       (observations.jsonl, or the saved frames with --reocr).
 //!   hud-replay vod <video.mp4> --player NAME [--from T] [--to T] [--hud-scale X]
 //!                [--layout layout.json] [--out <recordings dir>] [--quiet]
+//!                [--reads <dir>]
 //!       Analyse a video file (stream VOD, clip) as if it were played live.
 //!   hud-replay capture-test <process.exe> <seconds> <out_dir> [--quality low|medium|high]
 //!                [--engine standard|hardware] [--chunk SECS] [--no-audio] [--mic[=ID]]
@@ -17,7 +18,7 @@
 //!   hud-replay health <chunks_dir|file.mp4> [--json]
 //!       Footage health check: timestamps, gaps, keyframes, A/V drift.
 
-use std::io::BufRead;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -243,7 +244,7 @@ fn print_sessions(sessions: &[finals_core::session::Session], t_first: i64) {
                 println!("       {} {:?} team={:?} player={:?} by={:?} ({})", fmt(e.t_ms), e.kind, e.team, e.player, e.by_team, e.source);
             }
             for k in m.kills.iter().filter(|k| k.team_involved) {
-                println!("       {} {}{:?} {} {}{:?}", fmt(k.t_ms), k.killer.clone().unwrap_or_default(), k.killer_team, if k.revive { "revived" } else { ">" }, k.victim.clone().unwrap_or_default(), k.victim_team);
+                println!("       {} {}{:?} {} {}{:?} {}", fmt(k.t_ms), k.killer.clone().unwrap_or_default(), k.killer_team, if k.revive { "revived" } else { ">" }, k.victim.clone().unwrap_or_default(), k.victim_team, k.weapon.as_deref().unwrap_or(""));
             }
             for e in m.events.iter().filter(|e| matches!(e.kind, finals_core::session::EventKind::Elim | finals_core::session::EventKind::Death)) {
                 println!("       mine {} {:?} {:?} team={:?} ({:?})", fmt(e.t_ms), e.kind, e.detail, e.team, e.status);
@@ -488,11 +489,24 @@ fn cmd_vod(args: &[String]) -> Result<()> {
             .collect();
         hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(anyhow!("a reader thread panicked")))).collect()
     });
+    // --reads <dir>: what was read, for `replay`, and the reports.
+    let reads_dir = arg_value(args, "--reads").map(PathBuf::from);
+    let mut reads_file = match &reads_dir {
+        Some(d) => {
+            std::fs::create_dir_all(d)?;
+            Some(std::io::BufWriter::new(std::fs::File::create(d.join("observations.jsonl"))?))
+        }
+        None => None,
+    };
     let mut run = Analysis::new(prof.clone(), &player);
     let (mut frames, mut reads, mut ocr_time, mut last_t) = (0u64, 0u64, Duration::ZERO, base);
     for seg in segments {
         let seg = seg?;
         for o in &seg.observations {
+            if let Some(f) = &mut reads_file {
+                serde_json::to_writer(&mut *f, o)?;
+                f.write_all(b"\n")?;
+            }
             run.feed(o);
         }
         frames += seg.frames;
@@ -505,6 +519,10 @@ fn cmd_vod(args: &[String]) -> Result<()> {
     let mut sessions = run.finish(last_t);
     let wall = started.elapsed().as_secs_f64();
     let video_s = (last_t - base - from) as f64 / 1000.0;
+    if let (Some(d), Some(mut f)) = (&reads_dir, reads_file) {
+        f.flush()?;
+        std::fs::write(d.join("reports.json"), serde_json::to_vec_pretty(&sessions)?)?;
+    }
 
     // --out <dir>: save the reports, with the video as their footage.
     if let Some(out) = arg_value(args, "--out") {
