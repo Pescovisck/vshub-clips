@@ -128,6 +128,8 @@ pub fn run(store: &Store, id: &str, stop: &dyn Fn() -> bool) -> Result<Option<Se
     let Some(_claim) = crate::postmatch::Claim::take(id) else { anyhow::bail!("another pass over it is running") };
     let started = std::time::Instant::now();
     let read = watch(&s, &film, &stops(&wants), &mut parts, stop)?;
+    // Not while an answer of yours is being saved.
+    let _one = crate::confirm::editing();
     let mut cur = store.load_session(id)?;
     let mut changed = false;
     for p in &mut parts {

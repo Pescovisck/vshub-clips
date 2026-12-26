@@ -211,7 +211,7 @@ pub struct Session {
 }
 
 /// Bump whenever recompute logic changes in a way saved games should get.
-pub const LOGIC_VERSION: u32 = 27;
+pub const LOGIC_VERSION: u32 = 28;
 
 /// Modes with one side against the other. Event modes are told by the red of
 /// their opponents (`lobby::rebuild`). Ranked and Cashout finals have two

@@ -5,8 +5,18 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
-## Unreleased
+## 0.11.0 (2026-12-26)
 
+- When the app isn't sure of a name or a weapon, it suggests one and you confirm it: open a
+  finished match and press Start next to "things to confirm" above the feed. Each question has a
+  picture from the video. Pick someone else if the guess is wrong, or skip it.
+- The app learns from your answers. A name it misreads the same way and an icon it didn't know
+  are filled in by themselves in your other matches, and in the ones you play later. Weapons it
+  has never heard of can be added by name. All of it stays on your PC.
+- Any answer can be undone, from the "..." menu of the feed. Settings, under Reports, has
+  "Forget all".
+- Weapons are recognised more often when something bright or striped is behind the icon, like the
+  screen you see while you're down.
 - Every map has its picture, from the first match on. The pictures are THE FINALS' own art, by
   Embark Studios, credited in Settings under App. Pictures you put in a map's folder
   (`maps\<map>\pictures` in the recordings folder) still come first.
