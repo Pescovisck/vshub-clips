@@ -5,7 +5,7 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
-## Unreleased
+## 0.14.0 (2026-12-26)
 
 - The first setup now checks that recording works. It records 6 seconds, plays them back, and checks
   the picture, the game's sound, your microphone, and that Windows can read the text the app needs.
