@@ -447,13 +447,26 @@ mod tests {
         let w = Weapons::default().wants(&s);
         assert_eq!(w.iter().map(|w| (w.from_ms, w.to_ms)).collect::<Vec<_>>(), [(99_300, 108_000), (299_300, 305_000)]);
         // Only what has footage, and only once.
-        let due_in = |s: &Session, film: &[(i64, i64)]| due(s, film).first().map_or(0, |d| d.1.len());
+        let due_in = |s: &Session, film: &[(i64, i64)]| due(s, film).iter().find(|d| d.0.name() == "weapons").map_or(0, |d| d.1.len());
         assert_eq!((due_in(&s, &[(0, 200_000)]), due_in(&s, &[(0, 600_000)]), due_in(&s, &[(310_000, 600_000)])), (1, 2, 0));
         s.rewatched.insert("weapons".into(), 1);
         assert_eq!(due_in(&s, &[(0, 600_000)]), 0);
         s.rewatched.clear();
         s.matches[0].kills[2].weapon = Some("AKM".into());
         assert_eq!(due_in(&s, &[(0, 600_000)]), 0);
+    }
+
+    #[test]
+    fn rows_to_ask_about_are_watched_once_more() {
+        let seen = Some((100_500, 0.8, 0.05));
+        // No weapon and never placed; no weapon but placed; all there.
+        let mut s = game(vec![kill(100_000, "Ranger", "Harrow"), KillRec { seen, ..kill(200_000, "Moss", "Okapi") }, KillRec { weapon: Some("AKM".into()), ..kill(300_000, "Harrow", "Moss") }]);
+        let w = Unsure::default().wants(&s);
+        assert_eq!(w.iter().map(|w| w.from_ms).collect::<Vec<_>>(), [99_300]);
+        let due = |s: &Session| due(s, &[(0, 600_000)]).iter().any(|d| d.0.name() == "unsure");
+        assert!(due(&s));
+        s.rewatched.insert("unsure".into(), 1);
+        assert!(!due(&s));
     }
 
     #[test]
