@@ -14,6 +14,10 @@ and 1.0.0 is the first public release.
   because five contracts were pinned next to it. They're read there too.
 - Older matches get weapons, revives, clubs and IDs too, if their video is still there. The app
   goes through each video once, in the background, only while THE FINALS is closed.
+- One player is one entry: two spellings of a name with the same ID are joined, two people with
+  different IDs never are, and a club tag read as a name goes to whoever wears it.
+- A single misread number on the scoreboard no longer sticks as someone's score, and a team's
+  cash stays when the last read of the board missed it.
 - "What cost you" is now called "What went wrong".
 
 ## 0.9.2 (2026-12-25)

@@ -12,7 +12,7 @@ use crate::detector::{Detector, parse_rows};
 use crate::hud::HudProfile;
 use crate::lobby::{KillRec, RosterRead, RosterRow};
 use crate::ocr::{self, Image, Ocr};
-use crate::session::{Match, Session, row_likeness};
+use crate::session::{Match, ScoreSnapshot, Session, row_likeness};
 use crate::store::Store;
 use crate::types::{Observation, OcrLine, Signal};
 use crate::video::VideoReader;
@@ -301,17 +301,28 @@ fn openings(m: &Match) -> Vec<i64> {
     out
 }
 
-/// Puts one read of the board on the match it was seen in.
-fn add_board(s: &mut Session, t: i64, rows: Vec<RosterRow>) -> bool {
-    if rows.len() < 2 || rows.iter().all(|r| r.id.is_none()) {
+/// Puts one read of the board on the match it was seen in. `no_revives`: the
+/// matches (by place) whose live reads never got your own.
+fn add_board(s: &mut Session, t: i64, rows: Vec<RosterRow>, no_revives: &[usize]) -> bool {
+    // Another panel in its place ("Earn 20,000 Support Score") has no IDs.
+    if rows.len() < 2 || rows.iter().filter(|r| r.id.is_some()).count() * 2 <= rows.len() {
         return false;
     }
     let seen = |m: &Match| m.roster_reads.iter().map(|r| r.t_ms).chain(m.scoreboards.iter().map(|x| x.t_ms)).any(|x| (x - t).abs() <= SAME_FRAME_MS);
-    let Some(m) = s.matches.iter_mut().find(|m| seen(m)) else { return false };
+    let Some((i, m)) = s.matches.iter_mut().enumerate().find(|(_, m)| seen(m)) else { return false };
+    // Your own numbers too, where the live reads never got your revives.
+    let mut own = false;
+    if let Some(me) = rows.iter().find(|r| r.own && r.id.is_some() && r.stats.revives.is_some()) {
+        if no_revives.contains(&i) {
+            m.scoreboards.push(ScoreSnapshot { t_ms: t, row: me.stats.clone(), rejected: false, final_screen: false });
+            m.scoreboards.sort_by_key(|x| x.t_ms);
+            own = true;
+        }
+    }
     // The same picture read live: this one takes its place, unless it saw less.
     let live = m.roster_reads.iter().position(|r| (r.t_ms - t).abs() <= SAME_FRAME_MS && r.rows.iter().any(|x| x.cells));
     match live {
-        Some(i) if m.roster_reads[i].rows.len() > rows.len() || m.roster_reads[i].rows.iter().any(|r| r.id.is_some()) => return false,
+        Some(i) if m.roster_reads[i].rows.len() > rows.len() || m.roster_reads[i].rows.iter().any(|r| r.id.is_some()) => return own,
         Some(i) => m.roster_reads[i].rows = rows,
         None => {
             m.roster_reads.push(RosterRead { t_ms: t, rows, teams: Vec::new() });
@@ -340,10 +351,11 @@ impl Part for Boards {
     }
     fn apply(&mut self, s: &mut Session) -> bool {
         let prof = HudProfile::default_profile();
+        let no_revives: Vec<usize> = (0..s.matches.len()).filter(|&i| s.matches[i].scoreboards.iter().all(|x| x.row.revives.is_none())).collect();
         let mut changed = false;
         for (t, lines) in &self.reads {
             if let Some(rows) = parse_rows(&prof, &s.player_name, lines) {
-                changed |= add_board(s, *t, rows);
+                changed |= add_board(s, *t, rows, &no_revives);
             }
         }
         changed
@@ -423,11 +435,33 @@ mod tests {
         let mut s = game(vec![]);
         s.matches[0].roster_reads = vec![board(10_000, None, &["HARROW", "OKAPI"]), board(20_000, None, &["HARROW", "OKAPI", "JUNO"])];
         let new = |t, id, names: &[&str]| board(t, id, names).rows;
-        assert!(add_board(&mut s, 10_000, new(10_000, Some("1470"), &["HARROW", "OKAPI"])));
-        assert!(!add_board(&mut s, 20_000, new(20_000, Some("1470"), &["HARROW", "OKAPI"])));
-        assert!(!add_board(&mut s, 10_000, new(10_000, None, &["HARROW", "OKAPI"])), "no board there");
-        assert!(!add_board(&mut s, 90_000, new(90_000, Some("1470"), &["HARROW", "OKAPI"])), "never seen then");
+        assert!(add_board(&mut s, 10_000, new(10_000, Some("1470"), &["HARROW", "OKAPI"]), &[]));
+        assert!(!add_board(&mut s, 20_000, new(20_000, Some("1470"), &["HARROW", "OKAPI"]), &[]));
+        assert!(!add_board(&mut s, 10_000, new(10_000, None, &["HARROW", "OKAPI"]), &[]), "no board there");
+        assert!(!add_board(&mut s, 90_000, new(90_000, Some("1470"), &["HARROW", "OKAPI"]), &[]), "never seen then");
         let r = &s.matches[0].roster_reads;
         assert_eq!((r.len(), r[0].rows[0].id.as_deref(), r[1].rows.len()), (2, Some("1470"), 3));
+    }
+
+    #[test]
+    fn your_own_revives_come_from_the_new_reads() {
+        let mut s = game(vec![]);
+        s.matches[0].roster_reads = vec![board(10_000, None, &["RANGER", "OKAPI"])];
+        let mut rows = board(10_000, Some("1470"), &["RANGER", "OKAPI"]).rows;
+        rows[0].own = true;
+        rows[0].stats.revives = Some(5);
+        let mut other = s.clone();
+        assert!(add_board(&mut s, 10_000, rows.clone(), &[0]) && add_board(&mut other, 10_000, rows, &[]));
+        assert_eq!(s.matches[0].scoreboards.iter().map(|x| x.row.revives).collect::<Vec<_>>(), [Some(5)]);
+        assert!(other.matches[0].scoreboards.is_empty(), "read live already");
+    }
+
+    #[test]
+    fn another_panel_in_the_boards_place_isnt_one() {
+        let mut s = game(vec![]);
+        s.matches[0].roster_reads = vec![board(10_000, None, &["HARROW", "OKAPI"])];
+        let mut rows = board(10_000, None, &["VISOR", "UMBRA"]).rows;
+        rows[0].id = Some("1470".into());
+        assert!(!add_board(&mut s, 10_000, rows, &[]));
     }
 }
