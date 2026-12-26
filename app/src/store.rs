@@ -435,10 +435,34 @@ impl Store {
         changed.extend(menu_changed);
         changed.sort();
         changed.dedup();
-        for s in all.iter().filter(|s| changed.contains(&s.id)) {
+        // The later ones first: if saving stops halfway through a split, the
+        // first game still ends where both did and it's done again next time.
+        for s in all.iter().rev().filter(|s| changed.contains(&s.id)) {
             let _ = self.save_session(s);
         }
         let _ = self.ranked_history();
+        changed
+    }
+
+    /// Take apart two games that were joined by mistake, from what was set
+    /// aside when they were (see `session::split_joined`). Returns the ids of
+    /// both; the caller rebuilds and saves them.
+    fn split_wrong_joins(&self, all: &mut Vec<Session>) -> Vec<String> {
+        let read = |p: &Path| fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<Session>(&t).ok());
+        let mut changed = Vec::new();
+        let Ok(dir) = fs::read_dir(self.root.join("backups").join("echoes")) else { return changed };
+        for second in dir.flatten().filter_map(|f| read(&f.path())) {
+            let Some(k) = all.iter().position(|s| s.started_ms < second.started_ms && s.ended_ms == second.ended_ms) else { continue };
+            // The first game as it was when the other was joined to it.
+            let before = self.root.join("backups").join("logic-v0").join(format!("{}.json", sanitize_id(&all[k].id)));
+            let Some((a, b)) = read(&before).and_then(|first| crate::session::split_joined(&all[k], &first, &second)) else { continue };
+            log::info!("report {} was two games: {} is on its own again", a.id, b.id);
+            changed.extend([a.id.clone(), b.id.clone()]);
+            all[k] = a;
+            all.retain(|s| s.id != b.id);
+            all.push(b);
+        }
+        all.sort_by_key(|s| s.started_ms);
         changed
     }
 
@@ -446,6 +470,7 @@ impl Store {
     /// * a "game" that was only the previous game's results screens is folded
     ///   back into it, and the rest of a game split off by a misread result is
     ///   joined back on (the extra file moved to backups/echoes);
+    /// * two games joined by mistake before 0.11.1 are taken apart again;
     /// * reports processed by older logic are rebuilt with the current logic
     ///   (the original copied to backups/logic-v<N> first).
     /// Returns the ids of reports that changed.
@@ -453,7 +478,7 @@ impl Store {
         use crate::session::{absorb_echo, is_continuation, is_empty_game, is_results_echo, merge_continuation, LOGIC_VERSION};
         let mut all = self.list_sessions();
         all.sort_by_key(|s| s.started_ms);
-        let mut changed: Vec<String> = Vec::new();
+        let mut changed = self.split_wrong_joins(&mut all);
         let mut echoes: Vec<String> = Vec::new();
         let mut last_kept: Option<usize> = None;
         for i in 0..all.len() {
@@ -512,7 +537,9 @@ impl Store {
         }
         changed.sort();
         changed.dedup();
-        for s in all.iter().filter(|s| changed.contains(&s.id)) {
+        // The later ones first: if saving stops halfway through a split, the
+        // first game still ends where both did and it's done again next time.
+        for s in all.iter().rev().filter(|s| changed.contains(&s.id)) {
             if let Err(e) = self.save_session(s) {
                 log::warn!("saving rebuilt report {}: {e:#}", s.id);
             }
@@ -673,6 +700,48 @@ mod tests {
         partial.truncate(5_100);
         fs::write(&p, partial).unwrap();
         assert_eq!(mp4_duration_ms(&p), None);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn games_joined_by_mistake_are_two_again_after_the_upgrade() {
+        let d = tmpdir("joined");
+        let st = Store::new(&d).unwrap();
+        let game = |start: i64, end: i64, marks: Vec<(i64, u32)>| {
+            let mut s = Session::new(start, "El-Cascadero");
+            s.mode = Some("Quick Cash".into());
+            s.ended_ms = Some(end);
+            s.result = Some(EndKind::Out);
+            s.clock_marks = marks;
+            let mut m: crate::session::Match = serde_json::from_value(serde_json::json!({
+                "index": 1, "label": "Match 1", "started_ms": start, "ended_ms": end, "end_kind": "out", "events": [], "scoreboards": [], "stats": Stats::default()
+            }))
+            .unwrap();
+            m.own_wipes = vec![start + 100_000];
+            s.matches.push(m);
+            s
+        };
+        let a = game(0, 1_115_000, vec![(72_000, 1078), (1_067_000, 84)]);
+        let b = game(1_249_000, 2_028_000, vec![(1_254_000, 13), (1_290_000, 1072)]);
+        let mut joined = a.clone();
+        crate::session::merge_continuation(&mut joined, &b);
+        st.save_session(&joined).unwrap();
+        for (dir, s) in [("logic-v0", &a), ("echoes", &b)] {
+            let dir = d.join("backups").join(dir);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(format!("{}.json", s.id)), serde_json::to_string(s).unwrap()).unwrap();
+        }
+        assert_eq!(st.upgrade_sessions().len(), 2);
+        let mut all = st.list_sessions();
+        all.reverse();
+        assert_eq!(all.iter().map(|s| (s.id.clone(), s.ended_ms, s.matches[0].own_wipes.clone())).collect::<Vec<_>>(), [
+            (a.id.clone(), a.ended_ms, vec![100_000]),
+            (b.id.clone(), b.ended_ms, vec![1_349_000]),
+        ]);
+        assert!(st.upgrade_sessions().is_empty(), "and stay two");
+        // A game deleted afterwards doesn't come back.
+        st.delete_session(&b.id).unwrap();
+        assert!(st.upgrade_sessions().is_empty() && st.list_sessions().len() == 1);
         let _ = fs::remove_dir_all(&d);
     }
 

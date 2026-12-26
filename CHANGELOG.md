@@ -5,6 +5,13 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.11.1 (2026-12-26)
+
+- Two matches played back to back are no longer joined into one. The countdown before the second
+  match was taken for the first match's clock still running.
+- Matches already joined that way are split in two again by themselves, each with its own numbers,
+  kill feed, map and video. Names and weapons you confirmed stay.
+
 ## 0.11.0 (2026-12-26)
 
 - When the app isn't sure of a name or a weapon, it suggests one and you confirm it: open a
