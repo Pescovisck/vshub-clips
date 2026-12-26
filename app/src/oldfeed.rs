@@ -5,7 +5,8 @@
 use crate::ocr::Image;
 
 /// How a video's kill feed is drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Feed {
     #[default]
     Level,

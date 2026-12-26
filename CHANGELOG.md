@@ -5,6 +5,19 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.13.0 (2026-12-26)
+
+- Highlights from recordings you already have: on Highlights, open "Old recordings" and add a folder
+  of THE FINALS videos, from any recorder. The app reads them in the background while the game is
+  closed, and finds your multiple elims, team wipes, paybacks and wins in them. You can pause it.
+- Full matches give moments like your own matches do. A short clip stays one moment, named after what
+  happens in it.
+- Pick a weapon to see what you have with it and for how long, then put the best of it, up to ten
+  minutes, in your reel with one press.
+- Your videos are only read. The app never changes, moves or deletes them, and they stay out of your
+  matches and stats.
+- The kill feed of older seasons, which was drawn at an angle, can be read too, with its weapons.
+
 ## 0.12.1 (2026-12-26)
 
 - Publish your clips and reels to YouTube from the app. Press Publish on a video, connect your
