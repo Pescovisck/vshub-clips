@@ -96,8 +96,8 @@ fn ocr_all_regions(ocr: &Ocr, prof: &HudProfile, img: &Image, t: i64) -> Result<
 
 fn cmd_check(args: &[String]) -> Result<()> {
     use finals_core::check::{Check, Step};
-    let exe = args.get(1).context("process name")?;
-    let out = PathBuf::from(args.get(2).context("folder")?);
+    let exe = args.get(2).context("process name")?;
+    let out = PathBuf::from(args.get(3).context("folder")?);
     std::fs::create_dir_all(&out)?;
     let mic = args.iter().find_map(|a| a.strip_prefix("--mic").map(|m| m.trim_start_matches('=').to_string()));
     let settings = finals_core::settings::Settings {
