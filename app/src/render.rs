@@ -740,9 +740,12 @@ pub fn check_music(path: &Path) -> Result<()> {
     }
 }
 
-/// A song from the frame `from`, up to `frames` of it, without silence at its
-/// ends.
+/// A song from the frame `from`, up to `frames` of it. Without silence at its
+/// ends, unless it's one that is exact already.
 unsafe fn song(path: &Path, from: i64, frames: i64, cancel: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+    if crate::music::is_ogg(path) {
+        return crate::music::ogg(path, from as usize, frames as usize, cancel);
+    }
     unsafe {
         let mut s = Sound::open(path, sound_time(from))?;
         let (mut pcm, mut left) = (Vec::new(), frames);
@@ -765,13 +768,14 @@ unsafe fn mix(track: &Track, shots: &[Shot], stretches: &[Stretch], total: i64, 
     unsafe {
         let frames = sound_frames(total);
         let from = sound_frames(track.from_ms.max(0) * TICKS_PER_MS);
+        let seam = if crate::music::is_ogg(&track.path) { crate::music::SEAM_LOOP } else { crate::music::SEAM };
         // A little more than needed: silence at the start is cut off.
         let mut pcm = song(&track.path, from, frames + SOUND_RATE * 5, cancel).context("the music can't be played")?;
         if pcm.len() < frames as usize * SOUND_BLOCK {
             let again = song(&track.path, 0, frames + SOUND_RATE * 5, cancel)?;
-            crate::music::lengthen(&mut pcm, &again, frames as usize);
+            crate::music::lengthen(&mut pcm, &again, frames as usize, seam);
         }
-        crate::music::lengthen(&mut pcm, &[], frames as usize);
+        crate::music::lengthen(&mut pcm, &[], frames as usize, seam);
         if pcm.is_empty() {
             bail!("there's nothing to hear in the music");
         }

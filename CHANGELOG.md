@@ -5,6 +5,13 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## Unreleased
+
+- Songs in the reel's music list have a play button, to hear the first 15 seconds before
+  picking one.
+- Music that comes with the app is listed above your own files.
+- OGG files work as music, and start over exactly on the beat in a longer reel.
+
 ## 0.9.2 (2026-12-25)
 
 - In-app updates are on. From this version, a new one shows as a button at the top with

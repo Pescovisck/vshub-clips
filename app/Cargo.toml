@@ -38,6 +38,7 @@ anyhow = "1"
 base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 crossbeam-channel = "0.5"
+lewton = "0.10"
 getrandom = "0.4"
 log = "0.4"
 parking_lot = "0.12"

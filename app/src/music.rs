@@ -1,5 +1,5 @@
-//! Music under a reel: the songs in the player's music folder, how loud music
-//! and game are next to each other, and mixing the two. Nothing here is about
+//! Music under a reel: the songs that come with the app and those in the
+//! player's music folder, reading OGG files, how loud music and game are next to each other, and mixing the two. Nothing here is about
 //! one game; `render` reads the files and writes the result.
 
 use std::path::{Path, PathBuf};
@@ -7,30 +7,33 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::audio_mix::{MicConverter, SampleFormat};
 use crate::scene::SOUND_BLOCK;
 
-/// The music folder inside the recordings folder. What's in it is what the
-/// reel offers, however it got there.
+/// The music folder inside the recordings folder, and the one next to the app.
+/// What's in them is what the reel offers, however it got there.
 pub const FOLDER: &str = "music";
 
-/// What both Windows and the app's window can play.
-const KINDS: [&str; 5] = ["mp3", "m4a", "aac", "wav", "flac"];
+/// What the app's window can play, and Windows or `ogg` can read.
+const KINDS: [&str; 6] = ["mp3", "m4a", "aac", "wav", "flac", "ogg"];
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Song {
     pub path: PathBuf,
     pub name: String,
+    /// It came with the app.
+    pub ours: bool,
 }
 
 fn song(path: PathBuf) -> Song {
-    Song { name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), path }
+    Song { name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), path, ours: false }
 }
 
 fn is_music(p: &Path) -> bool {
     p.extension().is_some_and(|x| KINDS.iter().any(|k| x.eq_ignore_ascii_case(k)))
 }
 
-/// Every song in the folder, by name.
+/// Every song in the music folder of `root`, by name.
 pub fn list(root: &Path) -> Vec<Song> {
     let files = std::fs::read_dir(root.join(FOLDER)).into_iter().flatten().flatten().map(|e| e.path());
     let mut out: Vec<Song> = files.filter(|p| is_music(p) && p.is_file()).map(song).collect();
@@ -57,7 +60,7 @@ pub fn add(root: &Path, name: &str, bytes: &[u8], playable: impl FnOnce(&Path) -
     let name: String = name.chars().filter(|c| !c.is_control() && !"<>\"|?*".contains(*c)).collect();
     let name = name.trim_matches([' ', '.']);
     if !is_music(Path::new(name)) {
-        bail!("That kind of file can't be used. Pick an MP3, M4A, AAC, WAV or FLAC file.");
+        bail!("That kind of file can't be used. Pick an MP3, M4A, AAC, WAV, FLAC or OGG file.");
     }
     let dir = root.join(FOLDER);
     std::fs::create_dir_all(&dir)?;
@@ -74,6 +77,45 @@ pub fn add(root: &Path, name: &str, bytes: &[u8], playable: impl FnOnce(&Path) -
     });
     let _ = std::fs::remove_file(&tmp);
     res
+}
+
+// ------------------------------------------------------------- OGG
+
+/// OGG files keep their exact length, so a loop starts over right on the beat.
+pub fn is_ogg(path: &Path) -> bool {
+    path.extension().is_some_and(|x| x.eq_ignore_ascii_case("ogg"))
+}
+
+/// An OGG file from the frame `from`, up to `frames` of it, as 48 kHz 16-bit
+/// stereo. Windows only reads these with an extension from its store.
+pub fn ogg(path: &Path, from: usize, frames: usize, cancel: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+    let file = std::io::BufReader::new(std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?);
+    let mut r = lewton::inside_ogg::OggStreamReader::new(file).context("not an OGG song")?;
+    let mut convert = MicConverter::new(SampleFormat::I16, r.ident_hdr.audio_channels as usize, r.ident_hdr.audio_sample_rate);
+    let (mut out, mut at) = (Vec::new(), 0);
+    // A second more than asked for: where the song ends is only known then.
+    while out.len() < (frames + RATE) * SOUND_BLOCK {
+        if cancel() {
+            bail!(crate::render::CANCELLED);
+        }
+        let Some(packet) = r.read_dec_packet_itl().context("the OGG song is damaged")? else {
+            // The last packet is filled up; the file says how much of it counts.
+            if let Some(end) = r.get_last_absgp() {
+                let end = (end as u128 * RATE as u128 / r.ident_hdr.audio_sample_rate.max(1) as u128) as usize;
+                out.truncate(end.saturating_sub(from) * SOUND_BLOCK);
+            }
+            break;
+        };
+        let bytes: Vec<u8> = packet.iter().flat_map(|s| s.to_le_bytes()).collect();
+        for f in convert.convert(&bytes) {
+            if at >= from {
+                out.extend(f.iter().flat_map(|s| s.to_le_bytes()));
+            }
+            at += 1;
+        }
+    }
+    out.truncate(frames * SOUND_BLOCK);
+    Ok(out)
 }
 
 /// The music a video is made with.
@@ -170,8 +212,10 @@ const RATE: usize = 48_000;
 /// Music comes in quickly and leaves slowly.
 const FADE_IN: usize = RATE * 3 / 10;
 const FADE_OUT: usize = RATE * 2;
-/// Where a song starts over: just enough not to click.
-const SEAM: usize = RATE / 100;
+/// Where a song starts over: just enough not to click. Less for one that
+/// `is_ogg`, as those are made to loop.
+pub const SEAM: usize = RATE / 100;
+pub const SEAM_LOOP: usize = RATE / 1000;
 /// Anything below this (-45 dB) at either end of a song is silence. MP3 and AAC
 /// put a little noise there, which would bring the beat in late.
 const SILENCE: i16 = 184;
@@ -199,18 +243,19 @@ pub fn trim(pcm: &mut Vec<u8>, ended: bool) {
 }
 
 /// Makes `pcm` last for `frames`: `again`, the song from its start, follows as
-/// often as it takes. Nothing in `again` leaves it as it is.
-pub fn lengthen(pcm: &mut Vec<u8>, again: &[u8], frames: usize) {
+/// often as it takes, faded over `seam` frames on both sides. Nothing in
+/// `again` leaves it as it is.
+pub fn lengthen(pcm: &mut Vec<u8>, again: &[u8], frames: usize, seam: usize) {
     let size = frames * SOUND_BLOCK;
     while pcm.len() < size && !again.is_empty() {
         let n = pcm.len() / SOUND_BLOCK;
-        for (i, f) in pcm.chunks_exact_mut(SOUND_BLOCK).skip(n.saturating_sub(SEAM)).enumerate() {
-            fade(f, 1.0 - (i + 1) as f32 / SEAM.min(n) as f32);
+        for (i, f) in pcm.chunks_exact_mut(SOUND_BLOCK).skip(n.saturating_sub(seam)).enumerate() {
+            fade(f, 1.0 - (i + 1) as f32 / seam.min(n) as f32);
         }
         let from = pcm.len();
         pcm.extend_from_slice(&again[..again.len().min(size - from)]);
-        for (i, f) in pcm[from..].chunks_exact_mut(SOUND_BLOCK).take(SEAM).enumerate() {
-            fade(f, i as f32 / SEAM as f32);
+        for (i, f) in pcm[from..].chunks_exact_mut(SOUND_BLOCK).take(seam).enumerate() {
+            fade(f, i as f32 / seam as f32);
         }
     }
     pcm.truncate(size);
@@ -343,13 +388,13 @@ mod tests {
         let again = s.clone();
         // Chosen to start near the end.
         let mut s = again[1_500 * 4..].to_vec();
-        lengthen(&mut s, &again, 6_000);
+        lengthen(&mut s, &again, 6_000, SEAM);
         assert_eq!(s.len() / 4, 6_000);
         assert_eq!((at(&s, 0), at(&s, 499), at(&s, 500), at(&s, 1_500)), (9_000, 0, 0, 9_000));
         assert_eq!((at(&s, 2_499), at(&s, 2_500), at(&s, 3_500)), (0, 0, 9_000));
         // Longer than needed: just the part that is.
         let mut s = again.clone();
-        lengthen(&mut s, &[], 100);
+        lengthen(&mut s, &[], 100, SEAM);
         assert_eq!(s, pcm(9_000, 100));
         let mut quiet = pcm(3, 100);
         trim(&mut quiet, false);
@@ -379,5 +424,20 @@ mod tests {
         let mut loud = pcm(32_000, RATE);
         mix.under(&mut loud, RATE * 5);
         assert!(at(&loud, 0) > 32_000);
+    }
+
+    /// A second at 44.1 kHz, in mono: a tone, made with ffmpeg.
+    #[test]
+    fn ogg_songs_keep_their_length() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests-media/tone.ogg");
+        let whole = ogg(&path, 0, RATE * 10, &|| false).unwrap();
+        assert!((whole.len() / 4).abs_diff(RATE) <= 2, "{}", whole.len() / 4);
+        let loud = whole.chunks_exact(4).map(|f| sample(f).abs()).fold(0.0, f32::max);
+        assert!((0.4..0.6).contains(&loud), "{loud}");
+        // The same from the middle, and no more than asked for.
+        assert_eq!(ogg(&path, 24_000, 1_000, &|| false).unwrap(), whole[24_000 * 4..25_000 * 4]);
+        assert!(ogg(&path, RATE * 5, 1_000, &|| false).unwrap().is_empty());
+        assert!(ogg(&path, 0, 1_000, &|| true).is_err());
+        assert!(ogg(Path::new(file!()), 0, 1_000, &|| false).is_err());
     }
 }

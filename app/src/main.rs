@@ -86,14 +86,15 @@ fn parse_range(h: &str, len: u64) -> Option<(u64, u64)> {
     (start <= end && start < len).then_some((start, end))
 }
 
-fn media_response(root: &std::path::Path, req: &tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
+/// A file inside one of the `roots`.
+fn media_response(roots: &[std::path::PathBuf], req: &tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
     use tauri::http::{Response, StatusCode, header};
     let err = |code: StatusCode| Response::builder().status(code).body(Vec::new()).unwrap();
     let raw = percent_decode(req.uri().path().trim_start_matches('/'));
     let path = std::path::PathBuf::from(raw);
-    let (Ok(p), Ok(r)) = (path.canonicalize(), root.canonicalize()) else { return err(StatusCode::NOT_FOUND) };
-    if !p.starts_with(&r) {
+    let Ok(p) = path.canonicalize() else { return err(StatusCode::NOT_FOUND) };
+    if !roots.iter().filter_map(|r| r.canonicalize().ok()).any(|r| p.starts_with(r)) {
         return err(StatusCode::FORBIDDEN);
     }
     let Ok(mut f) = std::fs::File::open(&p) else { return err(StatusCode::NOT_FOUND) };
@@ -108,6 +109,7 @@ fn media_response(root: &std::path::Path, req: &tauri::http::Request<Vec<u8>>) -
         "aac" => "audio/aac",
         "wav" => "audio/wav",
         "flac" => "audio/flac",
+        "ogg" => "audio/ogg",
         _ => "application/octet-stream",
     };
     let range = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).map(|h| parse_range(h, len));
@@ -409,7 +411,7 @@ fn render_clip(
     music: Option<Track>,
 ) -> Result<(), String> {
     long_enough(from_ms, to_ms)?;
-    let music = music_file(&state, music)?;
+    let music = music_file(&app, &state, music)?;
     let how = How::Draw { scenes: vec![scene], which: Vec::new(), joins: Vec::new(), files: picture_files(&pictures)?, music };
     match (id, path) {
         (Some(id), _) => start_export(app, &state, id, true, how, |store, s| clip_of(store, s, from_ms, to_ms, &title)),
@@ -449,7 +451,7 @@ fn render_reel(
     transitions: bool,
     music: Option<Track>,
 ) -> Result<(), String> {
-    let music = music_file(&state, music)?;
+    let music = music_file(&app, &state, music)?;
     let files = picture_files(&pictures)?;
     let store = state.store()?;
     let (mut parts, mut which, mut joins) = (Vec::new(), Vec::new(), Vec::new());
@@ -488,17 +490,30 @@ fn render_reel(
     run_export(app, &state, "reel".into(), true, how, parts, out)
 }
 
-/// The music for a video, if its song is still in the music folder.
-fn music_file(state: &AppState, music: Option<Track>) -> Result<Option<Track>, String> {
+/// Where the files that come with the app are.
+fn app_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
+    // Without the \\?\ in front, which the window can't ask for.
+    app.path().resource_dir().ok().map(|d| std::path::PathBuf::from(d.to_string_lossy().trim_start_matches(r"\\?\")))
+}
+
+/// The music for a video, if its song is still there.
+fn music_file(app: &AppHandle, state: &AppState, music: Option<Track>) -> Result<Option<Track>, String> {
     let Some(t) = music else { return Ok(None) };
-    let path = finals_core::music::checked(&state.store()?.root, &t.path).map_err(|e| e.to_string())?;
+    let ours = app_dir(app).and_then(|d| finals_core::music::checked(&d, &t.path).ok());
+    let path = match ours {
+        Some(p) => p,
+        None => finals_core::music::checked(&state.store()?.root, &t.path).map_err(|e| e.to_string())?,
+    };
     Ok(Some(Track { path, ..t }))
 }
 
-/// The songs in the music folder.
+/// The songs that come with the app, then those in the music folder.
 #[tauri::command(async)]
-fn list_music(state: State<'_, AppState>) -> Result<Vec<finals_core::music::Song>, String> {
-    Ok(finals_core::music::list(&state.store()?.root))
+fn list_music(app: AppHandle, state: State<'_, AppState>) -> Result<Vec<finals_core::music::Song>, String> {
+    let mut all = app_dir(&app).map(|d| finals_core::music::list(&d)).unwrap_or_default();
+    all.iter_mut().for_each(|s| s.ours = true);
+    all.extend(finals_core::music::list(&state.store()?.root));
+    Ok(all)
 }
 
 #[tauri::command]
@@ -1215,8 +1230,9 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol("media", |ctx, req, responder| {
             let root = ctx.app_handle().try_state::<AppState>().map(|s| s.settings.lock().recordings_dir.clone());
+            let ours = app_dir(ctx.app_handle()).map(|d| d.join(finals_core::music::FOLDER));
             std::thread::spawn(move || match root {
-                Some(root) => responder.respond(media_response(&root, &req)),
+                Some(root) => responder.respond(media_response(&std::iter::once(root).chain(ours).collect::<Vec<_>>(), &req)),
                 None => responder.respond(tauri::http::Response::builder().status(503).body(Vec::new()).unwrap()),
             });
         })
@@ -1421,13 +1437,13 @@ mod media_tests {
         std::fs::write(&f, (0u8..=255).collect::<Vec<_>>()).unwrap();
         let enc = |p: &std::path::Path| p.to_string_lossy().bytes().map(|b| format!("%{b:02X}")).collect::<String>();
         let req = tauri::http::Request::builder().uri(format!("http://media.localhost/{}", enc(&f))).header("Range", "bytes=16-31").body(Vec::new()).unwrap();
-        let r = media_response(&root, &req);
+        let r = media_response(std::slice::from_ref(&root), &req);
         assert_eq!(r.status(), 206);
         assert_eq!(r.body(), &(16u8..=31).collect::<Vec<_>>());
         assert_eq!(r.headers()["content-range"], "bytes 16-31/256");
         let outside = std::env::temp_dir().join("fr_media_outside.mp4");
         std::fs::write(&outside, b"x").unwrap();
         let req = tauri::http::Request::builder().uri(format!("http://media.localhost/{}", enc(&outside))).body(Vec::new()).unwrap();
-        assert_eq!(media_response(&root, &req).status(), 403);
+        assert_eq!(media_response(std::slice::from_ref(&root), &req).status(), 403);
     }
 }

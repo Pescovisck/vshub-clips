@@ -373,45 +373,69 @@ function dragRow(el, row, n, moved, click) {
   };
 }
 // ------------------------------------------------------------- its music
-// getReel().music: { path, from, balance } or null. The songs are the files in
-// the music folder; "Add a file" copies one there.
-const SONG_KINDS = ".mp3,.m4a,.aac,.wav,.flac";
+// getReel().music: { path, from, balance } or null. The songs come with the app
+// or are the files in the music folder; "Add a file" copies one there.
+const SONG_KINDS = ".mp3,.m4a,.aac,.wav,.flac,.ogg", SONG_TRY = 15;
 const reelMusic = () => { const m = getReel().music; return m && { path: m.path, from_ms: Math.round(m.from * 1000), balance: m.balance }; };
-const musicPicker = () => `<label for="rl-song">Music</label><div class="rl-mu"><select id="rl-song"></select><button class="btn small" id="rl-hear" hidden>Listen</button></div>
+const musicPicker = () => `<span class="rl-l" id="rl-ml">Music</span><div class="rl-mu"><button class="rl-song" id="rl-song" popovertarget="rl-songs" aria-labelledby="rl-ml rl-song"></button><button class="btn small" id="rl-hear" hidden>Listen</button></div>
+      <div class="rl-songs" id="rl-songs" popover aria-label="Songs"></div>
       <div class="rl-mix" id="rl-mix" hidden><label for="rl-at">Starts at</label><input type="range" id="rl-at" min="0" max="0" step="0.1"><output id="rl-at-t" for="rl-at"></output>
         <label for="rl-bal">Game</label><input type="range" id="rl-bal" min="0" max="1" step="0.05" aria-label="Balance between game and music"><span>Music</span></div>
       <p id="rl-mine" hidden>Pick music you're allowed to post. Other songs can get a video muted or blocked.</p>
-      <input type="file" id="rl-file" accept="${SONG_KINDS}" hidden><audio id="rl-audio" preload="metadata"></audio>`;
+      <input type="file" id="rl-file" accept="${SONG_KINDS}" hidden><audio id="rl-audio" preload="metadata"></audio><audio id="rl-try" preload="none"></audio>`;
 async function wireMusic() {
-  const r = getReel(), pick = $("#rl-song"), hear = $("#rl-hear"), at = $("#rl-at"), bal = $("#rl-bal"), au = $("#rl-audio"), file = $("#rl-file");
-  viewerSound(au); au.muted = false;
+  const r = getReel(), pick = $("#rl-song"), hear = $("#rl-hear"), at = $("#rl-at"), bal = $("#rl-bal"), au = $("#rl-audio"), file = $("#rl-file"), menu = $("#rl-songs"), tryIt = $("#rl-try");
+  for (const a of [au, tryIt]) { viewerSound(a); a.muted = false; }
   let songs = [];
   const time = () => { $("#rl-at-t").textContent = clock(at.value * 1000); at.setAttribute("aria-valuetext", clock(at.value * 1000)); };
   function paint() {
     const m = r.music;
-    pick.innerHTML = `<option value="">No music</option>${songs.map((s) => `<option value="${esc(s.path)}">${esc(s.name)}</option>`).join("")}<option value="+">Add a file…</option>${songs.length ? `<option value="/">Open the music folder</option>` : ""}`;
-    pick.value = m?.path || "";
-    hear.hidden = $("#rl-mix").hidden = $("#rl-mine").hidden = !m;
+    const now = songs.find((s) => s.path === m?.path);
+    pick.textContent = now?.name || "No music";
+    hear.hidden = $("#rl-mix").hidden = !m; $("#rl-mine").hidden = !m || !!now?.ours;
     if (!m) { au.pause(); au.removeAttribute("src"); return; }
     bal.value = m.balance;
     if (au._path !== m.path || !au.src) { au._path = m.path; au.src = fileSrc(m.path); at.max = Math.max(m.from, 0); }
     at.value = m.from; time();
   }
   const choose = (path) => { r.music = path ? { path, from: 0, balance: r.music?.balance ?? 0.5 } : null; keepReel(); paint(); };
+  // The list: a click on a name picks the song, the button before it plays the
+  // start of it.
+  function list() {
+    const row = (s) => `<div class="sg"><button class="sg-play" data-try="${esc(s.path)}" data-name="${esc(s.name)}"></button><button class="sg-pick" data-song="${esc(s.path)}" aria-pressed="${s.path === r.music?.path}">${esc(s.name)}</button></div>`;
+    const part = (name, all) => (all.length ? `<h4>${name}</h4>${all.map(row).join("")}` : "");
+    const mine = songs.filter((s) => !s.ours), ours = songs.filter((s) => s.ours), top = menu.scrollTop;
+    menu.innerHTML = `<div class="sg"><button class="sg-pick" data-song="" aria-pressed="${!r.music}">No music</button></div>${part("Comes with the app", ours)}${part("Your files", mine)}
+      <div class="sg-do"><button class="btn small" id="sg-add">Add a file</button><button class="btn small" id="sg-dir">Open my music folder</button></div>`;
+    menu.scrollTop = top; playing();
+    $$("[data-song]", menu).forEach((b) => (b.onclick = () => { if (b.dataset.song !== (r.music?.path || "")) choose(b.dataset.song); menu.hidePopover(); }));
+    $$("[data-try]", menu).forEach((b) => (b.onclick = () => {
+      if (tryIt._path === b.dataset.try && !tryIt.paused) { tryIt.pause(); return; }
+      au.pause(); tryIt._path = b.dataset.try; tryIt.src = fileSrc(b.dataset.try);
+      tryIt.play().catch((e) => { if (e.name !== "AbortError") toast("That song can't be played here."); });
+    }));
+    $("#sg-add").onclick = () => { menu.hidePopover(); file.click(); };
+    $("#sg-dir").onclick = () => { menu.hidePopover(); invoke("open_music_folder").catch((e) => toast(esc(e?.message || e))); };
+  }
+  const playing = () => $$("[data-try]", menu).forEach((b) => { const on = !tryIt.paused && tryIt._path === b.dataset.try; b.classList.toggle("on", on); b.setAttribute("aria-label", `${on ? "Stop" : "Play"} ${b.dataset.name}`); });
+  tryIt.onplay = tryIt.onpause = tryIt.onended = playing;
+  tryIt.ontimeupdate = () => { if (tryIt.currentTime >= SONG_TRY) tryIt.pause(); };
+  menu.onbeforetoggle = (e) => {
+    if (e.newState !== "open") { tryIt.pause(); return; }
+    list();
+    // Over the picker or under it, wherever there's more room.
+    const b = pick.getBoundingClientRect(), up = b.top > innerHeight - b.bottom, wide = $(".rl-mu").getBoundingClientRect().width;
+    Object.assign(menu.style, { left: `${b.left}px`, width: `${wide}px`, maxHeight: `${Math.min(440, (up ? b.top : innerHeight - b.bottom) - 16)}px`, top: up ? "auto" : `${b.bottom + 4}px`, bottom: up ? `${innerHeight - b.top + 4}px` : "auto" });
+  };
+  menu.ontoggle = (e) => { if (e.newState === "open") $("[aria-pressed=true]", menu)?.scrollIntoView({ block: "nearest" }); };
   const load = async () => {
     try { songs = await invoke("list_music"); } catch { songs = []; }
     // Its file was taken out of the folder.
     if (r.music && !songs.some((s) => s.path === r.music.path)) { r.music = null; keepReel(); }
-    if (pick.isConnected) paint();
+    if (pick.isConnected) { paint(); if (menu.matches(":popover-open")) list(); }
   };
   au.onloadedmetadata = () => { if (!r.music || !isFinite(au.duration)) return; at.max = Math.max(0, au.duration - 1).toFixed(1); at.value = r.music.from; time(); };
   au.onplay = au.onpause = () => { hear.textContent = au.paused ? "Listen" : "Stop"; };
-  pick.onchange = () => {
-    const to = pick.value; pick.value = r.music?.path || "";
-    if (to === "+") file.click();
-    else if (to === "/") invoke("open_music_folder").catch((e) => toast(esc(e?.message || e)));
-    else choose(to);
-  };
   file.onchange = async () => {
     const f = file.files[0]; file.value = ""; if (!f) return;
     pick.disabled = true;
@@ -432,7 +456,7 @@ async function wireMusic() {
   window.addEventListener("focus", back);
 }
 // A video that plays stops the song.
-document.addEventListener("play", (e) => { if (e.target.tagName === "VIDEO") $("#rl-audio")?.pause(); }, true);
+document.addEventListener("play", (e) => { if (e.target.tagName === "VIDEO") $$("#rl-audio, #rl-try").forEach((a) => a.pause()); }, true);
 
 // The layout the reel uses. The first time, it's the default from 0.2, or a
 // vertical one.
