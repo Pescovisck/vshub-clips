@@ -15,6 +15,8 @@
 //!       per-chunk capture/encode cost and the process's CPU use.
 //!   hud-replay edit <video.mp4> <from ms> <to ms> <edit.json> <out.mp4>
 //!       Make an edited clip the way the editor does (devtest/edit-quick-cash.json).
+//!   hud-replay old <test recordings dir> <folder> --player NAME [--most N]
+//!       Read a folder of old recordings as the app does; the videos are only read.
 //!   hud-replay youtube [video.mp4]
 //!       Connect a real YouTube channel and upload one video as private, the way
 //!       the app does it (run it through tools/youtube-trial.ps1).
@@ -375,6 +377,43 @@ fn cmd_replay(args: &[String]) -> Result<()> {
 /// Seconds as "90", "1:30" or "1:02:03".
 fn parse_secs(v: &str) -> Option<i64> {
     v.split(':').try_fold(0i64, |acc, p| p.trim().parse::<f64>().ok().map(|x| acc * 60 + (x * 1000.0) as i64 / 1000)).map(|s| s * 1000)
+}
+
+/// Reads a folder of old recordings the way the app does, into its own test
+/// recordings folder, and makes a video of the best moment found.
+fn cmd_old(args: &[String]) -> Result<()> {
+    let (root, folder) = (PathBuf::from(args.get(2).context("test recordings folder required")?), PathBuf::from(args.get(3).context("folder of videos required")?));
+    let player = arg_value(args, "--player").context("--player required")?;
+    let most = arg_value(args, "--most").and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
+    let prof = load_profile(args)?;
+    let lib = finals_core::import::Library::default();
+    lib.open(&root);
+    println!("{} new, {} waiting", lib.add(&folder)?, lib.waiting());
+    for _ in 0..most {
+        let Some(v) = lib.next() else { break };
+        let t = Instant::now();
+        lib.read(&v, &player, &prof, 4, &|| false, &|_| ())?;
+        println!("{} in {:.1} s", v.path.display(), t.elapsed().as_secs_f32());
+    }
+    let view = lib.view()?;
+    let mut best: Option<(u32, &finals_core::store::SavedMoment, &finals_core::import::VideoView)> = None;
+    for v in view.videos.iter().filter(|v| v.state != finals_core::import::State::Waiting) {
+        println!("{} / {} {:?} {}", v.group, v.name, v.state, v.error.as_deref().unwrap_or(""));
+        for m in v.found.iter().flat_map(|f| &f.moments) {
+            println!("  {:?} x{} {:?} {:.0} s, score {}", m.moment.kind, m.moment.count, m.moment.weapons, (m.moment.to_ms - m.moment.from_ms) as f64 / 1000.0, m.moment.score);
+            if best.is_none_or(|(s, ..)| m.moment.score > s) {
+                best = Some((m.moment.score, m, v));
+            }
+        }
+    }
+    if let Some((_, m, v)) = best {
+        let part = finals_core::export::Part { path: m.path.clone(), from_ms: m.moment.from_ms - v.at_ms, to_ms: Some(m.moment.to_ms - v.at_ms) };
+        let scene: finals_core::scene::Scene = serde_json::from_str(r#"{"width":1920,"height":1080,"background":[13,13,13],"layers":[{"kind":"video","crop":{"x":0,"y":0,"w":1,"h":1},"place":{"x":0,"y":0,"w":1,"h":1}}]}"#)?;
+        let out = finals_core::export::unique_path(&root, "best.mp4");
+        finals_core::render::render(&[(part, &scene)], &[], &[], None, &out, &mut |_| (), &|| false)?;
+        println!("best moment, from {}: {}", v.name, out.display());
+    }
+    Ok(())
 }
 
 fn cmd_vod(args: &[String]) -> Result<()> {
@@ -863,6 +902,7 @@ fn main() -> Result<()> {
         Some("ocr") => cmd_ocr(&args),
         Some("replay") => cmd_replay(&args),
         Some("vod") => cmd_vod(&args),
+        Some("old") => cmd_old(&args),
         Some("capture-test") => cmd_capture_test(&args),
         Some("youtube") => cmd_youtube(&args),
         Some("health") => cmd_health(&args),
