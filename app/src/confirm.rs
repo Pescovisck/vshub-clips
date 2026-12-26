@@ -97,7 +97,7 @@ const COLOURLESS_MIN: f32 = 0.5;
 const YOU_MIN: f32 = 0.6;
 const OFF_COLOUR_MIN: f32 = 0.8;
 /// Of a weapon: less than what names one, but some likeness.
-const WEAPON_GUESS_MIN: f32 = 0.45;
+const WEAPON_GUESS_MIN: f32 = 0.6;
 const GUESSES: usize = 3;
 
 /// Places on screen: the kill feed and one row of it, the elimination popup,
@@ -128,7 +128,7 @@ fn screen_text(read: &str) -> bool {
 }
 
 /// How well a misread fits a name: alike as a whole, or its letters in the
-/// name's order ("pEr_KfTl" in CoPpEr_KeTtLe).
+/// name's order ("pEr_HtIv" in CoPpEr_KeTtLe).
 fn fit(read: &str, p: &LobbyPlayer) -> f32 {
     let low = |s: &str| norm_alnum(s).to_lowercase().chars().collect::<Vec<char>>();
     let r = low(read);
@@ -322,6 +322,9 @@ fn weapons(round: usize, m: &Match, taught: &Taught, out: &mut Vec<Question>) {
             continue;
         }
         let Some(cut) = k.icon.as_deref().and_then(Cut::from_text) else { continue };
+        if cut.is_nothing(taught.icons()) {
+            continue;
+        }
         match groups.iter_mut().map(|g| (cut.likeness(&g.like), g)).filter(|(s, _)| *s >= SAME_ICON).max_by(|a, b| a.0.total_cmp(&b.0)) {
             Some((_, g)) => g.rows.push(i),
             None => {
@@ -589,7 +592,7 @@ mod tests {
 
     #[test]
     fn a_misread_name_is_asked_about_with_the_likeliest_player_first() {
-        let s = game(vec![row(100_000, ("pEr_KfTl", PINK), ("Moss", BLUE)), row(200_000, ("EXTRACTED", ORANGE), ("Moss", BLUE)), row(300_000, ("Harrow", PINK), ("Moss", BLUE))], &[]);
+        let s = game(vec![row(100_000, ("pEr_HtIv", PINK), ("Moss", BLUE)), row(200_000, ("EXTRACTED", ORANGE), ("Moss", BLUE)), row(300_000, ("Harrow", PINK), ("Moss", BLUE))], &[]);
         let q = questions(&s, &Taught::default(), false);
         assert_eq!(q.len(), 1, "{q:?}");
         assert_eq!((q[0].ask, q[0].guesses[0].name.to_uppercase().as_str(), q[0].yours), (Ask::Killer, "COPPERKETTLE", false));
@@ -598,7 +601,7 @@ mod tests {
 
     #[test]
     fn one_answer_names_the_same_misread_and_can_be_taken_back() {
-        let mut s = game(vec![row(100_000, ("pEr_KfTl", PINK), ("Moss", BLUE)), row(200_000, ("pEr_KfTl", PINK), ("Okapi", BLUE))], &[]);
+        let mut s = game(vec![row(100_000, ("pEr_HtIv", PINK), ("Moss", BLUE)), row(200_000, ("pEr_HtIv", PINK), ("Okapi", BLUE))], &[]);
         let before = as_json(&s);
         let mut t = Taught::default();
         let q = questions(&s, &t, false);
@@ -681,7 +684,7 @@ mod tests {
 
     #[test]
     fn a_skipped_question_stays_away_until_asked_for() {
-        let mut s = game(vec![row(100_000, ("pEr_KfTl", PINK), ("Moss", BLUE))], &[]);
+        let mut s = game(vec![row(100_000, ("pEr_HtIv", PINK), ("Moss", BLUE))], &[]);
         let mut t = Taught::default();
         let id = questions(&s, &t, false)[0].id.clone();
         answer(&mut s, &mut t, &id, Reply::Skip).unwrap();

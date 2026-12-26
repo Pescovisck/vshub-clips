@@ -49,6 +49,14 @@ const FLAT: f32 = 2.0;
 /// Tuned on 15 matches (2026-12-20 to 12-25), checked on 10 others.
 const SCORE_MIN: f32 = 0.80;
 const MARGIN_MIN: f32 = 0.05;
+/// How much of the icon's white counts as background, tried twice. In 18
+/// pieces of video of 10 matches it named 28 icons no read could, 0 wrong, and
+/// agreed on all 255 that had a name (2026-12-26).
+const CLEAN: [f32; 2] = [0.4, 0.6];
+/// An icon is drawn white; dimmer is text or something behind the feed.
+const WHITE_MIN: f32 = 170.0;
+/// Of `weapons.json`: the skull and the two crosses.
+const NEVER: [usize; 2] = [3, 6];
 /// Of a row's clear reads, this many must agree.
 const AGREE_MIN: f32 = 0.67;
 
@@ -100,45 +108,64 @@ impl Cut {
         BASE64_STANDARD.decode(s).ok().filter(|v| v.len() == Self::W * Self::H).map(Self)
     }
 
+    /// How white its white is: the darkest of its 15 brightest pixels.
+    fn white(&self) -> f32 {
+        let mut v = self.0.clone();
+        v.sort_unstable_by(|a, b| b.cmp(a));
+        v[14] as f32
+    }
+
+    /// The icon without what shows behind it: everything under `share` of its
+    /// white is black. Smears and stripes (you're down) are never that white.
+    fn clean(&self, share: f32) -> Self {
+        let hi = self.white().max(60.0);
+        let lo = hi * share;
+        Self(self.0.iter().map(|&p| ((p as f32 - lo) / (hi - lo) * 255.0).clamp(0.0, 255.0) as u8).collect())
+    }
+
+    fn boxed(&self, dx: usize, dy: usize) -> [f32; W * H] {
+        std::array::from_fn(|i| self.0[(dy + i / W) * Self::W + dx + i % W] as f32)
+    }
+
     /// Its descriptor, and those of the boxes a pixel off in every direction.
     fn describe(&self) -> Vec<[f32; N]> {
-        let mut out = Vec::with_capacity(9);
-        for dy in 0..3 {
-            for dx in 0..3 {
-                let mut px = [0.0f32; W * H];
-                for (i, p) in px.iter_mut().enumerate() {
-                    *p = self.0[(dy + i / W) * Self::W + dx + i % W] as f32;
-                }
-                out.extend(describe(&px));
-            }
-        }
-        out
+        (0..9).filter_map(|i| describe(&self.boxed(i % 3, i / 3))).collect()
     }
 
     /// What tells it apart: its own box less the average of all icons.
     pub fn features(&self) -> Option<Vec<f32>> {
-        let mut px = [0.0f32; W * H];
-        for (i, p) in px.iter_mut().enumerate() {
-            *p = self.0[(1 + i / W) * Self::W + 1 + i % W] as f32;
-        }
-        describe(&px).map(|d| Known::get().apart(&d))
+        describe(&self.clean(CLEAN[0]).boxed(1, 1)).map(|d| Known::get().apart(&d))
     }
 
-    /// The weapon it is, if that's clear enough.
+    /// The weapon it is, if that's clear enough: as it was read, or else
+    /// without its background, cut out twice with the same answer.
     pub fn weapon(&self, taught: &[(String, Vec<f32>)]) -> Option<String> {
-        let mut v = Votes::default();
-        v.add(&IconRead { y: 0.0, best: Known::get().rank(&self.describe(), taught), cut: None });
-        v.weapon().map(String::from)
+        let sure = |c: &Cut| {
+            let mut v = Votes::default();
+            v.add(&IconRead { y: 0.0, best: Known::get().rank(&c.describe(), taught), cut: None });
+            v.weapon().map(String::from)
+        };
+        sure(self).or_else(|| {
+            let [a, b] = CLEAN.map(|share| sure(&self.clean(share)));
+            if a == b { a } else { None }
+        })
     }
 
     /// The weapons it looks most like, best first.
     pub fn guesses(&self, taught: &[(String, Vec<f32>)]) -> Vec<(String, f32)> {
-        Known::get().rank(&self.describe(), taught)
+        Known::get().rank(&self.clean(CLEAN[1]).describe(), taught)
     }
 
     /// How alike two icons are, 1 for the same.
     pub fn likeness(&self, other: &[f32]) -> f32 {
-        self.describe().iter().map(|d| dot(&Known::get().apart(d), other)).fold(0.0, f32::max)
+        self.clean(CLEAN[0]).describe().iter().map(|d| dot(&Known::get().apart(d), other)).fold(0.0, f32::max)
+    }
+
+    /// Nothing to ask about: too dim to be an icon, or one that never is a
+    /// weapon (a skull, a revive's crosses, what you said is none).
+    pub fn is_nothing(&self, taught: &[(String, Vec<f32>)]) -> bool {
+        let never = NEVER.iter().map(|&i| &Known::get().icons[i].1).chain(taught.iter().filter(|(n, _)| n.is_empty()).map(|(_, v)| v));
+        self.white() < WHITE_MIN || never.map(|v| self.likeness(v)).fold(0.0, f32::max) >= SCORE_MIN
     }
 }
 
@@ -629,5 +656,17 @@ mod tests {
         for (n, v) in &k.icons {
             assert!((dot(v, v).sqrt() - 1.0).abs() < 0.01, "{n}");
         }
+    }
+
+    #[test]
+    fn an_icon_over_stripes_is_known_without_them() {
+        // A white cross; then the same with bright stripes behind it.
+        let cross = |x: usize, y: usize| (14..22).contains(&x) || (12..18).contains(&y);
+        let cut = |back: &dyn Fn(usize) -> u8| Cut((0..Cut::W * Cut::H).map(|i| if cross(i % Cut::W, i / Cut::W) { 250 } else { back(i % Cut::W) }).collect());
+        let taught = vec![("Cross".to_string(), cut(&|_| 10).features().unwrap())];
+        let striped = cut(&|x| if x % 6 < 3 { 95 } else { 5 });
+        assert!(Known::get().rank(&striped.describe(), &taught)[0].1 < SCORE_MIN);
+        assert_eq!(striped.weapon(&taught).as_deref(), Some("Cross"));
+        assert!(!striped.is_nothing(&taught) && Cut(vec![90; Cut::W * Cut::H]).is_nothing(&[]));
     }
 }

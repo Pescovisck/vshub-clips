@@ -1662,7 +1662,7 @@ fn taught_weapons(m: &mut Match, taught: &crate::taught::Taught) {
         if k.weapon.is_some() || k.revive || k.self_kill || m.ended_ms.is_none() {
             continue;
         }
-        let read = || k.icon.as_deref().filter(|_| !taught.icons().is_empty()).and_then(crate::weapon::Cut::from_text)?.weapon(taught.icons());
+        let read = || k.icon.as_deref().and_then(crate::weapon::Cut::from_text)?.weapon(taught.icons());
         if let Some(w) = k.weapon_user.clone().or_else(read).filter(|w| !w.is_empty()) {
             k.weapon = Some(w);
             k.weapon_taught = true;
