@@ -108,7 +108,8 @@ impl Check {
         let dir = settings.recordings_dir.join(FOLDER);
         let exe = &settings.game_process;
         let open = game::find_game_window(exe).map(|(_, h)| h).or_else(|| game::find_minimized_window(exe)).map(|h| h.0 as isize);
-        let progress = Arc::new(Mutex::new(Progress { step: Step::Recording, game: open.is_some(), sound: 0.0, mic: 0.0, report: None }));
+        let step = if open.is_some_and(|h| game::is_minimized(HWND(h as *mut _))) { Step::Waiting } else { Step::Recording };
+        let progress = Arc::new(Mutex::new(Progress { step, game: open.is_some(), sound: 0.0, mic: 0.0, report: None }));
         let stop = Arc::new(AtomicBool::new(false));
         let (p, s, d) = (progress.clone(), stop.clone(), dir.clone());
         let thread = std::thread::Builder::new()
@@ -159,6 +160,9 @@ struct Take {
     sound: f32,
     mic: f32,
     mic_opened: bool,
+    /// The microphone's loudest sample as it came in. The meter shows 0 for
+    /// anything very quiet; only this tells quiet from nothing at all.
+    mic_peak: u16,
 }
 
 fn run(settings: &Settings, hwnd: isize, on_game: bool, dir: &Path, progress: &Mutex<Progress>, stop: &AtomicBool) -> Report {
@@ -173,7 +177,6 @@ fn run(settings: &Settings, hwnd: isize, on_game: bool, dir: &Path, progress: &M
     }
     let h = HWND(hwnd as *mut _);
     if on_game && game::is_minimized(h) {
-        progress.lock().step = Step::Waiting;
         let until = Instant::now() + RESTORE;
         while game::is_minimized(h) {
             if stop.load(Ordering::Relaxed) || Instant::now() > until {
@@ -183,8 +186,8 @@ fn run(settings: &Settings, hwnd: isize, on_game: bool, dir: &Path, progress: &M
         }
         // The game draws itself back in first.
         std::thread::sleep(Duration::from_secs(1));
-        progress.lock().step = Step::Recording;
     }
+    progress.lock().step = Step::Recording;
     let mut take = record(settings, h, dir, progress, stop);
     progress.lock().step = Step::Looking;
     let mut picture = judge_picture(&take);
@@ -196,10 +199,13 @@ fn run(settings: &Settings, hwnd: isize, on_game: bool, dir: &Path, progress: &M
         progress.lock().step = Step::Looking;
         picture = judge_picture(&take);
     }
+    if mic_on {
+        log::info!("recording check: microphone opened: {}, loudest sample {}", take.mic_opened, take.mic_peak);
+    }
     let has_audio = take.path.as_deref().is_some_and(|p| health::check_file(p).audio_s.is_some_and(|s| s > 1.0));
     Report {
         sound: judge_sound(settings.record_audio, take.path.is_some(), has_audio, take.sound),
-        mic: judge_mic(mic_on, take.mic_opened, take.mic),
+        mic: judge_mic(mic_on, take.mic_opened, take.mic_peak, take.mic),
         reading: judge_reading(on_game, &read(settings, on_game, &take.frames)),
         picture,
         path: take.path,
@@ -255,7 +261,9 @@ fn record(settings: &Settings, hwnd: HWND, dir: &Path, progress: &Mutex<Progress
                 let mut said = 0.0;
                 if let Some((timeline, live, gain, _)) = &voice {
                     take.mic_opened |= live.load(Ordering::Relaxed);
-                    let frames: Vec<[i16; 2]> = timeline.lock().take().into_iter().map(|f| f.map(|s| scale(s, *gain))).collect();
+                    let raw = timeline.lock().take();
+                    take.mic_peak = raw.iter().flatten().map(|s| s.unsigned_abs()).fold(take.mic_peak, u16::max);
+                    let frames: Vec<[i16; 2]> = raw.into_iter().map(|f| f.map(|s| scale(s, *gain))).collect();
                     said = meter_level(&frames);
                     take.mic = take.mic.max(said);
                 }
@@ -336,12 +344,12 @@ fn judge_sound(on: bool, recorded: bool, in_file: bool, level: f32) -> Finding {
     }
 }
 
-fn judge_mic(on: bool, opened: bool, level: f32) -> Finding {
+fn judge_mic(on: bool, opened: bool, peak: u16, level: f32) -> Finding {
     match () {
         _ if !on => found(Grade::Off, "off"),
         _ if !opened => found(Grade::Bad, "not_opened"),
         // Even a quiet room makes some noise: nothing at all is a mute button.
-        _ if level <= 0.0 => found(Grade::Look, "muted"),
+        _ if peak == 0 => found(Grade::Look, "muted"),
         _ if level < HEARD => found(Grade::Look, "quiet"),
         _ => found(Grade::Good, "ok"),
     }
@@ -412,12 +420,14 @@ mod tests {
         assert_eq!(grade(judge_sound(true, true, true, 0.0)), (Grade::Look, "silent"));
         assert_eq!(grade(judge_sound(true, true, true, 0.2)), (Grade::Good, "ok"));
 
-        assert_eq!(grade(judge_mic(false, false, 0.0)), (Grade::Off, "off"));
-        assert_eq!(grade(judge_mic(true, false, 0.0)), (Grade::Bad, "not_opened"));
-        assert_eq!(grade(judge_mic(true, true, 0.0)), (Grade::Look, "muted"));
+        assert_eq!(grade(judge_mic(false, false, 0, 0.0)), (Grade::Off, "off"));
+        assert_eq!(grade(judge_mic(true, false, 0, 0.0)), (Grade::Bad, "not_opened"));
+        assert_eq!(grade(judge_mic(true, true, 0, 0.0)), (Grade::Look, "muted"));
+        // Too quiet for the meter, but not muted.
+        assert_eq!(grade(judge_mic(true, true, 20, meter_level(&[[20, -20]]))), (Grade::Look, "quiet"));
         // A quiet room is about -50 dBFS; talking peaks well above -39.
-        assert_eq!(grade(judge_mic(true, true, meter_level(&[[104, -104]]))), (Grade::Look, "quiet"));
-        assert_eq!(grade(judge_mic(true, true, meter_level(&[[2600, 0]]))), (Grade::Good, "ok"));
+        assert_eq!(grade(judge_mic(true, true, 104, meter_level(&[[104, -104]]))), (Grade::Look, "quiet"));
+        assert_eq!(grade(judge_mic(true, true, 2600, meter_level(&[[2600, 0]]))), (Grade::Good, "ok"));
     }
 
     #[test]
