@@ -1470,6 +1470,7 @@ fn main() {
             let handle = app.handle().clone();
             let _ = std::fs::create_dir_all(&settings.recordings_dir);
             taught::open(&settings.recordings_dir);
+            finals_core::clips::clear_unfinished(&settings.recordings_dir);
             let _ = app.asset_protocol_scope().allow_directory(&settings.recordings_dir, true);
 
             let h2 = handle.clone();

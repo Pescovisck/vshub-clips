@@ -5,6 +5,15 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## Unreleased
+
+- Reel of the night: turn it on in Settings, under Reports, and closing THE FINALS makes one vertical
+  video of your best moments since you started playing. It uses the music and transitions of your
+  reels, and your layout if that's a vertical one. You find it on the Tonight page and in Videos.
+  With fewer than three good moments, none is made. If you open the game again, it waits until you're
+  done. It starts off, and nothing is posted by itself.
+- What's left of a video the app was closed in the middle of is cleaned up at the next start.
+
 ## 0.13.0 (2026-12-26)
 
 - Highlights from recordings you already have: on Highlights, open "Old recordings" and add a folder
