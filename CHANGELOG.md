@@ -19,6 +19,11 @@ and 1.0.0 is the first public release.
 - A single misread number on the scoreboard no longer sticks as someone's score, and a team's
   cash stays when the last read of the board missed it.
 - "What cost you" is now called "What went wrong".
+- "Measure overhead" in the settings asks first: while it runs, nothing you play is saved or
+  counted. It only starts with THE FINALS open (it used to wait and start with your next
+  match), the first page says so while it runs, and you can stop it.
+- Assists that come in while you're dead are kept when the scoreboard has them too.
+- "Eliminated by a hazard" is recognised when its letters are read slightly wrong.
 
 ## 0.9.2 (2026-12-25)
 

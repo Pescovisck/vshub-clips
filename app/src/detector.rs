@@ -502,11 +502,21 @@ impl Detector {
     }
 
     fn detect_popups(&mut self, t: i64, lines: &[OcrLine]) {
-        if self.spectating(t) {
-            return;
-        }
+        let spectating = self.spectating(t);
         for (i, l) in lines.iter().enumerate() {
             let text = &l.text;
+            if any_match(&self.prof.assist_popup, text) {
+                // The popup stays up ~3-4 s: one popup is one assist. Someone
+                // you hurt can still go down while you're dead, so those are
+                // kept as possible ones: the scoreboard decides.
+                if t - self.last_assist > 2_500 {
+                    self.pending.push(Pending { sig: Signal::Assist { t, spectating } });
+                }
+                self.last_assist = t;
+            }
+            if spectating {
+                continue;
+            }
             if any_match(&self.prof.elim_popup, text) && !any_match(&self.prof.elim_popup_exclude, text) && in_zone(Claim::ElimPopup, l) {
                 // The real popup is two lines: "ELIMINATED <victim>" (stylised,
                 // often misread) over "ELIMINATION +250" (the score line, which
@@ -539,13 +549,6 @@ impl Detector {
                 self.popup_seen.push((key, t));
                 self.add_elim(t, victim, Source::Popup, 0.7);
             }
-            if any_match(&self.prof.assist_popup, text) {
-                // The popup stays up ~3-4 s: one popup is one assist.
-                if t - self.last_assist > 2_500 {
-                    self.pending.push(Pending { sig: Signal::Assist { t } });
-                }
-                self.last_assist = t;
-            }
             if any_match(&self.prof.revive_popup, text)
                 && !any_match(&self.prof.revive_popup_exclude, text)
                 && t - self.last_revive > 4_000
@@ -557,6 +560,10 @@ impl Detector {
     }
 
     fn extract_killer(&self, lines: &[OcrLine], i: usize) -> Option<String> {
+        // "ELIMINATED BY A HAZARD" (the void, a mine of nobody's).
+        if norm_alnum(&lines[i].text).to_uppercase().ends_with("AHAZARD") {
+            return Some("Hazard".into());
+        }
         if let Some(c) = self.prof.death_killer.captures(&lines[i].text) {
             if let Some(m) = c.get(1) {
                 return clean_name(m.as_str());
@@ -2601,6 +2608,32 @@ mod tests {
             line(vec![w("Ranger", 0.75, 0.08, 0.05), w("> Bravo", 0.83, 0.08, 0.07)]),
         ]));
         assert_eq!(drain(&mut d).len(), 2);
+    }
+
+    /// Real case (2026-12-25): the assist came 4 s after the death. A
+    /// teammate's elim on the same screen still isn't yours.
+    #[test]
+    fn an_assist_while_dead_is_kept_as_a_possible_one() {
+        let mut d = det();
+        let dead = |t: i64| obs(t, "center", vec![line(vec![w("ELIMINATED", 0.4, 0.5, 0.08), w("BY", 0.49, 0.5, 0.02), w("BADGUY", 0.52, 0.5, 0.06)])]);
+        for i in 0..14 {
+            d.feed(&dead(1_000 + i * 340));
+        }
+        d.feed(&obs(5_500, "center", vec![line(vec![w("ASSIST", 0.46, 0.71, 0.08)]), line(vec![w("ELIMINATED", 0.4, 0.65, 0.08), w("SOMEONE", 0.49, 0.65, 0.06)])]));
+        let s = drain(&mut d);
+        assert!(matches!(&s[..], [Signal::Death { .. }, Signal::Assist { t: 5_500, spectating: true }]), "{s:?}");
+    }
+
+    /// Real case (2026-12-25): the bottom bar of a hazard death, misread.
+    #[test]
+    fn a_misread_hazard_is_a_death() {
+        for text in ["ELIMINATED BVAHAZARD", "ELIMINATED BY A HAZARD"] {
+            let mut d = det();
+            let words: Vec<OcrWord> = text.split(' ').enumerate().map(|(i, s)| OcrWord { h: 0.029, ..w(s, 0.42 + i as f32 * 0.08, 0.949, 0.07) }).collect();
+            d.feed(&obs(1_000, "full", vec![line(words)]));
+            let s = drain(&mut d);
+            assert!(matches!(&s[..], [Signal::Death { killer: Some(k), .. }] if k == "Hazard"), "{text}: {s:?}");
+        }
     }
 
     #[test]

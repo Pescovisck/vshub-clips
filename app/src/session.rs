@@ -1103,10 +1103,10 @@ impl SessionManager {
                 let i = self.match_for_event(*t, &mut out);
                 self.session.as_mut().unwrap().push_event(i, *t, EventKind::Death, killer.clone(), *source, *confidence);
             }
-            Signal::Assist { t } => {
+            Signal::Assist { t, spectating } => {
                 if self.session.is_some() {
                     let i = self.match_for_event(*t, &mut out);
-                    self.session.as_mut().unwrap().push_event(i, *t, EventKind::Assist, None, Source::Popup, 0.6);
+                    self.session.as_mut().unwrap().push_event(i, *t, EventKind::Assist, None, Source::Popup, if *spectating { crate::calibrate::POSSIBLE_ASSIST } else { 0.6 });
                 }
             }
             Signal::Revive { t } => {
@@ -1902,7 +1902,7 @@ mod tests {
         m.on_signal(&Signal::Menu { t: 0 });
         m.on_signal(&Signal::Mode { t: 14_000, name: "Point Break".into(), tournament: false });
         feed(&mut m, 21_000, "oaunww", "monu");
-        m.on_signal(&Signal::Assist { t: 73_000 });
+        m.on_signal(&Signal::Assist { t: 73_000, spectating: false });
         feed(&mut m, 61_000, "snowy", "PoolOwarini");
         assert!(m.session.is_none(), "two rows a long way apart are no proof");
         feed(&mut m, 74_000, "Metal", "ScatapusRex");

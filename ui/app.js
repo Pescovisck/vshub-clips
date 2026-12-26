@@ -739,7 +739,9 @@ function updateDashboardLive() {
   if (s?.player_name_missing) banner.push(`<div class="banner"><div><b>Set your in-game name.</b></div><span class="spacer"></span><a class="btn primary" href="#/settings">Open settings</a></div>`);
   if (s && !s.ocr_ok) banner.push(`<div class="banner err"><div><b>Text recognition unavailable.</b> <span class="sub">Install the English language pack in Windows.</span></div></div>`);
   if (s?.profile_warning) banner.push(`<div class="banner err"><div>${esc(s.profile_warning)}</div></div>`);
+  if (s?.overhead_test) banner.unshift(`<div class="banner err"><div><b>Your matches aren't being recorded: the overhead test is running.</b> <span class="sub">Nothing you play is saved or counted until it ends.</span></div><span class="spacer"></span><button class="btn primary" id="stop-overhead">Stop the test</button></div>`);
   $("#dash-banner").innerHTML = banner.join("");
+  if ($("#stop-overhead")) $("#stop-overhead").onclick = () => invoke("stop_overhead_test").then(() => toast("Test stopped. Recording is back to normal.")).catch((e) => toast(esc(e)));
   if ($("#take-over")) $("#take-over").onclick = () => invoke("restart_app").catch((e) => toast(esc(e)));
 
   // Laid out like the Storage card beside it: heading, the state in big type,
@@ -2378,7 +2380,7 @@ async function renderSettings() {
         ${row(key("Chunk length", "", "f-chunk"), `<input id="f-chunk" class="num-in" type="number" min="30" max="600" step="30" value="${s.chunk_seconds}"/><span class="unit">s</span>`)}
         ${row(key("Capture engine"), `<div class="seg" id="f-engine" role="radiogroup" aria-label="Capture engine">${[["hardware", "Hardware"], ["standard", "Standard"]].map(([v, l]) => `<button type="button" data-v="${v}" role="radio" aria-checked="${(s.capture_engine === "standard" ? "standard" : "hardware") === v}" class="${(s.capture_engine === "standard" ? "standard" : "hardware") === v ? "active" : ""}">${l}</button>`).join("")}</div>`)}
         ${row(key("Detection profile"), `<button class="btn" id="open-cfg">Open config folder</button>`)}
-        ${row(key("Overhead", "About 11 min in game"), `<button class="btn" id="run-overhead">Measure overhead</button>`)}
+        <div class="srow"><span class="k">Overhead<small id="overhead-why"></small></span><div class="c" id="overhead-c"></div></div>
       </div>`),
   ];
   setPage(`<div class="page sc"><div class="sc-head"><h1>Settings</h1><span class="ver"></span></div>
@@ -2528,9 +2530,25 @@ async function renderSettings() {
   // Advanced.
   $("#adv-disc").onclick = () => { const o = $("#adv").hidden; $("#adv").hidden = !o; $("#adv-disc").setAttribute("aria-expanded", String(o)); $("#adv-l").textContent = o ? "Hide" : "Show"; spy(); };
   $("#open-cfg").onclick = () => invoke("open_config_dir").catch((e) => toast(esc(e)));
-  $("#run-overhead").onclick = async () => {
-    try { await invoke("start_overhead_test"); toast("Measuring overhead for the next 11 minutes."); } catch (err) { toast(esc(err)); }
+  // It costs whatever is played meanwhile, so it asks first and can be stopped.
+  const overheadRow = (asking) => {
+    const c = $("#overhead-c"); if (!c) return;
+    const on = !!state.status?.overhead_test;
+    c.innerHTML = on ? `<button class="btn" id="oh-stop">Stop the test</button>`
+      : asking ? `<button class="btn ghost" id="oh-no">Cancel</button><button class="btn primary" id="oh-yes">Start without recording</button>`
+      : `<button class="btn" id="run-overhead">Measure overhead</button>`;
+    $("#overhead-why").textContent = asking && !on ? "Nothing you play in the next 11 minutes is saved or counted, and a match in progress ends here. Use the Practice Range." : "About 11 min in game, without recording your matches";
+    if (on) $("#oh-stop").onclick = () => invoke("stop_overhead_test").then(() => { toast("Test stopped. Recording is back to normal."); if (state.status) state.status.overhead_test = null; overheadRow(); }).catch((e) => toast(esc(e)));
+    else if (asking) {
+      $("#oh-no").onclick = () => overheadRow();
+      $("#oh-yes").onclick = async () => {
+        try { await invoke("start_overhead_test"); if (state.status) state.status.overhead_test = "Measuring overhead"; toast("Measuring overhead for the next 11 minutes. Your matches aren't recorded meanwhile."); } catch (err) { toast(esc(err)); }
+        overheadRow();
+      };
+      $("#oh-no").focus();
+    } else $("#run-overhead").onclick = () => overheadRow(true);
   };
+  overheadRow();
 
   $("#kofi-full").onclick = () => invoke("open_support").catch(() => {});
   invoke("app_version").then((v) => { $$("#f-version, .sc-head .ver").forEach((e) => (e.textContent = `Version ${v}`)); }).catch(() => {});
@@ -2776,6 +2794,8 @@ var MockBackend = (() => {
         case "get_settings": return settings;
         case "save_settings": settings = args.settings; status.player_name_missing = !settings.player_name; return settings;
         case "get_status": return status;
+        case "start_overhead_test": status.overhead_test = "Measuring overhead: recording only (no OCR) (9:12 left)"; return null;
+        case "stop_overhead_test": status.overhead_test = null; return null;
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
         case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;

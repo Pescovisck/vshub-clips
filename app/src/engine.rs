@@ -88,7 +88,10 @@ pub enum Command {
     FinishSession,
     Bookmark,
     /// Measure what each part of the app costs the game (~11 minutes).
-    OverheadTest,
+    /// Nothing is reported meanwhile. `wait`: start once the game is up,
+    /// else only if it's being captured now.
+    OverheadTest { wait: bool },
+    StopOverheadTest,
     Shutdown,
 }
 
@@ -423,10 +426,17 @@ impl Engine {
                     Command::SettingsChanged(s) => self.apply_settings(s),
                     Command::FinishSession => self.finalize(FinalizeReason::UserRequested),
                     Command::Bookmark => self.bookmark(),
-                    Command::OverheadTest => {
-                        // Starts once the game is being captured.
-                        self.overhead_pending = true;
-                        log::info!("overhead test requested");
+                    Command::OverheadTest { wait } => {
+                        let start = crate::overhead::may_start(wait, self.run.is_some() && self.game_running, self.overhead.is_some());
+                        self.overhead_pending |= start;
+                        log::info!("overhead test requested{}", if start { "" } else { ", not started" });
+                    }
+                    Command::StopOverheadTest => {
+                        self.overhead_pending = false;
+                        if self.overhead.is_some() {
+                            self.end_overhead();
+                            log::info!("overhead test stopped");
+                        }
                     }
                     Command::Shutdown => {
                         self.finalize(FinalizeReason::GameClosed);
@@ -1015,14 +1025,29 @@ impl Engine {
             }
             None => {
                 let report = t.report();
-                self.overhead = None;
-                self.shared.test_stage.store(0, Ordering::Relaxed);
-                self.diag_enabled.store(self.settings.diagnostics, Ordering::Relaxed);
+                self.end_overhead();
                 let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
                 let path = self.store.root.join(format!("overhead_test_{stamp}.txt"));
                 match std::fs::write(&path, &report) {
                     Ok(()) => log::info!("overhead test finished: {}\n{report}", path.display()),
                     Err(e) => self.err(format!("saving overhead test: {e}")),
+                }
+            }
+        }
+    }
+
+    /// Back to recording and reading as usual.
+    fn end_overhead(&mut self) {
+        self.overhead = None;
+        self.shared.test_stage.store(0, Ordering::Relaxed);
+        self.diag_enabled.store(self.settings.diagnostics, Ordering::Relaxed);
+        // The stage timeline ends here too when the test is cut short.
+        if self.overhead_last != 255 {
+            self.overhead_last = 255;
+            if let Some(p) = &self.overhead_log {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(p) {
+                    let _ = writeln!(f, "{},end", clock::now_ms());
                 }
             }
         }

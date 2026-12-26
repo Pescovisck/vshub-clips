@@ -737,8 +737,16 @@ fn add_live_bookmark(state: State<AppState>) {
 }
 
 #[tauri::command]
-fn start_overhead_test(state: State<AppState>) {
-    let _ = state.engine.tx.send(Command::OverheadTest);
+fn start_overhead_test(state: State<AppState>) -> Result<(), String> {
+    if !state.engine.status.lock().as_ref().is_some_and(|s| s.game_running && s.capturing) {
+        return Err("Open THE FINALS first, then start the test.".into());
+    }
+    state.engine.tx.send(Command::OverheadTest { wait: false }).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn stop_overhead_test(state: State<AppState>) {
+    let _ = state.engine.tx.send(Command::StopOverheadTest);
 }
 
 /// The clips saved so far, newest first.
@@ -1276,7 +1284,7 @@ fn main() {
             let eng = if engine::records() { engine::start(settings.clone(), on_event) } else { engine::idle() };
             // `--overhead-test`: run the overhead test as soon as the game is up.
             if std::env::args().any(|a| a == "--overhead-test") {
-                let _ = eng.tx.send(Command::OverheadTest);
+                let _ = eng.tx.send(Command::OverheadTest { wait: true });
             }
             app.manage(AppState { settings: Mutex::new(settings.clone()), engine: eng, open_game: Mutex::new(None), exporting: Arc::new(Mutex::new(None)), stop_export: Default::default(), update: Mutex::new(None), updating: Default::default(), mic_test: Mutex::new(None), youtube: Default::default() });
             listen_for_show(handle.clone());
@@ -1382,6 +1390,7 @@ fn main() {
             finish_session,
             add_live_bookmark,
             start_overhead_test,
+            stop_overhead_test,
             open_path,
             open_config_dir,
             open_hub,
