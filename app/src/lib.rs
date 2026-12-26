@@ -71,6 +71,7 @@ pub mod music;
 pub mod ocr;
 pub mod oldfeed;
 pub mod overhead;
+pub mod ownrows;
 pub mod postmatch;
 pub mod ranked;
 pub mod render;
