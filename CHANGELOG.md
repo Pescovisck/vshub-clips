@@ -5,8 +5,12 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
-## 0.12.0 (2026-12-26)
+## 0.12.1 (2026-12-26)
 
+- Publish your clips and reels to YouTube from the app. Press Publish on a video, connect your
+  channel once in your browser, then fill in a title, a description and who can watch it. It starts
+  as private, and nothing is uploaded until you say so. Google may warn that it hasn't verified the
+  app yet.
 - Your clips and reels have a page of their own: Videos, next to Highlights. The newest are first,
   and you can show only vertical or wide ones, clips or reels, a weapon, a map, or what you haven't
   posted yet.

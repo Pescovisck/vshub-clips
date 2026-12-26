@@ -148,7 +148,7 @@ cargo test --lib
 npx "@tauri-apps/cli@^2" build # the installer, in target\release\bundle\nsis (needs Node)
 ```
 
-Publishing to YouTube is built but hidden until a build has a Google client id.
+Releases can publish to YouTube. A build of your own hides it until it has a Google client id.
 See [docs/youtube.md](docs/youtube.md).
 
 To work on the interface without Windows or the game, run
