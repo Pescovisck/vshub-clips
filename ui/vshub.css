@@ -451,3 +451,7 @@ body:has(#clips-page) #toast { right: auto; left: 24px; }
 /* ---------- settings ---------- */
 .sc-head { display: flex; align-items: baseline; gap: 14px; }
 .sc-head .ver { color: var(--muted); }
+
+/* Icons (icons.js). They follow the size and color of the text they sit next to. */
+.lu { flex: none; width: 1.2em; height: 1.2em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vertical-align: -.22em; }
+.lu.solid { fill: currentColor; }
