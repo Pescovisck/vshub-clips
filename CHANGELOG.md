@@ -5,13 +5,15 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
-## Unreleased
+## 0.10.0 (2026-12-25)
 
 - A match with a single round no longer repeats its numbers in a "Game" line under the Stats table.
 - Scoreboards show each player's club and ID (#1234) next to the name, on the match page and in
   Stats. The app now reads both from the scoreboard itself, by the shapes of its letters.
 - Revives, clubs and names were missing from matches where the scoreboard sat a little lower
   because five contracts were pinned next to it. They're read there too.
+- Older matches get weapons, revives, clubs and IDs too, if their video is still there. The app
+  goes through each video once, in the background, only while THE FINALS is closed.
 - "What cost you" is now called "What went wrong".
 
 ## 0.9.2 (2026-12-25)

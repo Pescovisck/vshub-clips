@@ -242,6 +242,11 @@ struct Engine {
     /// Reports waiting for post-match work, done one at a time while no game
     /// is in progress.
     post_queue: VecDeque<String>,
+    /// Older reports to fill in from their footage, once the others are done
+    /// and while THE FINALS is closed.
+    rewatch_queue: VecDeque<String>,
+    /// The work going on now is one of those.
+    rewatching: bool,
     post_busy: Arc<AtomicBool>,
     post_stop: Arc<AtomicBool>,
     post_rx: Receiver<(String, PostOutcome)>,
@@ -261,6 +266,8 @@ enum PostOutcome {
     Unchanged,
     /// Interrupted (a game started) or footage not ready: try again later.
     Retry,
+    /// The game started while a report was being filled in: once it closes.
+    Later,
 }
 
 impl Engine {
@@ -336,6 +343,8 @@ impl Engine {
             profile_warning,
             frames_total: Arc::new(AtomicU64::new(0)),
             post_queue: VecDeque::new(),
+            rewatch_queue: VecDeque::new(),
+            rewatching: false,
             post_busy: Arc::new(AtomicBool::new(false)),
             post_stop: Arc::new(AtomicBool::new(false)),
             post_rx,
@@ -366,6 +375,8 @@ impl Engine {
         for id in e.store.upgrade_sessions() {
             log::info!("report {id} rebuilt with the current logic");
         }
+        // What older versions didn't read, where the footage is still there.
+        e.rewatch_queue.extend(e.store.list_sessions().into_iter().filter(|s| crate::rewatch::pending(&e.store, s)).map(|s| s.id));
         // Re-check ranked games with the current cross-checks.
         for id in e.store.heal_ranked() {
             log::info!("ranked: healed RS for {id}");
@@ -816,6 +827,7 @@ impl Engine {
             match out {
                 PostOutcome::Updated => (self.on_event)(EngineEvent::SessionUpdated(id)),
                 PostOutcome::Unchanged => {}
+                PostOutcome::Later => self.rewatch_queue.push_front(id),
                 PostOutcome::Retry => {
                     let n = self.post_attempts.entry(id.clone()).or_insert(0);
                     *n += 1;
@@ -826,14 +838,17 @@ impl Engine {
             }
         }
         let in_game = self.manager.session.is_some();
-        self.post_stop.store(in_game, Ordering::Relaxed);
+        self.post_stop.store(in_game || (self.rewatching && self.game_running), Ordering::Relaxed);
         if in_game || self.post_busy.load(Ordering::Relaxed) || self.last_post_check.elapsed() < Duration::from_secs(5) {
             return;
         }
         self.last_post_check = Instant::now();
         // Not before the game's last chunk is attached and written.
         self.attach_recent_chunks();
-        let Some(id) = self.post_queue.pop_front() else { return };
+        let waiting = self.post_queue.pop_front();
+        self.rewatching = waiting.is_none();
+        let Some(id) = waiting.or_else(|| if self.game_running { None } else { self.rewatch_queue.pop_front() }) else { return };
+        let rewatching = self.rewatching;
         let root = self.store.root.clone();
         let (busy, stop, tx) = (self.post_busy.clone(), self.post_stop.clone(), self.post_tx.clone());
         busy.store(true, Ordering::Relaxed);
@@ -841,6 +856,21 @@ impl Engine {
             unsafe {
                 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
                 let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+            }
+            if rewatching {
+                let out = match Store::new(&root).map_err(anyhow::Error::from).and_then(|st| crate::rewatch::run(&st, &id, &|| stop.load(Ordering::Relaxed))) {
+                    Ok(Some(_)) => PostOutcome::Updated,
+                    Ok(None) => PostOutcome::Unchanged,
+                    // The game started: again later. Any other error would come back.
+                    Err(_) if stop.load(Ordering::Relaxed) => PostOutcome::Later,
+                    Err(e) => {
+                        log::warn!("rewatch {id}: {e:#}");
+                        PostOutcome::Unchanged
+                    }
+                };
+                let _ = tx.send((id, out));
+                busy.store(false, Ordering::Relaxed);
+                return;
             }
             let out = match Store::new(&root).map_err(anyhow::Error::from).and_then(|st| {
                 let s = st.load_session(&id)?;
