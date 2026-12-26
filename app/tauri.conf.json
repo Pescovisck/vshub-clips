@@ -39,6 +39,9 @@
       "icons/icon.ico",
       "icons/icon.png"
     ],
+    "resources": {
+      "music/": "music/"
+    },
     "publisher": "Versus Hub",
     "shortDescription": "Clips, replays and match reports for THE FINALS",
     "windows": {

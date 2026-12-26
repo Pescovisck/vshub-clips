@@ -1,0 +1,6 @@
+[
+  { "mood": "Fast and intense", "songs": ["Slipstream.ogg", "Never Miss.ogg", "Waterfall.ogg", "Gremlins.ogg"] },
+  { "mood": "Dark and heavy", "songs": ["Crushing It.ogg", "The Walking Dunes.ogg", "Forbidden Luxuries.ogg", "Cloak of Darkness.ogg"] },
+  { "mood": "Upbeat and fun", "songs": ["Sugar Rush.ogg", "Have a Great Summer.ogg", "Schmoovin.ogg", "Vacation Day.ogg", "Loose Screws.ogg", "Hypnotize Me.ogg"] },
+  { "mood": "Laid-back", "songs": ["Distant Skyline.ogg", "Do You Remember.ogg", "Sol.ogg", "Washboard Blues.ogg"] }
+]
