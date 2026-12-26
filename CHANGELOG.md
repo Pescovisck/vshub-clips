@@ -28,6 +28,8 @@ and 1.0.0 is the first public release.
 - Opening the scoreboard while you're down no longer adds a second death.
 - Team lists no longer show half a name as an extra player.
 - A kill feed row read twice, once with the wrong name in front, counts as one elimination.
+- Videos made without the graphics card keep every frame, at its own time. Windows evened out the
+  frames on the way, which lost some and showed others twice.
 
 ## 0.10.0 (2026-12-25)
 

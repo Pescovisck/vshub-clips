@@ -575,6 +575,10 @@ impl Picture {
             t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_ARGB32)?;
             r.SetCurrentMediaType(VIDEO, None, &t).context("the video can't be decoded")?;
+            if card.manager.is_none() {
+                let ex = r.cast::<IMFSourceReaderEx>()?;
+                keep_times(|i, t| ex.GetTransformForStream(VIDEO, i, None, t));
+            }
             let size = Self::read_size(&r)?;
             Ok(Self { r, size, rate })
         }
@@ -609,6 +613,20 @@ impl Picture {
                 }
             }
         }
+    }
+}
+
+/// Without a graphics card, Windows converts pictures with a step that also
+/// evens out their times: it drops and repeats frames to come to the average
+/// rate. Tells every step of a stream to leave the times alone.
+unsafe fn keep_times(step: impl Fn(u32, *mut Option<IMFTransform>) -> windows::core::Result<()>) {
+    for i in 0.. {
+        let mut t = None;
+        if step(i, &mut t).is_err() {
+            break;
+        }
+        let set = t.and_then(|t: IMFTransform| unsafe { t.GetAttributes() }.ok()).map(|a| unsafe { a.SetUINT32(&MF_XVP_DISABLE_FRC, 1) });
+        log::debug!("step {i}: {set:?}");
     }
 }
 
@@ -867,6 +885,10 @@ impl Output {
             // Reordered frames made playback stutter in the app.
             enc.SetUINT32(&CODECAPI_AVEncMPVDefaultBPictureCount, 0)?;
             w.SetInputMediaType(video, &input, &enc).context("the encoder doesn't take this size")?;
+            if card.manager.is_none() {
+                let ex = w.cast::<IMFSinkWriterEx>()?;
+                keep_times(|i, t| ex.GetTransformForStream(video, i, None, t));
+            }
             let sound = if sound {
                 let aac = MFCreateMediaType()?;
                 aac.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
@@ -907,8 +929,7 @@ impl Output {
     }
 
     /// Holds back until the encoder has caught up. It goes by what is waiting:
-    /// Windows' software encoder leaves frames out when they come faster than
-    /// the rate it was told, and never counts those as processed.
+    /// frames a step on the way leaves out are never counted as processed.
     unsafe fn wait(&self, scene: &Scene) -> Result<()> {
         unsafe {
             let most = QUEUE * scene.width as u64 * scene.height as u64 * 4;
@@ -1178,6 +1199,8 @@ fn make(hardware: bool, shots: &[Shot], joins: &[usize], pictures: &[Image], mus
                     }
                     _ => card.draw(now.scene),
                 }
+                // A pause at the end of a clip can last longer than the clip.
+                let dur = if card.manager.is_none() { dur.min(end - t) } else { dur };
                 out.picture(&card, now.scene, t, dur)?;
                 drawn += 1;
                 out.sound_to(&mut now.sound, coming.as_mut().zip(join).map(|(n, (j, start, _))| (&mut n.sound, start, j.len)), ahead)?;
@@ -1263,6 +1286,17 @@ mod tests {
             let d = difference(&got, (0, 0), &want, (0, 0), (320, 180));
             assert!(d < 6.0, "at {ms} ms the picture is {d:.1} off");
         }
+        let _ = std::fs::remove_file(&out);
+    }
+
+    #[test]
+    fn a_pause_in_the_recording_costs_no_frames() {
+        // 60 frames a second with a missing frame and a longer pause.
+        let uneven = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests-media/uneven.mp4");
+        let out = soft("uneven", &[Part { path: uneven, from_ms: 0, to_ms: None }], &Scene::plain(320, 180), &[]);
+        let h = crate::health::check_file(&out);
+        assert_eq!((h.error.clone(), h.video_frames, h.duplicates, h.gaps), (None, 120, 0, 2), "{h:?}");
+        assert!((h.max_gap_ms - 116.7).abs() < 5.0, "{h:?}");
         let _ = std::fs::remove_file(&out);
     }
 
