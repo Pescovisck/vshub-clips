@@ -49,7 +49,7 @@ The app is in early development. Version 1.0.0 will be the first full release.
 - K/D, win rate, elims and revives over time.
 - Your record by map, mode, build, weapon, teammate and opponent. Every number
   opens the matches behind it.
-- Your rank and rank score after each ranked match.
+- Your rank and rank score after each ranked match, and how they change over time.
 
 The pictures on this page show sample data.
 
@@ -94,7 +94,7 @@ laughs and shouts happens on your PC too, and only the times are kept.
 
 The app goes online to look for new versions on GitHub, which you can turn off,
 and to download the public leaderboard when it compares your rank score with the
-Top 500. Neither sends anything about you or your matches. What the app learns from
+Top 500 and saves your own score from it. Neither sends anything about you or your matches. What the app learns from
 your answers is kept in `taught.json` in the recordings folder.
 
 ## Where your files are

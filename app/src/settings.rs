@@ -99,7 +99,8 @@ pub struct Settings {
     pub chunk_seconds: u32,
     pub close_to_tray: bool,
     /// In Diamond 1, compare your RS with the public leaderboard to show your
-    /// Top 500 position (no personal data is sent).
+    /// Top 500 position, and save your own score from it (no personal data is
+    /// sent).
     pub top500: bool,
     /// Jumping to an event (feed, timeline, Prev/Next) starts playback this
     /// many seconds before it.

@@ -5,6 +5,15 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## Unreleased
+
+- Your rank over time, on Stats under Rank: pick the last 7 days, 30 days or everything, and see how
+  much your rank score changed, your highest, your average a match and your first places. Click a point
+  on the graph to open its match.
+- In Diamond 1 and above, your own score on the public leaderboard is saved whenever the app compares
+  you with the Top 500, and fills in the graph where no match was recorded. It needs your in-game name
+  with its number, like Name#1234.
+
 ## 0.13.0 (2026-12-26)
 
 - Highlights from recordings you already have: on Highlights, open "Old recordings" and add a folder

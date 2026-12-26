@@ -66,12 +66,35 @@ const signed = (v) => (v > 0 ? "+" : v < 0 ? "−" : "±") + fmt(Math.abs(v));
 // RS after a ranked game, where known.
 const rsAfter = (e) => e?.rs_after ?? (e?.rs_before != null && e?.total != null ? e.rs_before + e.total : null);
 async function loadRanked() {
-  try { state.ranked = (await invoke("ranked_history")) || []; } catch { state.ranked = []; }
+  const ask = async (cmd) => { try { return (await invoke(cmd)) || []; } catch { return []; } };
+  [state.ranked, state.board] = await Promise.all([ask("ranked_history"), ask("leaderboard_points")]);
   return state.ranked;
 }
+// Your RS over time, oldest first: after each ranked game, and as seen on the
+// public leaderboard. The leaderboard runs a while behind, so where it says
+// what a game already did (or still shows the score before it) it adds its
+// place to that point; only a score no game explains gets a point of its own.
+const BOARD_LAG_MS = 2 * 3600e3;
+function rankPoints() {
+  const ended = (e) => e.ended_ms ?? e.started_ms;
+  const pts = (state.ranked || []).map((e) => ({ e, at: ended(e), v: rsAfter(e) })).filter((p) => p.v != null);
+  for (const b of state.board || []) {
+    let i = pts.findLastIndex((p) => p.at <= b.at_ms);
+    const same = (p) => p && Math.abs(p.v - b.score) <= 1;
+    if (!same(pts[i]) && b.at_ms - pts[i]?.at < BOARD_LAG_MS) {
+      const before = pts.slice(0, i).findLastIndex((p) => pts[i].at - p.at < DAY_MS && same(p));
+      if (before >= 0) i = before;
+      else if (Math.abs((pts[i].e?.rs_before ?? NaN) - b.score) <= 1) continue; // the score going in
+    }
+    if (same(pts[i])) pts[i].place = b.place;
+    else pts.splice(i + 1, 0, { e: null, at: b.at_ms, v: b.score, place: b.place });
+  }
+  return pts;
+}
 function currentRs() {
-  const h = state.ranked || [];
-  for (let i = h.length - 1; i >= 0; i--) { const v = rsAfter(h[i]) ?? h[i].rs_before; if (v != null) return v; }
+  const last = rankPoints().at(-1), h = state.ranked || [];
+  if (last) return last.v;
+  for (let i = h.length - 1; i >= 0; i--) if (h[i].rs_before != null) return h[i].rs_before;
   return null;
 }
 // Top 500: in Diamond 1, compare your RS with the public leaderboard (only the
@@ -112,9 +135,18 @@ async function top500(rs) {
     if (!data) return null;
     localStorage.setItem("fr.lbseason", String(season));
     const scores = data.data.map((x) => x.rankScore).sort((a, b) => b - a);
+    await saveOwnScore(data.data, season);
     sessionStorage.setItem(key, JSON.stringify({ at: Date.now(), scores, season }));
     return place(scores, season);
   } catch { return null; }
+}
+// Your own row on it, kept for the graph: it's exact, and there's no history to
+// download. Names repeat without their number, so it needs that.
+async function saveOwnScore(rows, season) {
+  const me = ((await getSettingsCached()).player_name || "").trim().toLowerCase();
+  const row = /.#\d+$/.test(me) && rows.find((x) => x.name?.trim().toLowerCase() === me);
+  if (!Number.isInteger(row?.rank) || !Number.isInteger(row.rankScore)) return;
+  try { state.board = await invoke("save_leaderboard_point", { season, place: row.rank, score: row.rankScore }); } catch {}
 }
 async function getSettingsCached() { if (!state.settingsCache) state.settingsCache = await invoke("get_settings"); return state.settingsCache; }
 
@@ -2103,157 +2135,6 @@ function drawStats() {
 }
 
 // ------------------------------------------------------------- settings
-// ------------------------------------------------------------- ranked dashboard
-async function renderRanked() {
-  const app = $("#app");
-  const slow = setTimeout(() => setPage(`<div class="page stack"><div class="empty">Loading…</div></div>`), 400);
-  const hist = await loadRanked();
-  clearTimeout(slow);
-  const rs = currentRs();
-  if (rs == null) {
-    setPage(`<div class="page wide">${statCuts("rank")}<h1>Your rank</h1><div class="empty">No ranked matches yet.</div></div>`);
-    return;
-  }
-  const pts = hist.map((e) => ({ e, v: rsAfter(e) })).filter((p) => p.v != null);
-  const draw = (top) => {
-    const first = !app.querySelector(".ranked-page");
-    const pageCap = first && app.firstElementChild ? Motion.capture(app) : null, was = document.querySelector("main").scrollTop;
-    teardownReport();
-    app.innerHTML = `<div class="page wide stack ranked-page">${statCuts("rank")}
-      <h1>Your rank</h1>
-      <div class="panel rank-hero">${rankWidget(rs, { top, size: "big" })}</div>
-      <div class="panel"><div class="row rchart-head"><h2>Rank score</h2><span class="spacer"></span>
-        <div class="seg small" id="rs-scale" role="radiogroup" aria-label="Graph scale">${[["fit", "Fit"], ["full", "Full ladder"]].map(([k, l]) => `<button type="button" data-k="${k}" role="radio" aria-checked="${(k === "full") === viewPrefs.get("rsFull")}" class="${(k === "full") === viewPrefs.get("rsFull") ? "active" : ""}">${l}</button>`).join("")}</div></div>
-        <div class="rchart" id="rchart"></div></div>
-      <div class="panel"><h2>Ranked matches</h2>
-        <table class="stats rtable"><thead><tr><th>When</th><th>Map</th><th>Placement</th><th>Change</th><th>Rank score</th></tr></thead><tbody>
-        ${[...hist].reverse().map((e) => { const w = when(e.started_ms); const a = rsAfter(e); const cls = (e.total ?? 0) >= 0 ? "up" : "down";
-          return `<tr class="${e.has_report ? "link" : ""}" data-id="${esc(e.id)}"><td>${w.day}, ${w.time}</td><td>${esc(e.map || "Unknown map")}</td><td>${e.placement ? `<span class="badge place ${e.placement === 1 ? "first" : ""}">${placeShort(e.placement)}</span>` : "—"}</td>
-            <td>${e.total != null ? `<span class="rs ${cls}" title="${e.base != null ? `Base ${signed(e.base)}` : ""}${e.perf_bonus != null ? ` · Performance ${signed(e.perf_bonus)}` : ""}">${signed(e.total)}</span>` : "—"}</td>
-            <td>${a != null ? `${fmt(a)} <span class="note">${esc(rankNameAt(a, top))}</span>` : "—"}</td></tr>`; }).join("")}
-        </tbody></table></div></div>`;
-    if (first) { document.querySelector("main").scrollTop = 0; if (pageCap) Motion.crossfade(pageCap, { opaque: true }); else Motion.enter(app.firstElementChild); }
-    $$(".rtable tr.link").forEach((tr) => (tr.onclick = () => (location.hash = "#/game/" + encodeURIComponent(tr.dataset.id))));
-    drawRankChart($("#rchart"), pts, top);
-    $$("#rs-scale button").forEach((b) => (b.onclick = () => {
-      viewPrefs.set("rsFull", b.dataset.k === "full");
-      $$("#rs-scale button").forEach((x) => { x.classList.toggle("active", x === b); x.setAttribute("aria-checked", String(x === b)); });
-      { const cap = Motion.capture("#rchart"); drawRankChart($("#rchart"), pts, top); Motion.crossfade(cap); }
-    }));
-  };
-  draw(null);
-  if (rs >= 19 * DIV) { const top = await top500(rs); if (top && $(".ranked-page")) draw(top); }
-}
-
-// RS over ranked games: one series, so no legend. Left axis: rank score on
-// round steps; right edge: division boundaries. "Fit" zooms to the games,
-// "Full" shows the whole ladder from 0. Solid line where one game led
-// straight into the next; dotted where RS changed between recorded games;
-// hollow points where the RS after a game was worked out, not read.
-function drawRankChart(el, pts, top = null) {
-  if (!el) return;
-  if (pts.length < 2) { el.innerHTML = `<div class="empty" style="border:0">The graph appears after two ranked games.</div>`; return; }
-  const full = viewPrefs.get("rsFull");
-  const W = Math.max(480, el.clientWidth), H = 300, L = 58, R = 84, T = 14, B = 30;
-  const vs = pts.map((p) => p.v);
-  const dataLo = Math.min(...vs), dataHi = Math.max(...vs);
-  // Round steps for the left axis, about five of them.
-  const niceStep = (span) => [100, 250, 500, 1000, 2500, 5000, 10000].find((s) => span / s <= 6) || 10000;
-  let lo, hi, step;
-  if (full) {
-    lo = 0; hi = Math.max(20 * DIV, Math.ceil(dataHi / DIV) * DIV); step = 5000;
-  } else {
-    const pad = Math.max(150, (dataHi - dataLo) * 0.12);
-    step = niceStep(dataHi - dataLo + 2 * pad);
-    lo = Math.max(0, Math.floor((dataLo - pad) / step) * step);
-    hi = Math.ceil((dataHi + pad) / step) * step;
-  }
-  const x = (i) => L + (i * (W - L - R)) / (pts.length - 1);
-  const y = (v) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
-  const px = (n) => n.toFixed(1);
-
-  // Tier bands (Bronze, Silver, ...) as faint alternating backgrounds.
-  let bands = "";
-  for (let t = 0; t < 5; t++) {
-    const a = t * 4 * DIV, b = (t + 1) * 4 * DIV;
-    if (b <= lo || a >= hi || t % 2 === 0) continue;
-    bands += `<rect x="${L}" width="${W - L - R}" y="${px(y(Math.min(b, hi)))}" height="${px(y(Math.max(a, lo)) - y(Math.min(b, hi)))}" class="band"/>`;
-  }
-  // Left axis: round rank-score steps.
-  let axis = "";
-  for (let v = lo; v <= hi + 1; v += step) {
-    axis += `<line x1="${L}" x2="${W - R}" y1="${px(y(v))}" y2="${px(y(v))}" class="g"/><text x="${L - 8}" y="${px(y(v) + 4)}" class="gl" text-anchor="end">${fmt(v)}</text>`;
-  }
-  // Right edge: division boundaries, labelled where there's room.
-  let divs = "";
-  const room = (H - T - B) / ((hi - lo) / DIV);
-  // Diamond 1 has no upper division: above it only the live Ruby cutoff.
-  for (let d = Math.ceil(lo / DIV) * DIV; d < hi && d <= 19 * DIV; d += DIV) {
-    const r = rankAt(d), tierStart = r.div === 4;
-    if (!tierStart && room < 14) continue;
-    divs += `<line x1="${W - R}" x2="${W - R + 6}" y1="${px(y(d))}" y2="${px(y(d))}" class="tick"/><line x1="${L}" x2="${W - R}" y1="${px(y(d))}" y2="${px(y(d))}" class="${tierStart ? "dv major" : "dv"}"/><text x="${W - R + 10}" y="${px(y(d) + 4)}" class="gl dl">${esc(r.name)}</text>`;
-  }
-  if (top?.cutoff != null && top.cutoff > lo && top.cutoff < hi) {
-    const c = top.cutoff;
-    divs += `<line x1="${W - R}" x2="${W - R + 6}" y1="${px(y(c))}" y2="${px(y(c))}" class="tick"/><line x1="${L}" x2="${W - R}" y1="${px(y(c))}" y2="${px(y(c))}" class="dv major"/><text x="${W - R + 10}" y="${px(y(c) + 4)}" class="gl dl"><title>Top 500 cutoff, ${fmt(c)} RS</title>Ruby</text>`;
-  }
-  // The line: one segment per pair of games.
-  const before = (p) => p.e.rs_before;
-  let segs = "";
-  for (let i = 1; i < pts.length; i++) {
-    const a = pts[i - 1], b = pts[i];
-    const joined = before(b) == null || Math.abs(before(b) - a.v) <= 1;
-    const cls = b.v >= a.v ? "up" : "down";
-    segs += `<line x1="${px(x(i - 1))}" y1="${px(y(a.v))}" x2="${px(x(i))}" y2="${px(y(b.v))}" class="ln ${cls} ${joined ? "" : "gap"}"/>`;
-  }
-  // Filled area under the line (fades out, so a zoomed axis doesn't read as magnitude).
-  const area = `M${px(x(0))},${px(y(pts[0].v))}` + pts.slice(1).map((p, i) => `L${px(x(i + 1))},${px(y(p.v))}`).join("") + `L${px(x(pts.length - 1))},${px(H - B)}L${px(x(0))},${px(H - B)}Z`;
-  // Where you are now.
-  const now = pts[pts.length - 1].v;
-  const nowLine = `<line x1="${L}" x2="${W - R}" y1="${px(y(now))}" y2="${px(y(now))}" class="now"/>`;
-  const dots = pts.map((p, i) => {
-    const gain = (p.e.total ?? 0) >= 0;
-    const read = p.e.rs_after != null;
-    return `<circle cx="${px(x(i))}" cy="${px(y(p.v))}" r="4" class="pt ${gain ? "up" : "down"} ${read ? "" : "est"}"/>`;
-  }).join("");
-  // Bottom axis: dates, first, last and a few between.
-  const every = Math.max(1, Math.ceil(pts.length / 6));
-  let xl = `<line x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}" class="axis"/>`;
-  let lastLbl = "";
-  pts.forEach((p, i) => {
-    if (i % every === 0 || i === pts.length - 1) {
-      const lbl = new Date(p.e.started_ms).toLocaleDateString(undefined, { day: "numeric", month: "short" });
-      xl += `<line x1="${px(x(i))}" x2="${px(x(i))}" y1="${H - B}" y2="${H - B + 4}" class="tick"/>`;
-      if (lbl !== lastLbl) xl += `<text x="${px(x(i))}" y="${H - 9}" class="gl" text-anchor="${i === pts.length - 1 ? "end" : i === 0 ? "start" : "middle"}">${lbl}</text>`;
-      lastLbl = lbl;
-    }
-  });
-  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" class="rsvg" role="img" aria-label="Rank score after each ranked game">
-    <defs><linearGradient id="rsfill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--rs-gain)" stop-opacity="${full ? 0.22 : 0.16}"/><stop offset="1" stop-color="var(--rs-gain)" stop-opacity="0"/></linearGradient></defs>
-    ${bands}${axis}${divs}<path d="${area}" fill="url(#rsfill)"/>${nowLine}${segs}${dots}${xl}
-    <line class="xh" y1="${T}" y2="${H - B}" x1="0" x2="0" visibility="hidden"/><circle class="hp" r="6" visibility="hidden"/></svg><div class="rtip" hidden></div>`;
-  const svg = el.querySelector("svg"), tip = el.querySelector(".rtip"), xh = svg.querySelector(".xh"), hp = svg.querySelector(".hp");
-  svg.onmousemove = (ev) => {
-    const bx = svg.getBoundingClientRect(); const mx = ((ev.clientX - bx.left) / bx.width) * W;
-    let best = 0; pts.forEach((p, i) => { if (Math.abs(x(i) - mx) < Math.abs(x(best) - mx)) best = i; });
-    const p = pts[best], cx = x(best), cy = y(p.v);
-    xh.setAttribute("x1", cx); xh.setAttribute("x2", cx); xh.setAttribute("visibility", "visible");
-    hp.setAttribute("cx", cx); hp.setAttribute("cy", cy); hp.setAttribute("visibility", "visible");
-    const w = when(p.e.started_ms);
-    const prev = best > 0 ? pts[best - 1].v : null;
-    const between = prev != null && p.e.rs_before != null && Math.abs(p.e.rs_before - prev) > 1 ? `<br><span class="note">${signed(p.e.rs_before - prev)} between games</span>` : "";
-    tip.innerHTML = `<b>${fmt(p.v)} RS</b> <span class="note">${esc(rankNameAt(p.v, top))}${p.e.rs_after == null ? " · worked out" : ""}</span><br>${w.day}, ${w.time}<br>${esc(p.e.map || "Unknown map")}${p.e.placement ? ` · ${placeShort(p.e.placement)}` : ""}${p.e.total != null ? ` · <span class="rs ${p.e.total >= 0 ? "up" : "down"}">${signed(p.e.total)}</span>` : ""}${between}`;
-    tip.hidden = false;
-    const left = (cx / W) * bx.width;
-    tip.style.left = Math.min(bx.width - tip.offsetWidth - 4, Math.max(4, left + 12)) + "px";
-    tip.style.top = Math.max(4, (cy / H) * bx.height - tip.offsetHeight - 10) + "px";
-  };
-  svg.onmouseleave = () => { tip.hidden = true; xh.setAttribute("visibility", "hidden"); hp.setAttribute("visibility", "hidden"); };
-  svg.onclick = () => { const vis = !tip.hidden; if (vis) { /* nearest point's game */ } };
-  clearTimeout(drawRankChart._t);
-  window.onresize = () => { clearTimeout(drawRankChart._t); drawRankChart._t = setTimeout(() => { if (document.body.contains(el)) drawRankChart(el, pts); }, 150); };
-}
-
 // The default device, the microphones present, and the chosen one even while
 // it's unplugged (by the name it had when chosen).
 function micOptions(list, chosen, chosenName) {
@@ -2303,7 +2184,7 @@ async function renderSettings() {
       ${row(key("Recordings folder", "", "f-dir"), `<input id="f-dir" type="text" value="${esc(s.recordings_dir)}"/><button class="btn" id="open-dir">${ico("folder-open")}Open</button>`)}
     </div>`),
     sec("reports", "file-text", "Reports", `<div class="slist">
-      ${row(key("Top 500", "Diamond 1 RS vs. public leaderboard"), sw("f-top500", s.top500 !== false, "Top 500"))}
+      ${row(key("Top 500", "In Diamond 1, compares you with the public leaderboard and saves your score from it"), sw("f-top500", s.top500 !== false, "Top 500"))}
       ${row(key("Jump lead-in", "", "f-lead"), `<input id="f-lead" class="num-in" type="number" min="0" max="30" step="1" value="${s.lead_in_s ?? 5}"/><span class="unit">s</span>`)}
       ${row(`<span class="k">Learned from your answers<small id="taught-n"></small></span>`, `<button class="btn small ghost" id="taught-x" hidden></button>`)}
       ${row(key("Diagnostics captures", "Screenshots and text-recognition logs"), sw("f-diag", s.diagnostics, "Diagnostics captures"))}
@@ -2704,6 +2585,9 @@ var MockBackend = (() => {
     seq.forEach((p, i) => { const t = [1200, 800, -100, -400][p - 1] + (p <= 2 ? 30 + (i * 37) % 90 : 0); history.push({ id: "h" + i, started_ms: s0 - (seq.length - i) * 5 * 3600e3, map: ["Monaco", "Kyoto 1568", "Seoul", "Galaxy Estates", "Las Vegas"][i % 5], mode: "Ranked", placement: p, rs_before: v, total: t, base: [1200, 800, -100, -400][p - 1], perf_bonus: p <= 2 ? t - [1200, 800, -100, -400][p - 1] : null, rs_after: v + t, has_report: false }); v += t; });
     const last = history[history.length - 1].rs_after; session.ranked.rs_before = last; session.ranked.rs_after = last + session.ranked.total;
     history.push({ id: session.id, started_ms: s0, map: "Monaco", mode: "Ranked", placement: 2, rs_before: last, total: session.ranked.total, base: 800, perf_bonus: 45, rs_after: last + session.ranked.total, has_report: true }); }
+  const mockBoard = !new URLSearchParams(location.search).has("board") ? [] : [
+    { at_ms: history[6].started_ms + 3600e3, season: 12, place: 9120, score: history[6].rs_after },
+    { at_ms: history[12].started_ms + 4 * 3600e3, season: 12, place: 8655, score: history[12].rs_after + 640 }];
   session.map = "Monaco";
   const summaries = [{ id: session.id, started_ms: s0, ended_ms: session.ended_ms, mode: "Ranked", tournament: true, result: "out", matches: 2, totals: session.totals, footage_deleted: false, footage_bytes: 7.3e8, ranked: session.ranked, map: "Nozomi Citadel" },
     { id: "2026-11-26_10-55-00", started_ms: s0 - 0.6 * 3600e3, ended_ms: s0 - 0.6 * 3600e3 + 24 * 60e3, mode: "Ranked", private: true, tournament: true, result: "victory", matches: 2, totals: st(11, 5, 4, 2, true, 30000), footage_deleted: false, footage_bytes: 6.4e8, map: "Monaco" },
@@ -2817,6 +2701,9 @@ var MockBackend = (() => {
         case "rename_clip": { const c = mockClips.find((x) => x.path === args.path); c.title = args.title; return c.path; }
         case "delete_clip": mockClips.splice(mockClips.findIndex((x) => x.path === args.path), 1); return null;
         case "list_sessions": return summaries;
+        // Dev hook: ?board = scores saved from the leaderboard
+        case "leaderboard_points": return mockBoard;
+        case "save_leaderboard_point": mockBoard.push({ at_ms: Date.now(), season: args.season, place: args.place, score: args.score }); return mockBoard;
         case "ranked_history": return new URLSearchParams(location.search).has("norank") ? [] : history;
         // Dev hook: ?old = a folder of old recordings, being read
         case "old_recordings": return structuredClone(mockOld);
