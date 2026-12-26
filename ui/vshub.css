@@ -437,6 +437,8 @@ body:has(#clips-page) #toast { right: auto; left: 24px; }
 .cn-b .switch { display: flex; margin: 18px 0; padding: 0; } .cn-b .switch input:checked { background: var(--pick); }
 
 /* ---------- publishing to YouTube ---------- */
+.cn-yt { display: inline-flex; gap: 8px; } .cn-yt[hidden] { display: none; }
+.cn-menu { position: fixed; inset: auto; margin: 0; padding: 6px; background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 2px; box-shadow: 0 8px 24px rgba(0,0,0,.45); }
 .yt .cn-b { flex-basis: 360px; }
 .yt .cn-b form { display: block; }
 .yt .cn-b label, .yt .cn-b h3 { display: block; margin: 14px 0 6px; font-size: 14px; font-weight: 700; }

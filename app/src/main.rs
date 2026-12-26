@@ -1166,6 +1166,7 @@ fn youtube_stop(state: State<AppState>) {
 fn youtube_open(page: String, id: Option<String>) -> Result<(), String> {
     match page.as_str() {
         "video" => open_page(&youtube::video_url(&id.unwrap_or_default()).ok_or("not a video")?),
+        "studio" => open_page("https://studio.youtube.com/"),
         "terms" => open_page("https://www.youtube.com/t/terms"),
         "google-privacy" => open_page("https://policies.google.com/privacy"),
         "access" => open_page("https://security.google.com/settings/security/permissions"),

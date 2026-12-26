@@ -17,6 +17,9 @@ and 1.0.0 is the first public release.
 - Your videos are only read. The app never changes, moves or deletes them, and they stay out of your
   matches and stats.
 - The kill feed of older seasons, which was drawn at an angle, can be read too, with its weapons.
+- Once a video is on YouTube, its button becomes "View on YouTube" and opens it there. Publishing
+  it again is in the "..." menu and asks first. While a video goes up, the button shows how far
+  it is.
 
 ## 0.12.1 (2026-12-26)
 
