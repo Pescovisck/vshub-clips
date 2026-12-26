@@ -543,7 +543,7 @@ fn cmd_capture_test(args: &[String]) -> Result<()> {
     let cpu0 = process_cpu_100ns();
     let wall0 = Instant::now();
     let audio_stop = Arc::new(AtomicBool::new(false));
-    let audio_thread = audio::spawn(audio_tx, audio_stop.clone(), Arc::new(parking_lot::Mutex::new(mic.clone().map(|device| audio::MicSetup { device, volume: 100 }))));
+    let audio_thread = audio::spawn(audio_tx, audio_stop.clone(), Arc::new(parking_lot::Mutex::new(mic.clone().map(|device| audio::MicSetup { device, volume: 100 }))), None);
     let fps = quality.preset().fps as u64;
     let cs = Settings::new(
         Window::from_raw_hwnd(hwnd.0),
@@ -849,6 +849,30 @@ fn cmd_health(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Draws `clips` (file, from ms, to ms, and again) into one video.
+fn draw(edit: &str, out: &str, clips: &[String], transitions: bool, music: Option<&finals_core::music::Track>) -> Result<()> {
+    use base64::Engine;
+    #[derive(serde::Deserialize)]
+    struct Edit {
+        scene: finals_core::scene::Scene,
+        pictures: Vec<String>,
+    }
+    let e: Edit = serde_json::from_str(&std::fs::read_to_string(edit)?)?;
+    let pictures = e.pictures.iter().map(|p| finals_core::render::picture(&base64::engine::general_purpose::STANDARD.decode(p)?)).collect::<Result<Vec<_>>>()?;
+    let shots = clips
+        .chunks(3)
+        .map(|c| {
+            let [video, from, to] = c else { anyhow::bail!("each clip is <video.mp4> <from ms> <to ms>") };
+            Ok((finals_core::export::Part { path: video.into(), from_ms: from.parse()?, to_ms: Some(to.parse()?) }, &e.scene))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let joins: Vec<usize> = if transitions { (1..shots.len()).collect() } else { Vec::new() };
+    let t = Instant::now();
+    finals_core::render::render(&shots, &joins, &pictures, music, out.as_ref(), &mut |_| {}, &|| false)?;
+    println!("made in {:.1} s: {:?}", t.elapsed().as_secs_f32(), finals_core::health::check_file(out.as_ref()));
+    Ok(())
+}
+
 fn main() -> Result<()> {
     finals_core::logging::init(None);
     unsafe {
@@ -1065,6 +1089,22 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        // sounds <file> ...: when someone laughs or shouts in a video or a sound file. The
+        // app itself hears only the microphone; in a recording the game is in it too.
+        Some("sounds") => {
+            let model = finals_core::voice::Model::load();
+            for f in args.get(2..).filter(|f| !f.is_empty()).context("sounds <file> ...")? {
+                let t = std::time::Instant::now();
+                let (mut l, mut found) = (finals_core::voice::Listener::new(|s: &[f32]| model.hear(s)), Vec::new());
+                finals_core::render::listen(Path::new(f), |ms, frames| found.extend(l.put(ms, frames)))?;
+                found.extend(l.finish());
+                println!("{f}: usual voice {:?} dBFS, {} found in {:.1}s", l.usual(), found.len(), t.elapsed().as_secs_f32());
+                for r in found {
+                    println!("  {:?} {}:{:04.1} for {:.1}s, {:.2}", r.kind, r.start_ms / 60_000, (r.start_ms % 60_000) as f32 / 1000.0, (r.end_ms - r.start_ms) as f32 / 1000.0, r.strength);
+                }
+            }
+            Ok(())
+        }
         // moments <root>: the best moments of every saved game.
         Some("moments") => {
             let store = finals_core::store::Store::new(Path::new(args.get(2).context("moments <root>")?))?;
@@ -1078,23 +1118,40 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        // costs <root>: what cost you each match of every saved game.
+        Some("costs") => {
+            let store = finals_core::store::Store::new(Path::new(args.get(2).context("costs <root>")?))?;
+            for s in store.list_sessions() {
+                println!("{} {}", s.id, s.mode.as_deref().unwrap_or("?"));
+                let costs = finals_core::costs::costs(&s);
+                for (i, m) in s.matches.iter().enumerate() {
+                    println!("  {} {:?}, {} deaths, {} wipes", m.label, m.end_kind, m.stats.deaths, m.lobby.teams.iter().find(|t| t.own).map_or(0, |t| t.wipes));
+                    let clock = |t: i64| format!("{}:{:02}", (t - m.started_ms) / 60_000, (t - m.started_ms) / 1000 % 60);
+                    for c in costs.iter().filter(|c| c.round == i) {
+                        println!("    {:3} {:?} x{}{}{} in {:.0}s, {} elims, at {}", c.score, c.kind, c.count, if c.all { " (all)" } else { "" }, if c.late { " late" } else { "" }, c.span_ms as f32 / 1000.0, c.elims, c.at.iter().map(|t| clock(*t)).collect::<Vec<_>>().join(" "));
+                    }
+                }
+            }
+            Ok(())
+        }
         Some("edit") => {
             // edit <video.mp4> <from ms> <to ms> <edit.json> <out.mp4>: an edited clip, as the
             // interface asks for it (see devtest/edit-quick-cash.json).
-            use base64::Engine;
-            #[derive(serde::Deserialize)]
-            struct Edit {
-                scene: finals_core::scene::Scene,
-                pictures: Vec<String>,
-            }
             let [_, _, video, from, to, edit, out] = args.as_slice() else { anyhow::bail!("usage: edit <video.mp4> <from ms> <to ms> <edit.json> <out.mp4>") };
-            let e: Edit = serde_json::from_str(&std::fs::read_to_string(edit)?)?;
-            let pictures = e.pictures.iter().map(|p| finals_core::render::picture(&base64::engine::general_purpose::STANDARD.decode(p)?)).collect::<Result<Vec<_>>>()?;
-            let part = finals_core::export::Part { path: video.into(), from_ms: from.parse()?, to_ms: Some(to.parse()?) };
-            let t = Instant::now();
-            finals_core::render::render(&[(part, &e.scene)], &pictures, out.as_ref(), &mut |_| {}, &|| false)?;
-            println!("made in {:.1} s: {:?}", t.elapsed().as_secs_f32(), finals_core::health::check_file(out.as_ref()));
-            Ok(())
+            draw(edit, out, &[video.clone(), from.clone(), to.clone()], false, None)
+        }
+        // reel <edit.json> <out.mp4> [--cuts] [--music=<file>,<from ms>,<balance 0..1>] <video.mp4>
+        // <from ms> <to ms> ...: several, with transitions between them, or plain cuts.
+        Some("reel") => {
+            let cuts = args.iter().any(|a| a == "--cuts");
+            let music = args.iter().find_map(|a| a.strip_prefix("--music=")).map(|m| {
+                let mut it = m.rsplitn(3, ',');
+                let (Some(balance), Some(from), Some(path)) = (it.next(), it.next(), it.next()) else { anyhow::bail!("--music=<file>,<from ms>,<balance 0..1>") };
+                Ok(finals_core::music::Track { path: path.into(), from_ms: from.parse()?, balance: balance.parse()? })
+            }).transpose()?;
+            let args: Vec<String> = args.iter().filter(|a| *a != "--cuts" && !a.starts_with("--music=")).cloned().collect();
+            let [_, _, edit, out, clips @ ..] = args.as_slice() else { anyhow::bail!("usage: reel <edit.json> <out.mp4> [--cuts] [--music=<file>,<from ms>,<balance>] <video.mp4> <from ms> <to ms> ...") };
+            draw(edit, out, clips, !cuts, music.as_ref())
         }
         Some("clip") => {
             let [root, id, from, to, out] = args.get(2..7).context("clip <root> <id> <from s> <to s> <out.mp4>")? else { unreachable!() };

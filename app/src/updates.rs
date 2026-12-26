@@ -1,6 +1,7 @@
 //! App updates: the rules around Tauri's updater (which checks the latest
 //! GitHub release's `latest.json`, verifies the installer's signature and
-//! runs it). Updating never interrupts a game.
+//! runs it). The player decides when; it never interrupts a game or a video
+//! being saved.
 
 use std::path::PathBuf;
 
@@ -8,24 +9,32 @@ use crate::engine::Status;
 
 pub const REPO_URL: &str = "https://github.com/Pescovisck/vshub-clips";
 
-/// Off until VSHUB Clips has public releases and its own signing key
-/// (`plugins.updater` in tauri.conf.json is empty until then).
-pub const ENABLED: bool = false;
+/// Whether this build updates itself: only once `plugins.updater` in
+/// tauri.conf.json has the public half of the signing key (see "Releases" in
+/// the README).
+pub fn enabled(updater: Option<&serde_json::Value>) -> bool {
+    updater.and_then(|u| u["pubkey"].as_str()).is_some_and(|k| !k.trim().is_empty())
+}
 
 /// How often to look for a new version while the app runs, after a first
 /// look shortly after launch.
 pub const CHECK_EVERY_S: u64 = 6 * 60 * 60;
 pub const FIRST_CHECK_AFTER_S: u64 = 20;
 
-/// Whether an update may be installed now. Installing closes the app, so it
-/// waits while a game is being recorded.
-pub fn can_install(status: Option<&Status>) -> Result<(), String> {
-    let busy = status.is_some_and(|s| s.live.is_some() || s.recording);
-    blocked(busy)
-}
+/// How long the engine gets to finish writing before the installer runs.
+pub const STOP_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 
-fn blocked(game_in_progress: bool) -> Result<(), String> {
-    if game_in_progress { Err("Finish the current game first.".into()) } else { Ok(()) }
+/// Why an update can't be installed now, if it can't. Installing closes the
+/// app, so it waits until THE FINALS is closed (the next match could start
+/// recording at any moment) and no video is being saved.
+pub fn blocked(game_open: bool, status: Option<&Status>, saving_video: bool) -> Option<&'static str> {
+    if game_open || status.is_some_and(|s| s.game_running || s.recording || s.live.is_some()) {
+        Some("Close THE FINALS first, so no match is cut off.")
+    } else if saving_video {
+        Some("A video is being saved. Wait until it's done.")
+    } else {
+        None
+    }
 }
 
 /// A version string as releases use it ("0.3.0", "1.0.0-beta.2").
@@ -56,10 +65,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn waits_for_the_game_to_end() {
-        assert!(can_install(None).is_ok());
-        assert!(blocked(false).is_ok());
-        assert!(blocked(true).is_err());
+    fn waits_for_the_game_and_for_videos() {
+        assert_eq!(blocked(false, None, false), None);
+        assert!(blocked(true, None, false).unwrap().contains("THE FINALS"));
+        assert!(blocked(true, None, true).unwrap().contains("THE FINALS"));
+        assert!(blocked(false, None, true).unwrap().contains("video"));
+    }
+
+    #[test]
+    fn on_only_with_a_signing_key() {
+        assert!(!enabled(None));
+        assert!(!enabled(Some(&serde_json::json!({ "endpoints": [] }))));
+        assert!(!enabled(Some(&serde_json::json!({ "pubkey": "" }))));
+        assert!(enabled(Some(&serde_json::json!({ "pubkey": "dW50cnVzdGVk" }))));
+    }
+
+    /// The updater in the app's own configuration only looks at our releases,
+    /// and refuses an installer signed for another version.
+    #[test]
+    fn looks_only_at_our_releases() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let u = &conf["plugins"]["updater"];
+        assert_eq!(u["endpoints"], serde_json::json!([format!("{REPO_URL}/releases/latest/download/latest.json")]));
+        assert_eq!(u["requireSignedVersion"], true);
+        assert_eq!(conf["version"], env!("CARGO_PKG_VERSION"));
     }
 
     #[test]

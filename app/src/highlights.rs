@@ -1,6 +1,6 @@
 //! The best moments of a match, found from the events already read off the
 //! screen: elims close together, team wipes, paybacks, revives, the elim that
-//! won it. Each comes with the stretch of footage to show; nothing is stored,
+//! won it; and from the player laughing or shouting. Each comes with the stretch of footage to show; nothing is stored,
 //! so a corrected report has corrected moments.
 
 use serde::Serialize;
@@ -8,6 +8,7 @@ use serde::Serialize;
 use crate::lobby::{LobbyEvent, LobbyEventKind, DEAD_MS, OWN_SLOT};
 use crate::session::{Event, EventKind, EventStatus, Match, Session};
 use crate::types::EndKind;
+use crate::voice::{Reaction, ReactionKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -22,6 +23,9 @@ pub enum MomentKind {
     Payback,
     /// Teammates picked up one after another.
     Revives,
+    /// The player laughed, or got loud, at something.
+    Laugh,
+    Shout,
     /// Marked by the player.
     Marked,
 }
@@ -78,13 +82,18 @@ const LEAD: i64 = 8_000;
 const TAIL: i64 = 4_000;
 /// A win is shown too: WINNERS comes up 5 to 11 s after the last elim.
 const WIN_TAIL: i64 = 14_000;
+/// Shown before you laughed or shouted, for what it was about, and after.
+const REACT_LEAD: i64 = 10_000;
+const REACT_TAIL: i64 = 2_000;
+/// A match has at most this many moments that are only a reaction.
+const REACTIONS: usize = 3;
 /// Moments that share footage become one, up to this long.
 const LONGEST: i64 = 60_000;
 
 /// The moments of a game that can be watched, best first. `footage` is the
 /// start and end of each file still there.
 pub fn moments(s: &Session, footage: &[(i64, i64)]) -> Vec<Moment> {
-    let mut out: Vec<Moment> = s.matches.iter().flat_map(of_match).filter(|m| shown(m, footage)).collect();
+    let mut out: Vec<Moment> = s.matches.iter().flat_map(|m| of_match(m, &s.reactions)).filter(|m| shown(m, footage)).collect();
     out.sort_by_key(|m| (std::cmp::Reverse(m.score), m.from_ms));
     out
 }
@@ -96,7 +105,7 @@ fn shown(m: &Moment, footage: &[(i64, i64)]) -> bool {
 }
 
 /// Read off the screen at a known time, and still counted.
-fn counts(e: &&Event) -> bool {
+pub(crate) fn counts(e: &&Event) -> bool {
     matches!(e.status, EventStatus::Confirmed | EventStatus::Unverified)
 }
 
@@ -131,7 +140,18 @@ fn wipes(m: &Match) -> Vec<&LobbyEvent> {
     v
 }
 
-fn of_match(m: &Match) -> Vec<Moment> {
+/// Laughter ranks by how long and how clear it is, but below two elims.
+fn reaction(r: &Reaction) -> Moment {
+    let kind = match r.kind {
+        ReactionKind::Laugh => MomentKind::Laugh,
+        ReactionKind::Shout => MomentKind::Shout,
+    };
+    let secs = ((r.end_ms - r.start_ms) / 1000).clamp(0, 6) as u32;
+    let score = 18 + (r.strength.clamp(0.0, 1.0) * 10.0) as u32 + secs;
+    Moment { from_ms: r.start_ms - REACT_LEAD, to_ms: r.end_ms + REACT_TAIL, ..moment(kind, 1, vec![r.start_ms, r.end_ms], score) }
+}
+
+fn of_match(m: &Match, reactions: &[Reaction]) -> Vec<Moment> {
     let of = |kind: EventKind| {
         let mut v: Vec<&Event> = m.events.iter().filter(|e| e.kind == kind).filter(counts).collect();
         v.sort_by_key(|e| e.t_ms);
@@ -196,7 +216,15 @@ fn of_match(m: &Match) -> Vec<Moment> {
     for b in of(EventKind::Bookmark) {
         found.push(Moment { from_ms: b.t_ms - 15_000, ..moment(MomentKind::Marked, 1, vec![b.t_ms], 100) });
     }
+    let during = |r: &&Reaction| r.start_ms >= m.started_ms && m.ended_ms.is_none_or(|e| r.start_ms <= e + TAIL);
+    found.extend(reactions.iter().filter(during).map(reaction));
     let mut out = joined(found);
+    // Best first: the rest of a match spent laughing is left out.
+    let mut alone = 0;
+    out.retain(|m| {
+        alone += matches!(m.kind, MomentKind::Laugh | MomentKind::Shout) as usize;
+        alone <= REACTIONS || !matches!(m.kind, MomentKind::Laugh | MomentKind::Shout)
+    });
     for x in &mut out {
         x.weapons = elims.iter().filter(|e| x.at.contains(&e.t_ms)).map(|e| e.weapon.clone()).collect();
     }
@@ -382,6 +410,41 @@ mod tests {
         assert_eq!(win(106_000).to_ms, 110_000);
         assert!(find(&game(e(), &[], Some((110_000, EndKind::Out)))).is_empty());
         assert!(find(&game(e(), &[], Some((190_000, EndKind::Victory)))).is_empty());
+    }
+
+    fn react(kind: ReactionKind, from: i64, to: i64, strength: f32) -> Reaction {
+        Reaction { kind, start_ms: from, end_ms: to, strength }
+    }
+
+    #[test]
+    fn a_laugh_shows_what_came_before_it() {
+        let mut s = game(vec![elim(500_000, "A", "pink"), elim(505_000, "B", "orange")], &[], None);
+        s.reactions = vec![react(ReactionKind::Laugh, 100_000, 104_000, 0.9)];
+        let m = find(&s);
+        assert_eq!(m.iter().map(|m| m.kind).collect::<Vec<_>>(), [MomentKind::Elims, MomentKind::Laugh]);
+        assert_eq!((m[1].from_ms, m[1].to_ms, m[1].span_ms), (90_000, 106_000, 4_000));
+        // Its footage is gone, or it was in the menus.
+        assert_eq!(moments(&s, &[(102_000, 2_000_000)]).len(), 1);
+        s.matches[0].started_ms = 200_000;
+        assert_eq!(find(&s).len(), 1);
+    }
+
+    #[test]
+    fn a_shout_at_two_elims_is_part_of_them() {
+        let mut s = game(vec![elim(100_000, "A", "pink"), elim(105_000, "B", "orange")], &[], None);
+        let alone = find(&s)[0].score;
+        s.reactions = vec![react(ReactionKind::Shout, 105_500, 107_500, 0.6)];
+        let m = find(&s);
+        assert_eq!((m.len(), m[0].kind, m[0].also.as_slice()), (1, MomentKind::Elims, &[MomentKind::Shout][..]));
+        assert!(m[0].score > alone);
+        assert_eq!((m[0].count, m[0].from_ms, m[0].to_ms), (2, 92_000, 109_500));
+    }
+
+    #[test]
+    fn a_match_spent_laughing_keeps_the_best_three() {
+        let mut s = game(vec![], &[], None);
+        s.reactions = (0..8).map(|i| react(ReactionKind::Laugh, 100_000 + i * 60_000, 102_000 + i * 60_000, i as f32 / 10.0)).collect();
+        assert_eq!(find(&s).iter().map(|m| m.from_ms).collect::<Vec<_>>(), [510_000, 450_000, 390_000]);
     }
 
     #[test]

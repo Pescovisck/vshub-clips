@@ -5,7 +5,37 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
-## Unreleased
+## 0.9.2 (2026-12-25)
+
+- In-app updates are on. From this version, a new one shows as a button at the top with
+  what's changed, and installs when you say so, once THE FINALS is closed and no video is
+  being saved. This version is the last one to install by hand.
+
+## 0.9.1 (2026-12-25)
+
+- "Show in folder" opens the clip's own folder with the clip selected. It opened Documents
+  whenever the path had a space in it.
+- Opening a folder that can't be reached, or a file that was moved or deleted, says so.
+
+## 0.9.0 (2026-12-25)
+
+- Match review: a match page has "What cost you" next to the feed. It lists the moments that
+  hurt most, the worst first, up to five a round: your team wiped, fights you lost, going down
+  in the last minute of a match you lost, deaths back to back, and a player who got you
+  three times or more. Click one to watch it.
+- It's worked out from what the app already read, so matches saved earlier have it too.
+
+## 0.8.0 (2026-12-25)
+
+- Highlights from your voice: with your microphone in the recording, the app hears when you
+  laugh or shout and adds what led up to it to your highlights, at most three a match. When
+  it's about elims, a wipe or a win that's already there, that moment ranks higher instead.
+- It listens to the microphone alone, so the game's own shouting doesn't count, and learns
+  how loud you usually talk. This all happens on your PC, and only the times are kept. There's
+  a switch under Microphone in Settings.
+- Matches recorded before this version don't get them: their sound has the game mixed in.
+
+## 0.7.0 (2026-12-25)
 
 - The app reads the weapon or gadget of each elim from its icon in the kill feed. It's shown
   under your elims and deaths and in the full kill feed. An icon that isn't clear, or one the
@@ -17,8 +47,46 @@ and 1.0.0 is the first public release.
   second one's. Saved matches are corrected the first time the app opens.
 - Scoreboards aren't ignored anymore in matches where the kill feed went unread for a
   while, so repeated deaths and elims in them are caught.
+- An elim of yours whose kill feed row was read badly isn't credited to a teammate too, a
+  revive counts once when name markers drift across its row, and a team wipe is saved when
+  the game announces it. Saved matches are corrected too.
+- Eliminating yourself no longer counts as a death to whoever hurt you before, in new
+  matches.
 - Working a saved match out again always gives the same result.
 - The pass over the footage after a match runs once; it could run twice at the same time.
+- Ready for in-app updates: a new version shows as a button at the top, with what's
+  changed, and installs when you say so. It waits until THE FINALS is closed and no video
+  is being saved. Still off until the first public release.
+
+## 0.6.0 (2026-12-25)
+
+- Clips and reels can go straight to your YouTube channel. You connect the channel once, in
+  your browser, then fill in a title, a description and who can watch it. It starts as
+  private, and nothing is uploaded until you press Publish.
+- The upload goes on while you do something else and picks up where it was when the
+  connection drops. When it's done there's a link to the video.
+- This only shows in versions set up with a Google project, which this one isn't yet
+  (`docs/youtube.md`).
+
+## 0.5.0 (2026-12-25)
+
+- Reels can have music. Add a file of your own (MP3, M4A, AAC, WAV or FLAC), listen to it,
+  choose where in the song it starts and how much you hear of the game and of the music. In
+  the middle both are equally loud, whatever the song. It fades in and out, and a song
+  shorter than the reel starts over.
+- Songs are copied into the `music` folder in the recordings folder and stay there for the
+  next reel. Files put in that folder by hand show up too.
+- Videos can be made without the graphics card again, when that one can't do it. Windows'
+  own encoder stopped partway with real recordings.
+
+## 0.4.0 (2026-12-25)
+
+- Reels have transitions: one clip whips, swipes, zooms, spins, flashes or glitches into
+  the next, and its sound fades over. They're picked for you, all different before any
+  comes back. The reel has one switch to turn them off, for plain cuts.
+- Transitions use footage from just outside your clips where there is any, so the clips
+  play in full and the video stays as long as before. A title or banner in front of the
+  game stays still.
 
 ## 0.3.3 (2026-12-25)
 

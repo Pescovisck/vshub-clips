@@ -20,6 +20,7 @@ use crate::audio::{self, AudioPacket};
 use crate::capture::{Capture, CaptureEvent, OcrFrame, RecordConfig, Shared};
 use crate::clock;
 use crate::detector::Detector;
+use crate::ears::Ears;
 use crate::diagnostics::{self, Diagnostics};
 use crate::postmatch::Stills;
 use crate::game;
@@ -29,6 +30,7 @@ use crate::session::{Action, EventKind, FinalizeReason, Phase, SessionManager, S
 use crate::settings::{Settings, config_dir};
 use crate::store::Store;
 use crate::types::{Observation, Signal, Source};
+use crate::voice::Reaction;
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct LiveMatch {
@@ -104,6 +106,16 @@ pub enum EngineEvent {
 pub struct EngineHandle {
     pub tx: Sender<Command>,
     pub status: Arc<Mutex<Option<Status>>>,
+    /// Disconnects when the engine's thread has ended.
+    ended: Receiver<()>,
+}
+
+impl EngineHandle {
+    /// Stops the engine and waits, up to `max`, until it has finished writing.
+    pub fn stop(&self, max: Duration) {
+        let _ = self.tx.send(Command::Shutdown);
+        let _ = self.ended.recv_timeout(max);
+    }
 }
 
 struct CaptureRun {
@@ -158,25 +170,31 @@ fn claim(name: windows::core::PCWSTR) -> bool {
 /// An engine that takes commands and does nothing with them.
 pub fn idle() -> EngineHandle {
     let (tx, rx) = unbounded::<Command>();
+    let (running, ended) = bounded::<()>(0);
     std::thread::Builder::new()
         .name("engine-idle".into())
-        .spawn(move || while !matches!(rx.recv(), Ok(Command::Shutdown) | Err(_)) {})
+        .spawn(move || {
+            let _running = running;
+            while !matches!(rx.recv(), Ok(Command::Shutdown) | Err(_)) {}
+        })
         .expect("spawn engine");
-    EngineHandle { tx, status: Arc::new(Mutex::new(None)) }
+    EngineHandle { tx, status: Arc::new(Mutex::new(None)), ended }
 }
 
 pub fn start(settings: Settings, on_event: Arc<dyn Fn(EngineEvent) + Send + Sync>) -> EngineHandle {
     let (tx, rx) = unbounded::<Command>();
+    let (running, ended) = bounded::<()>(0);
     let status = Arc::new(Mutex::new(None));
     let st2 = status.clone();
     std::thread::Builder::new()
         .name("engine".into())
         .spawn(move || {
+            let _running = running;
             let mut e = Engine::new(settings, on_event, st2);
             e.run(rx);
         })
         .expect("spawn engine");
-    EngineHandle { tx, status }
+    EngineHandle { tx, status, ended }
 }
 
 struct Engine {
@@ -198,6 +216,9 @@ struct Engine {
     audio_tx: Sender<AudioPacket>,
     /// The microphone the audio thread mixes in (see `Settings::mic_choice`).
     mic: audio::MicChoice,
+    /// Listens to it for laughter and shouting, while a game is recorded.
+    ears: Ears,
+    reactions: Receiver<Reaction>,
     obs_rx: Receiver<(Observation, f32)>,
     boost_until: Arc<AtomicI64>,
     /// Loading screens of the maps in the game being played.
@@ -285,6 +306,7 @@ impl Engine {
         spawn_ocr_thread(profile, ocr_rx, obs_tx, boost_until.clone(), diag.clone(), diag_enabled.clone(), shared.clone(), ocr_ok.clone(), stills.clone());
 
         let mic = Arc::new(Mutex::new(settings.mic_choice()));
+        let (ears, reactions) = Ears::open();
         let mut e = Self {
             settings,
             on_event,
@@ -296,6 +318,8 @@ impl Engine {
             cap_events: ev_rx,
             audio_tx,
             mic,
+            ears,
+            reactions,
             obs_rx,
             boost_until,
             diag,
@@ -433,6 +457,8 @@ impl Engine {
             }
             let want = self.game_running && self.manager.want_recording(now) && self.skipped_mode().is_none();
             self.shared.want_record.store(want, Ordering::Relaxed);
+            self.ears.listen(want && self.manager.session.is_some() && self.overhead.is_none() && self.settings.listens());
+            self.take_reactions();
             self.overhead_tick(now);
 
             if self.last_retry.elapsed() >= Duration::from_secs(5) && (!self.pending_chunks.is_empty() || !self.pending_saves.is_empty()) {
@@ -575,7 +601,7 @@ impl Engine {
         );
         let control = Capture::start_free_threaded(cs).map_err(|e| anyhow::anyhow!("{e}"))?;
         let audio_stop = Arc::new(AtomicBool::new(false));
-        let audio_thread = Some(audio::spawn(self.audio_tx.clone(), audio_stop.clone(), self.mic.clone()));
+        let audio_thread = Some(audio::spawn(self.audio_tx.clone(), audio_stop.clone(), self.mic.clone(), Some(self.ears.clone())));
         log::info!("capture started");
         Ok(CaptureRun { control: Some(control), audio_stop, audio_thread })
     }
@@ -725,6 +751,15 @@ impl Engine {
         }
     }
 
+    /// Adds what the microphone gave away to the game it happened in.
+    fn take_reactions(&mut self) {
+        while let Ok(r) = self.reactions.try_recv() {
+            let Some(s) = self.manager.session.as_mut().filter(|s| r.end_ms >= s.started_ms) else { continue };
+            log::info!("reaction: {:?} for {:.1} s ({:.2})", r.kind, (r.end_ms - r.start_ms) as f32 / 1000.0, r.strength);
+            s.reactions.push(r);
+        }
+    }
+
     // -------------------------------------------------------- sessions
 
     fn finalize(&mut self, reason: FinalizeReason) {
@@ -739,6 +774,8 @@ impl Engine {
             }
             let _ = self.manager.on_signal(&s);
         }
+        self.ears.finish();
+        self.take_reactions();
         let now = clock::now_ms();
         let Some(mut s) = self.manager.finalize(now, reason.clone()) else { return };
         self.detector.reset_match();

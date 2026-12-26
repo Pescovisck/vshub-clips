@@ -202,10 +202,13 @@ pub struct Session {
     /// carried on.
     #[serde(default)]
     pub clock_marks: Vec<(i64, u32)>,
+    /// When you laughed or shouted, heard in your microphone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<crate::voice::Reaction>,
 }
 
 /// Bump whenever recompute logic changes in a way saved games should get.
-pub const LOGIC_VERSION: u32 = 25;
+pub const LOGIC_VERSION: u32 = 26;
 
 /// Modes with one side against the other. Event modes are told by the red of
 /// their opponents (`lobby::rebuild`). Ranked and Cashout finals have two
@@ -270,6 +273,7 @@ impl Session {
             ranked: None,
             logic: LOGIC_VERSION,
             clock_marks: Vec::new(),
+            reactions: Vec::new(),
         }
     }
 
@@ -1521,6 +1525,7 @@ pub fn merge_continuation(prev: &mut Session, cur: &Session) {
         }
     }
     prev.chunks.sort_by_key(|c| c.start_ms);
+    prev.reactions.extend(cur.reactions.iter().cloned());
     // Line the deaths up with the footage again.
     prev.aligned = 0;
     prev.results = 0;
