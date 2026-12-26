@@ -1203,6 +1203,16 @@ fn main() -> Result<()> {
             let [_, _, edit, out, clips @ ..] = args.as_slice() else { anyhow::bail!("usage: reel <edit.json> <out.mp4> [--cuts] [--music=<file>,<from ms>,<balance>] <video.mp4> <from ms> <to ms> ...") };
             draw(edit, out, clips, !cuts, music.as_ref())
         }
+        // small <video.mp4> <from ms> <to ms>: a copy small enough for a chat, on the clipboard.
+        Some("small") => {
+            let [_, _, video, from, to] = args.as_slice() else { anyhow::bail!("usage: small <video.mp4> <from ms> <to ms>") };
+            let t = Instant::now();
+            let part = finals_core::export::Part { path: video.into(), from_ms: from.parse()?, to_ms: Some(to.parse()?) };
+            let s = finals_core::share::make(&[part], None, "small.mp4", &mut |_| {}, &|| false)?;
+            println!("{s:?} in {:.1}s", t.elapsed().as_secs_f32());
+            println!("{:#?}", finals_core::health::check_file(&s.path));
+            finals_core::clipboard::put_file(&s.path, None)
+        }
         Some("clip") => {
             let [root, id, from, to, out] = args.get(2..7).context("clip <root> <id> <from s> <to s> <out.mp4>")? else { unreachable!() };
             let store = finals_core::store::Store::new(Path::new(root))?;

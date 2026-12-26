@@ -376,16 +376,7 @@ fn start_export(
 /// Writes `parts` to `out` in the background, one video at a time. Progress,
 /// then the saved path or an error, arrive as "export" events.
 fn run_export(app: AppHandle, state: &AppState, id: String, clip: bool, how: How, parts: Vec<Part>, out: std::path::PathBuf) -> Result<(), String> {
-    {
-        let mut busy = state.exporting.lock();
-        if busy.is_some() {
-            return Err("Another video is being saved.".into());
-        }
-        *busy = Some(id.clone());
-    }
-    let busy = state.exporting.clone();
-    let stop = state.stop_export.clone();
-    stop.store(false, Ordering::Relaxed);
+    let (busy, stop) = claim_export(state, &id)?;
     std::thread::spawn(move || {
         let ev = |progress: f32, path: Option<String>, error: Option<String>| ExportEvent { id: id.clone(), clip, progress, path, error };
         let mut last = -1.0f32;
@@ -419,6 +410,20 @@ fn run_export(app: AppHandle, state: &AppState, id: String, clip: bool, how: How
         let _ = app.emit("export", done);
     });
     Ok(())
+}
+
+type Claim = (Arc<Mutex<Option<String>>>, Arc<AtomicBool>);
+
+/// Takes the one place for a video being made. Whoever has it empties the
+/// first when done, and stops when the second says so.
+fn claim_export(state: &AppState, id: &str) -> Result<Claim, String> {
+    let mut busy = state.exporting.lock();
+    if busy.is_some() {
+        return Err("Another video is being saved.".into());
+    }
+    *busy = Some(id.to_string());
+    state.stop_export.store(false, Ordering::Relaxed);
+    Ok((state.exporting.clone(), state.stop_export.clone()))
 }
 
 /// A file to write in one of the recordings folder's subfolders.
@@ -555,6 +560,81 @@ fn render_reel(
     let now = chrono::Local::now().format(finals_core::clips::TIME_FORMAT).to_string();
     let out = new_file(&store, finals_core::clips::FOLDER, &finals_core::export::titled(&title, None, Some(&now)))?;
     run_export(app, &state, "reel".into(), true, how, parts, out)
+}
+
+#[derive(Clone, Serialize)]
+struct CopyEvent {
+    /// The clip, as the interface calls it.
+    key: String,
+    progress: f32,
+    done: Option<Copied>,
+    error: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+struct Copied {
+    path: std::path::PathBuf,
+    bytes: u64,
+    /// Long for its size, so it doesn't look good.
+    rough: bool,
+    /// It's on the clipboard. Another program can be in the way.
+    pasteable: bool,
+}
+
+/// Puts a copy of a clip on the clipboard that is small enough for a chat (see
+/// `share`): the footage between two moments of a game (`id`), or of a saved
+/// clip (`path`). How it goes arrives as "copy" events.
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
+fn copy_clip(app: AppHandle, state: State<'_, AppState>, key: String, id: Option<String>, path: Option<String>, from_ms: i64, to_ms: i64, title: String, map: Option<String>) -> Result<(), String> {
+    long_enough(from_ms, to_ms)?;
+    let (parts, whole) = match (id, path) {
+        (Some(id), _) => {
+            let store = state.store_of(&id)?;
+            let s = store.load_session(&id).map_err(|e| e.to_string())?;
+            (finals_core::export::clip_parts(&store.footage(&s), from_ms, to_ms), None)
+        }
+        (None, Some(path)) => {
+            let file = finals_core::clips::checked(&state.store()?.root, path.as_ref()).map_err(|e| e.to_string())?;
+            let all = from_ms <= 0 && finals_core::store::mp4_duration_ms(&file).is_some_and(|d| to_ms >= d);
+            (vec![Part { path: file.clone(), from_ms, to_ms: Some(to_ms) }], all.then_some(file))
+        }
+        _ => (Vec::new(), None),
+    };
+    if parts.is_empty() {
+        return Err("The footage of this clip is gone.".into());
+    }
+    let name = finals_core::export::titled(&title, map.as_deref(), None);
+    let (busy, stop) = claim_export(&state, &key)?;
+    std::thread::spawn(move || {
+        let ev = |progress: f32, done: Option<Copied>, error: Option<String>| CopyEvent { key: key.clone(), progress, done, error };
+        let mut last = -1.0f32;
+        let progress = &mut |p: f32| {
+            // A second try starts over.
+            if (p - last).abs() >= 0.01 {
+                last = p;
+                let _ = app.emit("copy", ev(p, None, None));
+            }
+        };
+        let res = finals_core::share::make(&parts, whole.as_deref(), &name, progress, &|| stop.load(Ordering::Relaxed));
+        *busy.lock() = None;
+        let done = match res {
+            Ok(s) => {
+                let window = app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize);
+                let put = finals_core::clipboard::put_file(&s.path, window);
+                if let Err(e) = &put {
+                    log::warn!("clipboard: {e:#}");
+                }
+                ev(1.0, Some(Copied { path: s.path, bytes: s.bytes, rough: s.rough, pasteable: put.is_ok() }), None)
+            }
+            Err(e) => {
+                log::warn!("small copy: {e:#}");
+                ev(0.0, None, Some(format!("{e:#}")))
+            }
+        };
+        let _ = app.emit("copy", done);
+    });
+    Ok(())
 }
 
 /// Where the files that come with the app are.
@@ -1570,6 +1650,7 @@ fn main() {
             }
             app.manage(AppState { settings: Mutex::new(settings.clone()), engine: eng, open_game: Mutex::new(None), exporting: Arc::new(Mutex::new(None)), stop_export: Default::default(), update: Mutex::new(None), updating: Default::default(), mic_test: Mutex::new(None), check: Mutex::new(None), youtube: Default::default(), old: Default::default(), reading: Default::default() });
             app.state::<AppState>().old.open(&settings.recordings_dir);
+            finals_core::share::clear_old(&finals_core::share::folder());
             if engine::records() {
                 read_old_recordings(handle.clone());
             }
@@ -1643,6 +1724,7 @@ fn main() {
             render_clip,
             render_reel,
             cancel_export,
+            copy_clip,
             list_music,
             add_music,
             open_music_folder,

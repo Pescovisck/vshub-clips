@@ -18,6 +18,10 @@ and 1.0.0 is the first public release.
   With fewer than three good moments, none is made. If you open the game again, it waits until you're
   done. It starts off, and nothing is posted by itself.
 - What's left of a video the app was closed in the middle of is cleaned up at the next start.
+- Copy for Discord: open one of your videos and press the button, then paste in a chat with Ctrl+V. The
+  app makes a copy that fits in the 20 MB Discord gives free accounts and puts it on the clipboard. Your
+  own video stays as it is. It tells you when a clip is too long to look good at that size. Up to about
+  half a minute looks best, and five minutes is the most that fits.
 
 ## 0.13.0 (2026-12-26)
 

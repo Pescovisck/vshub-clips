@@ -31,6 +31,7 @@ The app is in early development. Version 1.0.0 will be the first full release.
   around the action, along with your own title, banner and images.
 - **Videos.** Everything you've made in one place. Filter by shape, weapon or map,
   open a reel again to change it, and keep track of what you've posted.
+  Copy for Discord makes a small copy you can paste straight into a chat.
 - **Clips by hand.** Watching a replay, press C to start a clip, and I and O to
   set where it starts and ends. Clips are saved in the original quality.
 
@@ -109,6 +110,7 @@ your answers is kept in `taught.json` in the recordings folder.
 | Recordings, clips and music | `%USERPROFILE%\Videos\Finals Replay`, unless you chose another folder |
 | Settings and logs | `%APPDATA%\VSHUB Clips` |
 | Layouts and your current reel | `%LOCALAPPDATA%\io.vshub.clips` |
+| Small copies for Discord | `%TEMP%\VSHUB Clips`, deleted after a day |
 
 ## Questions and problems
 

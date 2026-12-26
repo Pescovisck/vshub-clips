@@ -30,8 +30,8 @@
 //! Pure logic (testable without the game): `types`, `hud`, `text`, `detector`,
 //! `session`, `calibrate`, `lobby`, `ranked`, `settings`, `store`,
 //! `audio_mix`, `clip`, `costs`, `highlights`, `idents`, `music`, `voice`, `youtube`.
-//! Windows plumbing: `clock`, `ocr`, `encoder`, `audio`, `mic`, `ears`, `capture`, `check`, `game`,
-//! `diagnostics`, `engine`, `explorer`, `import`, `vod`.
+//! Windows plumbing: `clipboard`, `clock`, `ocr`, `encoder`, `audio`, `mic`, `ears`, `capture`, `check`,
+//! `game`, `diagnostics`, `engine`, `explorer`, `import`, `share`, `vod`.
 
 pub mod align;
 pub mod audio;
@@ -42,6 +42,7 @@ pub mod calibrate;
 pub mod capture;
 pub mod check;
 pub mod clip;
+pub mod clipboard;
 pub mod clips;
 pub mod clock;
 pub mod company;
@@ -79,6 +80,7 @@ pub mod scene;
 pub mod rewatch;
 pub mod session;
 pub mod settings;
+pub mod share;
 pub mod sink_tap;
 pub mod store;
 pub mod taught;
