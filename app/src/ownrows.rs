@@ -189,6 +189,7 @@ pub fn rows(reads: &[Observation], me: &str) -> Vec<Row> {
 /// misreadable read is left unverified.
 pub fn settle(found: &mut [Session], rows: &[Row]) {
     let mut taken = vec![false; rows.len()];
+    found.iter_mut().for_each(|s| s.settled = true);
     for m in found.iter_mut().flat_map(|s| &mut s.matches) {
         let live = |e: &Event| e.kind == EventKind::Elim && matches!(e.status, EventStatus::Confirmed | EventStatus::Unverified) && !e.user_locked;
         let mut order: Vec<usize> = (0..m.events.len()).filter(|&i| live(&m.events[i])).collect();
@@ -251,5 +252,79 @@ pub fn settle(found: &mut [Session], rows: &[Row]) {
     }
     for m in found.iter_mut().flat_map(|s| &mut s.matches) {
         m.events.sort_by_key(|e| e.t_ms);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::OcrLine;
+    use crate::weapon::IconRead;
+
+    const RED: [u8; 3] = [230, 60, 60];
+    const BLUE: [u8; 3] = [60, 120, 230];
+
+    /// One read of the kill feed: (your x, height, the other name, its color, weapon).
+    fn read(t_ms: i64, rows: &[(f32, f32, &str, [u8; 3], &str)]) -> Observation {
+        let word = |text: &str, x: f32, y: f32, w: f32, rgb| OcrWord { text: text.into(), x, y: y - 0.008, w, h: 0.016, rgb: Some(rgb) };
+        Observation {
+            t_ms,
+            region: "killfeed".into(),
+            lines: rows.iter().map(|r| OcrLine::from_words(vec![word("Lanternfish", r.0, r.1, 0.06, BLUE), word(r.2, 0.92, r.1, 0.05, r.3)])).collect(),
+            icons: rows.iter().map(|r| IconRead { y: r.1, best: vec![(r.4.into(), 0.9)], cut: None }).collect(),
+        }
+    }
+
+    fn game(elims: &[(i64, &str)]) -> Vec<Session> {
+        let mut s = Session::new(0, "Lanternfish");
+        let mut m = crate::import::blank(0, 60_000);
+        m.events = elims.iter().enumerate().map(|(i, (t, who))| Event { id: i as u32, t_ms: *t, kind: EventKind::Elim, detail: Some((*who).into()), raw_detail: None, team: None, weapon: None, source: Source::Killfeed, confidence: 0.8, status: EventStatus::Confirmed, range_start_ms: None, user_locked: false, user_who: None }).collect();
+        s.matches.push(m);
+        vec![s]
+    }
+
+    fn elims(s: &[Session]) -> Vec<(i64, Option<&str>)> {
+        s[0].matches[0].events.iter().filter(|e| e.kind == EventKind::Elim && matches!(e.status, EventStatus::Confirmed | EventStatus::Unverified)).map(|e| (e.t_ms, e.weapon.as_deref())).collect()
+    }
+
+    #[test]
+    fn a_row_read_in_many_ways_is_one_elim() {
+        let names = ["Copperhead", "C0pp3rhcad", "Gqzcrhxxo", "Copperhead", "Wmmrnh"];
+        let reads: Vec<_> = names.iter().enumerate().map(|(i, n)| read(1_000 + i as i64 * 400, &[(0.80, if i < 3 { 0.041 } else { 0.075 }, n, RED, "SH1900")])).collect();
+        let r = rows(&reads, "Lanternfish");
+        assert_eq!((r.len(), r[0].reads, r[0].kill, r[0].weapon.as_deref()), (1, 5, Some(true), Some("SH1900")));
+        let mut s = game(&[(1_000, "Copperhead"), (1_800, "Gqzcrhxxo"), (2_600, "Wmmrnh")]);
+        settle(&mut s, &r);
+        assert!(s[0].settled);
+        assert_eq!(elims(&s), [(1_000, Some("SH1900"))]);
+    }
+
+    #[test]
+    fn the_same_player_again_is_another_elim() {
+        let mut reads: Vec<_> = (0..4).map(|i| read(1_000 + i * 400, &[(0.80, 0.041, "Copperhead", RED, "SH1900")])).collect();
+        reads.extend((0..4).map(|i| read(2_600 + i * 400, &[(0.80, 0.075, "Copperhead", RED, "SH1900"), (0.80, 0.041, "Copperhead", RED, "M11")])));
+        let r = rows(&reads, "Lanternfish");
+        assert_eq!(r.len(), 2);
+        // The second was never told from the first by name.
+        let mut s = game(&[(1_000, "Copperhead")]);
+        settle(&mut s, &r);
+        assert_eq!(elims(&s), [(1_000, Some("SH1900")), (2_600, Some("M11"))]);
+    }
+
+    #[test]
+    fn a_teammate_brought_back_is_no_elim() {
+        let reads: Vec<_> = (0..4).map(|i| read(1_000 + i * 400, &[(0.80, 0.041, "Juniper", BLUE, "Defibrillator")])).collect();
+        let r = rows(&reads, "Lanternfish");
+        assert_eq!((r.len(), r[0].kill), (1, Some(false)));
+        let mut s = game(&[(1_000, "Juniper")]);
+        settle(&mut s, &r);
+        assert_eq!(elims(&s), []);
+    }
+
+    #[test]
+    fn an_elim_without_a_row_is_left_to_check() {
+        let mut s = game(&[(5_000, "Copperhead")]);
+        settle(&mut s, &[]);
+        assert_eq!(s[0].matches[0].events[0].status, EventStatus::Unverified);
     }
 }

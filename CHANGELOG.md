@@ -5,12 +5,44 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
-## Unreleased
+## 0.15.0 (2026-12-26)
 
-- Old recordings: add other names you've played under, and your elims in videos from back then count
-  as yours, with their weapons.
-- An elim the app read twice from the kill feed is shown once in your highlights, so it no longer
-  makes a double elim out of one.
+- Old recordings count your elims right: each row of the kill feed is followed while it's on screen, so
+  an elim counts once however often its name is read, and at the time it happened. More of them have
+  their weapon.
+- An elim the app isn't sure of is marked. Open a clip to say if it was one, to take out one that
+  wasn't, or to add one that's missing.
+- Add other names you've played under, and your elims in videos from back then count as yours.
+- A video of three minutes or less is a clip and stays whole. Longer ones are read as matches.
+- Old recordings are read much faster, several at once. What was read is kept, so a later version or a
+  new name doesn't have to go through the videos again. This version reads them once more.
+- An elim read twice in one of your own matches is shown once in your highlights.
+- Your reel is made in steps now: the clips, then the layout and the name, then the music. Next and
+  Back go through them, and you can open any step by its name. The songs are listed right there.
+
+## 0.14.0 (2026-12-26)
+
+- The first setup now checks that recording works. It records 6 seconds, plays them back, and checks
+  the picture, the game's sound, your microphone, and that Windows can read the text the app needs.
+  If something's wrong, it says what to do. With THE FINALS open it checks the game itself. You can
+  skip it, and run it any time with "Check recording" in Settings.
+- The first setup also asks if you want your voice in your videos, and which microphone to use.
+- Reel of the night: turn it on in Settings, under Reports, and closing THE FINALS makes one vertical
+  video of your best moments since you started playing. It uses the music and transitions of your
+  reels, and your layout if that's a vertical one. You find it on the Tonight page and in Videos.
+  With fewer than three good moments, none is made. If you open the game again, it waits until you're
+  done. It starts off, and nothing is posted by itself.
+- What's left of a video the app was closed in the middle of is cleaned up at the next start.
+- Copy for Discord: open one of your videos and press the button, then paste in a chat with Ctrl+V. The
+  app makes a copy that fits in the 20 MB Discord gives free accounts and puts it on the clipboard. Your
+  own video stays as it is. It tells you when a clip is too long to look good at that size. Up to about
+  half a minute looks best, and five minutes is the most that fits.
+- Your rank over time, on Stats under Rank: pick the last 7 days, 30 days or everything, and see how
+  much your rank score changed, your highest, your average a match and your first places. Click a point
+  on the graph to open its match.
+- In Diamond 1 and above, your own score on the public leaderboard is saved whenever the app compares
+  you with the Top 500, and fills in the graph where no match was recorded. It needs your in-game name
+  with its number, like Name#1234.
 
 ## 0.13.0 (2026-12-26)
 

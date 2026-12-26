@@ -57,7 +57,7 @@ function pickCard(item, still, ms, name, small) {
       <span class="cc-b"><b>${esc(name)}</b>${small.map((t) => `<small>${esc(t)}</small>`).join("")}</span></button>
       <span class="pk-do"><button class="pk-play" aria-label="Watch ${esc(name)}">${ico("play")}Watch</button>${item ? `<button class="pk-edit" aria-label="Edit ${esc(name)}" title="Change where it starts and ends">${ico("pencil")}Edit</button>` : ""}</span></div>`;
 }
-const momentCard = (m) => pickCard(momentItem(m), stillTag(m.path, m.still_ms), itemMs(momentItem(m)), momentName(m), [momentWhy(m), `${m.s.map ? mapLook(m.s.map).title + ", " : ""}${m.s.old ? new Date(m.from_ms).toLocaleDateString(undefined, { dateStyle: "medium" }) : `${when(m.from_ms).day} ${when(m.from_ms).time}`}`]);
+const momentCard = (m) => pickCard(momentItem(m), stillTag(m.path, m.still_ms), itemMs(momentItem(m)), momentName(m), [momentWhy(m), `${m.s.map ? mapLook(m.s.map).title + ", " : ""}${m.s.old ? new Date(m.from_ms).toLocaleDateString(undefined, { dateStyle: "medium" }) : `${when(m.from_ms).day} ${when(m.from_ms).time}`}`, ...oldDoubt(m)]);
 function wirePicks(el, items, watch) {
   $$(".pick", el).forEach((c, i) => {
     if (items[i]) $(".pk", c).onclick = () => toggleReel(items[i]);
@@ -109,13 +109,14 @@ async function watchMoment(m) {
   closeClip();
   const where = m.s.map ? mapLook(m.s.map).title : "";
   box.innerHTML = `<div class="cn-v"></div>
-    <div class="cn-b"><h2>${esc(momentName(m))}</h2><p>${esc(momentWhy(m))}.<br>${where ? esc(where) + ", " : ""}${when(m.from_ms).day} ${when(m.from_ms).time}.</p>
+    <div class="cn-b"><h2>${esc(momentName(m))}</h2><p>${esc(momentWhy(m))}.<br>${where ? esc(where) + ", " : ""}${when(m.from_ms).day} ${when(m.from_ms).time}.</p>${m.s.old ? `<div id="cn-elims"></div>` : ""}
       <div class="row"><button class="btn" id="cn-reel" data-key="${esc(item.key)}"></button><button class="btn" id="cn-edit">${ico("pencil")}Edit</button>${m.s.old ? "" : `<button class="btn" id="cn-match">${ico("swords")}Open the match</button>`}<button class="btn" id="cn-close">${ico("x")}Close</button></div></div>`;
   const seek = clipPlayer($(".cn-v", box), chunks, item.from, item.to);
   $("#cn-reel").onclick = () => toggleReel(item);
   $("#cn-close").onclick = closeClip;
   if ($("#cn-match")) $("#cn-match").onclick = () => { closeClip(); openMoment(m); };
   $("#cn-edit").onclick = () => editClip(item);
+  if (m.s.old) oldElims(m, item, () => item.from + +$("#cn-at").value, (ms) => seek(ms, true));
   markPicks(); box.showModal(); seek(item.from, true);
 }
 function viewerSound(v) { v.muted = viewPrefs.get("muted"); try { const n = parseFloat(localStorage.getItem("fr.volume")); if (!isNaN(n)) v.volume = n; } catch {} }
@@ -268,45 +269,65 @@ function reelClip(path, to) {
 function itemsMoved(items, path, to) {
   return items.flatMap((i) => (i.key !== path ? [i] : to ? [{ ...i, key: to.path, path: i.path && to.path, still: to.path, name: to.title, base: { ...(i.base || baseOf(i)), path: to.path } }] : []));
 }
-// The best moments of a play session, in the order they happened.
-function bestOf(list) {
+// The best moments of a play session, in the order they happened: those that
+// score at least this.
+function bestOf(list, least = 0) {
   let ms = 0;
-  return momentsOf(list).sort((a, b) => b.score - a.score).filter((m, i) => i < 3 * REEL_MOST && ms + momentMs(m) <= REEL_MS && (ms += momentMs(m))).slice(0, REEL_MOST).sort((a, b) => a.from_ms - b.from_ms);
+  return momentsOf(list).filter((m) => m.score >= least).sort((a, b) => b.score - a.score).filter((m, i) => i < 3 * REEL_MOST && ms + momentMs(m) <= REEL_MS && (ms += momentMs(m))).slice(0, REEL_MOST).sort((a, b) => a.from_ms - b.from_ms);
 }
 function openReelOf(list, name) {
   const items = bestOf(list).map(momentItem), was = getReel().items, same = was.length === items.length && items.every((i) => inReel(i));
   if (!same) setReel(items, was.length ? "Your reel now has the best moments." : "", { title: name });
+  reelStep(0);
   if (!$("#clips-page")) location.hash = "#/highlights";
 }
 
-function reelLabel() { const x = state.exporting; return x?.reel ? `Creating ${Math.round(x.p * 100)}%` : "Create video"; }
+function reelLabel() { const x = state.exporting; return x?.night ? `Reel of the night ${Math.round(x.p * 100)}%` : x?.reel ? `Creating ${Math.round(x.p * 100)}%` : "Create video"; }
 function reelSaving() {
   const b = $("#rl-save"); if (!b) return;
   b.innerHTML = `${ico("clapperboard")}${reelLabel()}`; b.disabled = !!state.exporting || !getReel().items.length;
-  $("#rl-stop").hidden = !state.exporting?.reel;
+  $("#rl-stop").hidden = b.hidden || !state.exporting?.reel; $("#rl-next").disabled = !getReel().items.length;
 }
-// The reel beside the highlights.
-const reelPanel = () => `<aside class="rl" aria-label="Your reel"><div class="rl-h"><h2>Your reel</h2><span id="rl-sum"></span><button class="btn small" id="rl-clear">${ico("trash-2")}Clear</button></div>
-    <div class="rl-list" id="rl-list" role="list"></div>
-    <div class="rl-f"><div class="rl-lh"><h3 id="rl-lt">Layout</h3><a class="btn small" href="#/layouts" id="rl-edit">${ico("layout-template")}Edit layouts</a></div><div class="rl-lays" id="rl-lays" role="group" aria-labelledby="rl-lt"></div>
-      <label class="switch" id="rl-trans"><input type="checkbox"><span>Transitions between clips</span></label>
-      ${musicPicker()}
-      <label for="rl-title">Name</label><input type="text" id="rl-title" maxlength="60"><p id="rl-note" hidden>This layout shows it as the title.</p>
-</div>
-    <div class="row rl-go"><button class="btn primary" id="rl-save"></button><button class="btn" id="rl-stop" hidden>${ico("square", "solid")}Stop</button></div></aside>`;
+// The reel beside the highlights, one step at a time: the clips, how it looks,
+// then the music. Every step can be opened at any time.
+const REEL_STEPS = ["Clips", "Layout", "Music"];
+const reelPanel = () => `<aside class="rl" aria-label="Your reel"><div class="rl-h"><h2>Your reel</h2><span id="rl-sum"></span></div>
+    <div class="rl-steps" role="group" aria-label="Steps">${REEL_STEPS.map((s, n) => `<button data-step="${n}"><i>${n + 1}</i>${s}</button>`).join("")}</div>
+    <div class="rl-p" data-part="0"><div class="rl-list" id="rl-list" role="list"></div>
+      <div class="rl-f rl-cl" id="rl-cl"><label class="switch" id="rl-trans"><input type="checkbox"><span>Transitions between clips</span></label><button class="btn small" id="rl-clear">${ico("trash-2")}Clear</button></div></div>
+    <div class="rl-p rl-f" data-part="1"><div class="rl-lays" id="rl-lays" role="group" aria-label="Layout"></div>
+      <a class="btn small" href="#/layouts" id="rl-edit">${ico("layout-template")}Edit layouts</a>
+      <label for="rl-title">Name</label><input type="text" id="rl-title" maxlength="60"><p id="rl-note" hidden>This layout shows it as the title.</p></div>
+    <div class="rl-p" data-part="2">${musicPicker()}</div>
+    <div class="row rl-go"><button class="btn" id="rl-back">${ico("arrow-left")}Back</button><button class="btn primary" id="rl-next"></button><button class="btn primary" id="rl-save"></button><button class="btn" id="rl-stop" hidden>${ico("square", "solid")}Stop</button></div></aside>`;
+// Shows a step. From Back and Next the focus goes to its name, as the button may be gone.
+function reelStep(n, focus) {
+  const box = $(".rl"); if (!box) return;
+  n = state.reelStep = Math.max(0, Math.min(REEL_STEPS.length - 1, n));
+  $$("[data-part]", box).forEach((p) => (p.hidden = +p.dataset.part !== n));
+  $$("[data-step]", box).forEach((b) => { if (+b.dataset.step === n) b.setAttribute("aria-current", "step"); else b.removeAttribute("aria-current"); });
+  $("#rl-back").hidden = !n; $("#rl-save").hidden = n < 2; $("#rl-next").hidden = n === 2;
+  if (n < 2) $("#rl-next").innerHTML = `Next: ${REEL_STEPS[n + 1].toLowerCase()}${ico("arrow-right")}`;
+  $$("audio", box).forEach((a) => a.pause());
+  if (focus) $(`[data-step="${n}"]`, box).focus();
+  reelSaving();
+  $(`[data-part="${n}"] [aria-pressed=true]`, box)?.scrollIntoView({ block: "nearest" });
+}
 async function wireReel() {
   await edOpened;
   const r = getReel(); if (!$("#rl-list")) return;
   $("#rl-title").oninput = (e) => { r.title = e.target.value; keepReel(); reelThumbs(); };
   $("#rl-trans input").checked = r.transitions; $("#rl-trans input").onchange = (e) => { r.transitions = e.target.checked; keepReel(); };
   wireMusic();
+  $$(".rl [data-step]").forEach((b) => (b.onclick = () => reelStep(+b.dataset.step)));
+  $("#rl-back").onclick = () => reelStep(state.reelStep - 1, true); $("#rl-next").onclick = () => reelStep(state.reelStep + 1, true);
   $("#rl-clear").onclick = () => setReel([], "Reel cleared.");
   $("#rl-save").onclick = saveReel;
   $("#rl-stop").onclick = () => invoke("cancel_export").catch(() => {});
   const el = $("#rl-lays"), now = reelLayout();
   el.innerHTML = edStore.layouts.map((x) => `<button data-to="${esc(x.id)}" aria-pressed="${x === now}" title="${esc([x.name, layShape(x)].filter(Boolean).join(", "))}"><span class="lay-t"><canvas></canvas></span><b>${esc(x.name)}</b></button>`).join("");
   $$("button", el).forEach((b) => (b.onclick = () => { r.layout = b.dataset.to; keepReel(); $$("button", el).forEach((o) => o.setAttribute("aria-pressed", o === b)); paintName(); }));
-  $("[aria-pressed=true]", el)?.scrollIntoView({ block: "nearest" });
+  reelStep(state.reelStep || 0);
   for (const x of edStore.layouts) whenPictures(x.look, reelThumbs);
   document.fonts?.load('400 40px "Gasoek One"').then(reelThumbs, () => {});
   paintReel();
@@ -328,15 +349,15 @@ function paintReel(focus) {
   markPicks();
   const el = $("#rl-list"); if (!el) return;
   const { items } = getReel(), top = el.scrollTop, more = items.length > (el._n ?? items.length); el._n = items.length;
-  $("#rl-sum").textContent = items.length ? `${plural(items.length, "clip")}, ${clock(reelMs(items))}` : "";
-  $("#rl-clear").hidden = !items.length; $("#rl-trans").hidden = items.length < 2;
+  $("#rl-sum").textContent = items.length ? `${plural(items.length, "clip")}, ${clock(reelMs(items))}` : "No clips yet";
+  $("#rl-cl").hidden = !items.length; $("#rl-trans").hidden = items.length < 2;
   el.innerHTML = items.map((i, n) => `<div class="rl-row" role="listitem" tabindex="0" data-n="${n}" aria-label="${n + 1}, ${esc(i.name)}. Up and down arrows move it, Enter edits it, Delete takes it out" title="Click to edit, drag to move"><span class="rl-i">${n + 1}</span><span class="cc-v">${stillTag(i.still, i.stillMs)}</span>
       <div class="rl-n"><b>${esc(i.name)}</b><small title="${esc(i.why)}">${clock(i.to - i.from)}, ${esc(i.why)}</small></div><button class="rl-x" aria-label="Take ${esc(i.name)} out of the reel" title="Take out">${ico("x")}</button></div>`).join("")
     || `<p class="rl-none">Click the clips you want and they line up here. Drag them to change the order, or click one to change where it starts and ends.</p>`;
   const moved = (from, to) => { const list = [...items]; list.splice(to, 0, ...list.splice(from, 1)); setReel(list); paintReel(to); };
   const out = (n) => { setReel(items.filter((_, k) => k !== n), `${items[n].name} is out of the reel.`); };
   $$(".rl-row", el).forEach((row, n) => {
-    $(".rl-x", row).onclick = () => { out(n); ($(`[data-n="${Math.min(n, items.length - 2)}"]`, el) || $("#rl-save")).focus(); };
+    $(".rl-x", row).onclick = () => { out(n); ($(`[data-n="${Math.min(n, items.length - 2)}"]`, el) || $('.rl [data-step="0"]')).focus(); };
     row.onkeydown = (e) => {
       if (e.target !== row) return;
       const to = n + ({ ArrowUp: -1, ArrowDown: 1 }[e.key] || 0);
@@ -350,8 +371,10 @@ function paintReel(focus) {
   });
   el.scrollTop = more ? el.scrollHeight : top;
   if (focus != null) $(`[data-n="${focus}"]`, el)?.focus();
+  // The layouts are drawn over the first clip, also from the step that doesn't show it.
+  const first = $("video", el); if (first) { first.preload = "metadata"; first.src = first.dataset.still; first.removeAttribute("data-still"); }
   loadStills(el); reelSaving(); paintName(); reelThumbs();
-  const v = $("video", el); if (v) v.onloadeddata = v.onseeked = reelThumbs;
+  if (first) first.onloadeddata = first.onseeked = reelThumbs;
 }
 // Dragging a row up or down; the others make room. A press that goes nowhere is a click. It's done with the pointer
 // because the app's window keeps the browser's own drag and drop to itself.
@@ -382,23 +405,23 @@ function dragRow(el, row, n, moved, click) {
 // getReel().music: { path, from, balance } or null. The songs come with the app
 // or are the files in the music folder; "Add a file" copies one there.
 const SONG_KINDS = ".mp3,.m4a,.aac,.wav,.flac,.ogg", SONG_TRY = 15;
-const reelMusic = () => { const m = getReel().music; return m && { path: m.path, from_ms: Math.round(m.from * 1000), balance: m.balance }; };
-const musicPicker = () => `<span class="rl-l" id="rl-ml">Music</span><div class="rl-mu"><button class="rl-song" id="rl-song" popovertarget="rl-songs" aria-labelledby="rl-ml rl-song"></button><button class="btn small" id="rl-hear" hidden>${ico("play")}Listen</button></div>
-      <div class="rl-songs" id="rl-songs" popover aria-label="Songs"></div>
-      <div class="rl-mix" id="rl-mix" hidden><label for="rl-at">Starts at</label><input type="range" id="rl-at" min="0" max="0" step="0.1"><output id="rl-at-t" for="rl-at"></output>
+const reelMusic = (r) => { const m = r.music; return m && { path: m.path, from_ms: Math.round(m.from * 1000), balance: m.balance }; };
+const musicPicker = () => `<div class="rl-songs" id="rl-songs" role="group" aria-label="Songs"></div>
+      <div class="rl-f rl-on" id="rl-on" hidden><div class="rl-lh"><b id="rl-now"></b><button class="btn small" id="rl-hear">${ico("play")}Listen</button></div>
+      <div class="rl-mix"><label for="rl-at">Starts at</label><input type="range" id="rl-at" min="0" max="0" step="0.1"><output id="rl-at-t" for="rl-at"></output>
         <label for="rl-bal">Game</label><input type="range" id="rl-bal" min="0" max="1" step="0.05" aria-label="Balance between game and music"><span>Music</span></div>
-      <p id="rl-mine" hidden>Pick music you're allowed to post. Other songs can get a video muted or blocked.</p>
+      <p id="rl-mine" hidden>Pick music you're allowed to post. Other songs can get a video muted or blocked.</p></div>
       <input type="file" id="rl-file" accept="${SONG_KINDS}" hidden><audio id="rl-audio" preload="metadata"></audio><audio id="rl-try" preload="none"></audio>`;
 async function wireMusic() {
-  const r = getReel(), pick = $("#rl-song"), hear = $("#rl-hear"), at = $("#rl-at"), bal = $("#rl-bal"), au = $("#rl-audio"), file = $("#rl-file"), menu = $("#rl-songs"), tryIt = $("#rl-try");
+  const r = getReel(), hear = $("#rl-hear"), at = $("#rl-at"), bal = $("#rl-bal"), au = $("#rl-audio"), file = $("#rl-file"), menu = $("#rl-songs"), tryIt = $("#rl-try");
   for (const a of [au, tryIt]) { viewerSound(a); a.muted = false; }
-  let songs = [];
+  let songs = [], adding = false;
   const time = () => { $("#rl-at-t").textContent = clock(at.value * 1000); at.setAttribute("aria-valuetext", clock(at.value * 1000)); };
   function paint() {
     const m = r.music;
     const now = songs.find((s) => s.path === m?.path);
-    pick.innerHTML = `${ico("music")}${esc(now?.name || "No music")}`;
-    hear.hidden = $("#rl-mix").hidden = !m; $("#rl-mine").hidden = !m || !!now?.mood;
+    $$("[data-song]", menu).forEach((b) => b.setAttribute("aria-pressed", b.dataset.song === (m?.path || "")));
+    $("#rl-on").hidden = !m; $("#rl-now").textContent = $("#rl-now").title = now?.name || ""; $("#rl-mine").hidden = !!now?.mood;
     if (!m) { au.pause(); au.removeAttribute("src"); return; }
     bal.value = m.balance;
     if (au._path !== m.path || !au.src) { au._path = m.path; au.src = fileSrc(m.path); at.max = Math.max(m.from, 0); }
@@ -414,51 +437,43 @@ async function wireMusic() {
     menu.innerHTML = `<div class="sg"><button class="sg-pick" data-song="" aria-pressed="${!r.music}">No music</button></div>${part("Your files", songs.filter((s) => !s.mood))}${moods.map((m) => part(esc(m), songs.filter((s) => s.mood === m))).join("")}
       <div class="sg-do"><button class="btn small" id="sg-add">${ico("plus")}Add a file</button><button class="btn small" id="sg-dir">${ico("folder-open")}Open my music folder</button></div>`;
     menu.scrollTop = top; playing();
-    $$("[data-song]", menu).forEach((b) => (b.onclick = () => { if (b.dataset.song !== (r.music?.path || "")) choose(b.dataset.song); menu.hidePopover(); }));
+    $$("[data-song]", menu).forEach((b) => (b.onclick = () => { if (b.dataset.song !== (r.music?.path || "")) choose(b.dataset.song); }));
     $$("[data-try]", menu).forEach((b) => (b.onclick = () => {
       if (tryIt._path === b.dataset.try && !tryIt.paused) { tryIt.pause(); return; }
       au.pause(); tryIt._path = b.dataset.try; tryIt.src = fileSrc(b.dataset.try);
       tryIt.play().catch((e) => { if (e.name !== "AbortError") toast("That song can't be played here."); });
     }));
-    $("#sg-add").onclick = () => { menu.hidePopover(); file.click(); };
-    $("#sg-dir").onclick = () => { menu.hidePopover(); invoke("open_music_folder").catch((e) => toast(esc(e?.message || e))); };
+    $("#sg-add").onclick = () => file.click();
+    $("#sg-dir").onclick = () => invoke("open_music_folder").catch((e) => toast(esc(e?.message || e)));
   }
   const playing = () => $$("[data-try]", menu).forEach((b) => { const on = !tryIt.paused && tryIt._path === b.dataset.try; b.classList.toggle("on", on); b.innerHTML = ico(on ? "square" : "play", "solid"); b.setAttribute("aria-label", `${on ? "Stop" : "Play"} ${b.dataset.name}`); });
   tryIt.onplay = tryIt.onpause = tryIt.onended = playing;
   tryIt.ontimeupdate = () => { if (tryIt.currentTime >= SONG_TRY) tryIt.pause(); };
-  menu.onbeforetoggle = (e) => {
-    if (e.newState !== "open") { tryIt.pause(); return; }
-    list();
-    // Over the picker or under it, wherever there's more room.
-    const b = pick.getBoundingClientRect(), up = b.top > innerHeight - b.bottom, wide = $(".rl-mu").getBoundingClientRect().width;
-    Object.assign(menu.style, { left: `${b.left}px`, width: `${wide}px`, maxHeight: `${Math.min(440, (up ? b.top : innerHeight - b.bottom) - 16)}px`, top: up ? "auto" : `${b.bottom + 4}px`, bottom: up ? `${innerHeight - b.top + 4}px` : "auto" });
-  };
-  menu.ontoggle = (e) => { if (e.newState === "open") $("[aria-pressed=true]", menu)?.scrollIntoView({ block: "nearest" }); };
   const load = async () => {
     try { songs = await invoke("list_music"); } catch { songs = []; }
     // Its file was taken out of the folder.
     if (r.music && !songs.some((s) => s.path === r.music.path)) { r.music = null; keepReel(); }
-    if (pick.isConnected) { paint(); if (menu.matches(":popover-open")) list(); }
+    if (menu.isConnected) { list(); paint(); }
   };
   au.onloadedmetadata = () => { if (!r.music || !isFinite(au.duration)) return; at.max = Math.max(0, au.duration - 1).toFixed(1); at.value = r.music.from; time(); };
   au.onplay = au.onpause = () => { hear.innerHTML = au.paused ? `${ico("play")}Listen` : `${ico("square", "solid")}Stop`; };
   file.onchange = async () => {
     const f = file.files[0]; file.value = ""; if (!f) return;
-    pick.disabled = true;
+    $("#sg-add").disabled = true; adding = true;
     try {
       const s = await invoke("add_music", new Uint8Array(await f.arrayBuffer()), { headers: { name: encodeURIComponent(f.name) } });
-      choose(s.path); await load();
+      choose(s.path); await load(); $("[aria-pressed=true]", menu)?.scrollIntoView({ block: "nearest" });
     } catch (e) { toast(esc(e?.message || e)); }
-    pick.disabled = false;
+    adding = false; if ($("#sg-add")) $("#sg-add").disabled = false;
   };
   // Listening starts where the music will; dragging the bar moves along.
   const from = () => { au.currentTime = +at.value; };
-  hear.onclick = () => { if (!au.paused) au.pause(); else { from(); au.play().catch(() => toast("That song can't be played here.")); } };
+  hear.onclick = () => { if (!au.paused) au.pause(); else { tryIt.pause(); from(); au.play().catch(() => toast("That song can't be played here.")); } };
   at.oninput = () => { if (!r.music) return; r.music.from = +at.value; time(); keepReel(); if (!au.paused) from(); };
   bal.oninput = () => { if (r.music) { r.music.balance = +bal.value; keepReel(); } };
   await load();
   // Files put into the folder by hand show up when the window is back.
-  const back = () => { if (!pick.isConnected) window.removeEventListener("focus", back); else if (!pick.disabled) load(); };
+  const back = () => { if (!menu.isConnected) window.removeEventListener("focus", back); else if (!adding) load(); };
   window.addEventListener("focus", back);
 }
 // A video that plays stops the song.
@@ -477,18 +492,22 @@ async function saveReel() {
   state.exporting = { id: "reel", clip: true, reel: true, p: 0, about: videoAbout(r) }; reelSaving();
   try {
     // The layout is worked out for the shape of the footage: the first still that loaded knows it.
-    const v = $$("#rl-list video").find((x) => x.videoWidth), [vw, vh] = v ? [v.videoWidth, v.videoHeight] : [1920, 1080];
-    const { look } = reelLayout(), title = reelName();
-    await document.fonts?.load('400 40px "Gasoek One"').catch(() => {});
-    // Modes lay the game's display out differently, so each kind gets its own drawing.
-    const huds = [...new Set(on.map((i) => hudOf(i.mode)))], scenes = [], pictures = [];
-    for (const h of huds) {
-      const ed = { title, look, mode: on.find((i) => hudOf(i.mode) === h).mode }, s = await edScene(ed, edFrame(ed, vw, vh));
-      for (const l of s.scene.layers) if (l.kind === "picture") l.index += pictures.length;
-      scenes.push(s.scene); pictures.push(...s.pictures);
-    }
-    // One clip keeps its map and time in the name of the file.
-    if (on.length === 1) { const [i] = on; await invoke("render_clip", { id: i.id || null, path: i.path || null, fromMs: Math.round(i.from), toMs: Math.round(i.to), title, scene: scenes[0], pictures, music: reelMusic() }); return; }
-    await invoke("render_reel", { items: on.map((i) => ({ id: i.id || null, path: i.path || null, from_ms: Math.round(i.from), to_ms: Math.round(i.to), scene: huds.indexOf(hudOf(i.mode)) })), title: title || "Reel", scenes, pictures, transitions: r.transitions, music: reelMusic() });
+    const v = $$("#rl-list video").find((x) => x.videoWidth), [vw, vh] = v ? [v.videoWidth, v.videoHeight] : await footageSize(on) || [1920, 1080];
+    await sendReel(r, reelLayout().look, reelName(), [vw, vh]);
   } catch (e) { state.exporting = null; reelSaving(); toast(esc(e?.message || e)); }
+}
+// Has the app make the video of a reel with this layout.
+async function sendReel(r, look, title, [vw, vh]) {
+  const on = r.items;
+  await document.fonts?.load('400 40px "Gasoek One"').catch(() => {});
+  // Modes lay the game's display out differently, so each kind gets its own drawing.
+  const huds = [...new Set(on.map((i) => hudOf(i.mode)))], scenes = [], pictures = [];
+  for (const h of huds) {
+    const ed = { title, look, mode: on.find((i) => hudOf(i.mode) === h).mode }, s = await edScene(ed, edFrame(ed, vw, vh));
+    for (const l of s.scene.layers) if (l.kind === "picture") l.index += pictures.length;
+    scenes.push(s.scene); pictures.push(...s.pictures);
+  }
+  // One clip keeps its map and time in the name of the file.
+  if (on.length === 1) { const [i] = on; await invoke("render_clip", { id: i.id || null, path: i.path || null, fromMs: Math.round(i.from), toMs: Math.round(i.to), title, scene: scenes[0], pictures, music: reelMusic(r) }); return; }
+  await invoke("render_reel", { items: on.map((i) => ({ id: i.id || null, path: i.path || null, from_ms: Math.round(i.from), to_ms: Math.round(i.to), scene: huds.indexOf(hudOf(i.mode)) })), title: title || "Reel", scenes, pictures, transitions: r.transitions, music: reelMusic(r) });
 }

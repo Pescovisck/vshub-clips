@@ -99,7 +99,7 @@ const LONGEST: i64 = 60_000;
 /// The moments of a game that can be watched, best first. `footage` is the
 /// start and end of each file still there.
 pub fn moments(s: &Session, footage: &[(i64, i64)]) -> Vec<Moment> {
-    let mut out: Vec<Moment> = s.matches.iter().flat_map(|m| of_match(m, &s.reactions)).filter(|m| shown(m, footage)).collect();
+    let mut out: Vec<Moment> = s.matches.iter().flat_map(|m| of_match(m, &s.reactions, s.settled)).filter(|m| shown(m, footage)).collect();
     out.sort_by_key(|m| (std::cmp::Reverse(m.score), m.from_ms));
     out
 }
@@ -145,8 +145,8 @@ pub fn mostly_known(found: &[Session]) -> bool {
 }
 
 /// In order.
-fn own_elims(s: &Session) -> Vec<Event> {
-    let mut v: Vec<Event> = s.matches.iter().flat_map(elims_of).collect();
+pub(crate) fn own_elims(s: &Session) -> Vec<Event> {
+    let mut v: Vec<Event> = s.matches.iter().flat_map(|m| elims_of(m, s.settled)).collect();
     v.sort_by_key(|e| e.t_ms);
     v
 }
@@ -155,9 +155,12 @@ fn own_elims(s: &Session) -> Vec<Event> {
 /// match when the scoreboard's count leaves room for it (another was missed
 /// then), but it's no second elim to show. Two in a row on the same player
 /// have two rows in the kill feed.
-fn elims_of(m: &Match) -> Vec<Event> {
+fn elims_of(m: &Match, settled: bool) -> Vec<Event> {
     let mut all: Vec<&Event> = m.events.iter().filter(|e| e.kind == EventKind::Elim).filter(counts).collect();
     all.sort_by_key(|e| e.t_ms);
+    if settled {
+        return all.into_iter().cloned().collect();
+    }
     let mut same: Vec<Vec<&Event>> = Vec::new();
     for e in all {
         let last = |g: &Vec<&Event>| e.detail.is_some() && g[0].detail == e.detail && e.t_ms - g[g.len() - 1].t_ms <= REREAD;
@@ -246,13 +249,13 @@ fn reaction(r: &Reaction) -> Moment {
     Moment { from_ms: r.start_ms - REACT_LEAD, to_ms: r.end_ms + REACT_TAIL, ..moment(kind, 1, vec![r.start_ms, r.end_ms], score) }
 }
 
-fn of_match(m: &Match, reactions: &[Reaction]) -> Vec<Moment> {
+fn of_match(m: &Match, reactions: &[Reaction], settled: bool) -> Vec<Moment> {
     let of = |kind: EventKind| {
         let mut v: Vec<&Event> = m.events.iter().filter(|e| e.kind == kind).filter(counts).collect();
         v.sort_by_key(|e| e.t_ms);
         v
     };
-    let once = elims_of(m);
+    let once = elims_of(m, settled);
     let elims: Vec<&Event> = once.iter().collect();
     let (deaths, revives) = (of(EventKind::Death), of(EventKind::Revive));
     let mut found = Vec::new();

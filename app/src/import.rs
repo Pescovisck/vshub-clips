@@ -3,24 +3,32 @@
 //! in them goes to `<recordings>\imported`. The videos themselves stay where
 //! they are: nothing here writes to, moves or deletes one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 
 use crate::highlights;
 use crate::hud::HudProfile;
-use crate::oldfeed::Feed;
-use crate::session::{ChunkRef, EventKind, Session};
+use crate::oldfeed::{self, Feed};
+use crate::ownrows;
+use crate::session::{ChunkRef, Event, EventKind, EventStatus, Match, Session};
 use crate::store::{self, SavedMoment, Store};
+use crate::types::{Observation, Source};
 use crate::vod::{self, Analysis};
 
-/// Raised when videos already read should be read again.
-const VERSION: u32 = 1;
-/// A video up to this long was cut around something: it is one moment.
-const CLIP_MS: i64 = 95_000;
+/// Raised when more can be made of what was read: quick, the videos aren't
+/// gone through again.
+const VERSION: u32 = 2;
+/// Raised when the videos have to be read again.
+const READS: u32 = 1;
+/// A video up to this long was cut around something: it is one moment. Even
+/// a match joined just before its end takes longer.
+pub const CLIP_MS: i64 = 180_000;
+/// What the player said about an elim is about the one this near.
+const FIX_NEAR_MS: i64 = 1_200;
 /// Reports of old recordings have ids that start with this.
 const PREFIX: &str = "old_";
 
@@ -55,9 +63,31 @@ pub struct Video {
     pub feed: Option<Feed>,
     #[serde(default)]
     pub version: u32,
+    /// `READS` of what's kept in `reads`; 0: nothing is.
+    #[serde(default)]
+    pub reads: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixes: Vec<Fix>,
     /// The reports of what's in it.
     #[serde(default)]
     pub reports: Vec<String>,
+}
+
+/// What the player said about an elim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fix {
+    /// Into the video.
+    pub at_ms: i64,
+    /// There is one here, or there isn't.
+    pub real: bool,
+}
+
+/// Everything read in a video, kept so it's only gone through once.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    feed: Option<Feed>,
+    last_t: i64,
+    observations: Vec<Observation>,
 }
 
 impl Video {
@@ -89,6 +119,19 @@ pub struct Found {
     pub mode: Option<String>,
     pub map: Option<String>,
     pub moments: Vec<SavedMoment>,
+    pub elims: Vec<Elim>,
+}
+
+/// One of your elims, for the player to check.
+#[derive(Debug, Clone, Serialize)]
+pub struct Elim {
+    pub at_ms: i64,
+    pub weapon: Option<String>,
+    pub who: Option<String>,
+    /// Read well, or said by the player.
+    pub sure: bool,
+    /// The player took it out.
+    pub gone: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -118,6 +161,8 @@ struct Inner {
     root: PathBuf,
     list: List,
     found: HashMap<String, Vec<Found>>,
+    /// Being read now.
+    busy: HashSet<String>,
 }
 
 #[derive(Default)]
@@ -134,7 +179,7 @@ impl Library {
                 v.state = State::Waiting;
             }
         }
-        *self.0.lock() = Inner { root, list, found: HashMap::new() };
+        *self.0.lock() = Inner { root, list, found: HashMap::new(), busy: HashSet::new() };
     }
 
     pub fn store(&self) -> Result<Store> {
@@ -175,7 +220,7 @@ impl Library {
         let more = new.iter().any(|n| !i.list.names.contains(n));
         for v in i.list.videos.iter_mut().filter(|v| v.state == State::Done) {
             let found: Vec<Session> = v.reports.iter().filter_map(|id| store.load_session(id).ok()).collect();
-            if found.iter().any(|s| gone.contains(&s.player_name)) || (more && !highlights::mostly_known(&found)) {
+            if v.reads == READS || found.iter().any(|s| gone.contains(&s.player_name)) || (more && !highlights::mostly_known(&found)) {
                 v.state = State::Waiting;
             }
         }
@@ -236,6 +281,7 @@ impl Library {
         i.list.videos = stay;
         for v in &gone {
             i.found.remove(&v.id);
+            let _ = std::fs::remove_file(i.kept(&v.id));
             forget(&store, &v.reports);
         }
         i.save()
@@ -264,14 +310,89 @@ impl Library {
         Ok(View { folders: list.folders.clone(), paused: list.paused, names: list.names.clone(), videos })
     }
 
-    /// The next one to read, the short ones first.
+    /// The next one to read, the short ones first. It's not given out again
+    /// until it was read.
     pub fn next(&self) -> Option<Video> {
-        self.0.lock().list.videos.iter().filter(|v| v.state == State::Waiting && v.path.exists()).min_by_key(|v| (v.length_ms, v.at_ms)).cloned()
+        let mut i = self.0.lock();
+        let v = i.list.videos.iter().filter(|v| v.state == State::Waiting && !i.busy.contains(&v.id) && v.path.exists()).min_by_key(|v| (v.reads != READS, v.length_ms, v.at_ms)).cloned()?;
+        i.busy.insert(v.id.clone());
+        Some(v)
+    }
+
+    /// It won't be read now after all.
+    pub fn put_back(&self, v: &Video) {
+        self.0.lock().busy.remove(&v.id);
+    }
+
+    /// Whether an elim at this time is one, or None to take back what was said
+    /// about it. `id`: its report.
+    pub fn fix(&self, id: &str, at_ms: i64, real: Option<bool>) -> Result<()> {
+        let mut i = self.0.lock();
+        let Some(v) = i.list.videos.iter_mut().find(|v| v.reports.iter().any(|r| r == id)) else { bail!("That video isn't on the list any more.") };
+        let at_ms = at_ms - v.at_ms;
+        v.fixes.retain(|f| (f.at_ms - at_ms).abs() > FIX_NEAR_MS / 4);
+        v.fixes.extend(real.map(|real| Fix { at_ms, real }));
+        let id = v.id.clone();
+        i.found.remove(&id);
+        i.save()
+    }
+
+    /// Reads what's waiting, up to `most` videos and as many side by side as
+    /// `slots` readers allow, until `stop`. `told` gets how far each is.
+    pub fn read_waiting(&self, player: &str, prof: &HudProfile, slots: usize, most: usize, stop: &(dyn Fn() -> bool + Sync), told: &(dyn Fn(&[(String, f32)]) + Sync)) -> Result<()> {
+        let (free, back) = (Mutex::new(slots), Condvar::new());
+        let going: Mutex<Vec<(String, f32)>> = Default::default();
+        let failed: Mutex<Option<anyhow::Error>> = Default::default();
+        std::thread::scope(|sc| {
+            for _ in 0..most {
+                if stop() || failed.lock().is_some() {
+                    break;
+                }
+                let Some(v) = self.next() else { break };
+                let want = if v.is_clip() || v.reads == READS { 1 } else { ((v.length_ms / vod::PART_MS) as usize).clamp(1, slots) };
+                let n = {
+                    let mut f = free.lock();
+                    while *f < want.min(slots.div_ceil(2)) {
+                        back.wait(&mut f);
+                    }
+                    let n = want.min(*f);
+                    *f -= n;
+                    n
+                };
+                going.lock().push((v.id.clone(), 0.0));
+                let (free, back, going, failed) = (&free, &back, &going, &failed);
+                sc.spawn(move || {
+                    let progress = |ms: i64| {
+                        let mut g = going.lock();
+                        if let Some(x) = g.iter_mut().find(|x| x.0 == v.id) {
+                            x.1 = (ms as f32 / v.length_ms.max(1) as f32).min(1.0).max(x.1);
+                        }
+                        told(&g);
+                    };
+                    if let Err(e) = self.read(&v, player, prof, n, stop, &progress) {
+                        failed.lock().get_or_insert(e);
+                    }
+                    let mut g = going.lock();
+                    g.retain(|x| x.0 != v.id);
+                    told(&g);
+                    drop(g);
+                    *free.lock() += n;
+                    back.notify_all();
+                });
+            }
+        });
+        failed.into_inner().map_or(Ok(()), Err)
     }
 
     /// Reads one video and keeps what's in it. False when `stop` ended it
     /// first: it is still to be read then.
     pub fn read(&self, v: &Video, player: &str, prof: &HudProfile, threads: usize, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<bool> {
+        let res = self.read_one(v, player, prof, threads, stop, progress);
+        self.put_back(v);
+        res
+    }
+
+    fn read_one(&self, v: &Video, player: &str, prof: &HudProfile, threads: usize, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<bool> {
         let store = self.store()?;
         let others = self.0.lock().list.names.clone();
         let names: Vec<&str> = std::iter::once(player).chain(others.iter().map(String::as_str)).collect();
@@ -294,10 +415,12 @@ impl Library {
         let Some(x) = i.list.videos.iter_mut().find(|x| x.id == v.id) else {
             // Its folder was taken off the list meanwhile.
             forget(&store, &reports);
+            let _ = std::fs::remove_file(i.kept(&v.id));
             return Ok(true);
         };
         let before: Vec<String> = std::mem::take(&mut x.reports).into_iter().filter(|r| !reports.contains(r)).collect();
         forget(&store, &before);
+        x.reads = if state == State::Done { READS } else { 0 };
         (x.state, x.error, x.feed, x.version, x.reports) = (state, error, feed, VERSION, reports);
         if i.list.names != others {
             // They changed meanwhile.
@@ -318,12 +441,23 @@ impl Library {
     }
 
     fn sessions(&self, v: &Video, names: &[&str], prof: &HudProfile, threads: usize, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<(Option<Feed>, Vec<Session>)> {
-        crate::health::mf_start()?;
-        let layout = Default::default();
-        let told = vod::feed_of(&v.path, prof, &layout, stop)?;
-        let feed = told.or_else(|| self.feed_around(v.at_ms)).unwrap_or_else(|| Feed::likely(v.at_ms));
-        let job = vod::Job { file: &v.path, player: names[0], prof, layout, feed, base: v.at_ms, from: 0, to: i64::MAX, threads };
-        let got = vod::read(&job, stop, progress)?;
+        let kept = self.0.lock().kept(&v.id);
+        let got = match (v.reads == READS).then(|| load_kept(&kept)).transpose() {
+            Ok(Some(k)) => k,
+            _ => {
+                crate::health::mf_start()?;
+                let layout = Default::default();
+                // Telling takes a while, and before the redesign there was one kind.
+                let told = if v.at_ms < oldfeed::SURELY_TILTED { Some(Feed::Tilted) } else { vod::feed_of(&v.path, prof, &layout, stop)? };
+                let feed = told.or_else(|| self.feed_around(v.at_ms)).unwrap_or_else(|| Feed::likely(v.at_ms));
+                let job = vod::Job { file: &v.path, player: names[0], prof, layout, feed, base: v.at_ms, from: 0, to: i64::MAX, threads };
+                let got = vod::read(&job, stop, progress)?;
+                let k = Kept { feed: told, last_t: got.last_t, observations: got.observations };
+                save_kept(&kept, &k)?;
+                k
+            }
+        };
+        let told = got.feed;
         // Read once, then gone through as each name: the one the kill feed
         // shows most is who played.
         let mut best: Option<(usize, &str, Vec<Session>)> = None;
@@ -332,8 +466,16 @@ impl Library {
             for o in &got.observations {
                 a.feed(o);
             }
-            let found = a.finish(got.last_t);
+            let mut found = a.finish(got.last_t);
             let n = rows_of(&found, name);
+            let mine = ownrows::rows(&got.observations, name);
+            if found.is_empty() && !mine.is_empty() {
+                let mut s = Session::new(v.at_ms, name);
+                s.matches.push(empty_match(v));
+                found.push(s);
+            }
+            ownrows::settle(&mut found, &mine);
+            let n = n + mine.iter().map(|r| r.reads).sum::<usize>();
             if best.as_ref().is_none_or(|(most, ..)| n > *most) {
                 best = Some((n, name, found));
             }
@@ -344,10 +486,25 @@ impl Library {
 }
 
 impl Inner {
+    /// Where what was read in a video is kept.
+    fn kept(&self, id: &str) -> PathBuf {
+        self.root.join("reads").join(format!("{id}.json.gz"))
+    }
     fn save(&self) -> Result<()> {
         std::fs::create_dir_all(&self.root)?;
         store::write_atomic(&self.root.join("videos.json"), &serde_json::to_vec_pretty(&self.list)?)
     }
+}
+
+fn load_kept(path: &Path) -> Result<Kept> {
+    Ok(serde_json::from_reader(std::io::BufReader::new(flate2::read::GzDecoder::new(std::fs::File::open(path)?)))?)
+}
+
+fn save_kept(path: &Path, k: &Kept) -> Result<()> {
+    std::fs::create_dir_all(path.parent().unwrap_or(path))?;
+    let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    serde_json::to_writer(&mut z, k)?;
+    store::write_atomic(path, &z.finish()?)
 }
 
 /// The kill feed rows with this name in them.
@@ -388,7 +545,45 @@ fn reports(v: &Video, mut found: Vec<Session>, player: &str) -> Vec<Session> {
     found
 }
 
+/// The report with what the player said about its elims.
+fn fixed(v: &Video, s: &Session) -> Session {
+    let mut s = s.clone();
+    for f in &v.fixes {
+        let at = v.at_ms + f.at_ms;
+        let near = s.matches.iter_mut().flat_map(|m| &mut m.events).filter(|e| e.kind == EventKind::Elim && matches!(e.status, EventStatus::Confirmed | EventStatus::Unverified | EventStatus::Removed) && (e.t_ms - at).abs() <= FIX_NEAR_MS).min_by_key(|e| (e.t_ms - at).abs());
+        match near {
+            Some(e) => (e.status, e.user_locked) = (if f.real { EventStatus::Confirmed } else { EventStatus::Removed }, true),
+            None if f.real => {
+                if s.matches.is_empty() {
+                    s.matches.push(empty_match(v));
+                }
+                let k = s.matches.iter().rposition(|m| m.started_ms <= at).unwrap_or(0);
+                s.matches[k].events.push(Event { id: 0, t_ms: at, kind: EventKind::Elim, detail: None, raw_detail: None, team: None, weapon: None, source: Source::Manual, confidence: 1.0, status: EventStatus::Confirmed, range_start_ms: None, user_locked: true, user_who: None });
+            }
+            None => {}
+        }
+    }
+    s
+}
+
+fn empty_match(v: &Video) -> Match {
+    blank(v.at_ms, v.at_ms + v.length_ms)
+}
+
+pub(crate) fn blank(from: i64, to: i64) -> Match {
+    Match { index: 1, label: String::new(), started_ms: from, ended_ms: Some(to), end_kind: None, end_text: None, events: Vec::new(), scoreboards: Vec::new(), stats: Default::default(), kills: Vec::new(), roster_reads: Vec::new(), chat: Vec::new(), own_wipes: Vec::new(), lobby: Default::default(), map: None }
+}
+
 fn in_report(v: &Video, s: &Session) -> Found {
+    let s = &fixed(v, s);
+    let mut elims: Vec<Elim> = s
+        .matches
+        .iter()
+        .flat_map(|m| &m.events)
+        .filter(|e| e.kind == EventKind::Elim && (matches!(e.status, EventStatus::Confirmed | EventStatus::Unverified) || (e.status == EventStatus::Removed && e.user_locked)))
+        .map(|e| Elim { at_ms: e.t_ms, weapon: e.weapon.clone(), who: e.detail.clone(), sure: e.status != EventStatus::Unverified, gone: e.status == EventStatus::Removed })
+        .collect();
+    elims.sort_by_key(|e| e.at_ms);
     let span = (v.at_ms, v.at_ms + v.length_ms);
     let all = if v.is_clip() {
         vec![highlights::whole(s, span)]
@@ -404,7 +599,7 @@ fn in_report(v: &Video, s: &Session) -> Found {
             SavedMoment { path: v.path.clone(), still_ms: m.peak_ms() - v.at_ms, moment: m }
         })
         .collect();
-    Found { id: s.id.clone(), started_ms: s.started_ms, mode: s.mode.clone(), map: s.map.clone(), moments }
+    Found { id: s.id.clone(), started_ms: s.started_ms, mode: s.mode.clone(), map: s.map.clone(), moments, elims }
 }
 
 fn group(folder: &Path, file: &Path) -> String {
@@ -440,7 +635,7 @@ fn scan(folder: &Path, except: &Path) -> Vec<Video> {
             continue;
         }
         let written = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
-        out.push(Video { id, at_ms: time_in(&name).unwrap_or(written - length_ms), length_ms, bytes: m.len(), folder: folder.to_path_buf(), path, state: State::Waiting, error: None, feed: None, version: VERSION, reports: Vec::new() });
+        out.push(Video { id, at_ms: time_in(&name).unwrap_or(written - length_ms), length_ms, bytes: m.len(), folder: folder.to_path_buf(), path, state: State::Waiting, error: None, feed: None, version: VERSION, reads: 0, fixes: Vec::new(), reports: Vec::new() });
     }
     out
 }
@@ -545,10 +740,6 @@ mod tests {
         d
     }
 
-    fn a_match(started_ms: i64) -> crate::session::Match {
-        serde_json::from_value(serde_json::json!({"index": 1, "label": "R1", "started_ms": started_ms, "ended_ms": started_ms + 30_000, "end_kind": null, "events": [], "scoreboards": [], "stats": crate::session::Stats::default()})).unwrap()
-    }
-
     /// The smallest file with a length: a movie header and nothing else.
     fn video(path: &Path, ms: u32, more: usize) {
         let mut mvhd = vec![0u8; 100];
@@ -582,8 +773,53 @@ mod tests {
     }
 
     #[test]
+    fn what_you_say_about_an_elim_stands() {
+        let (rec, old) = (folder("fix-rec"), folder("fix-old"));
+        video(&old.join("clip_1_20250607_213045.mp4"), 30_000, 1);
+        let lib = Library::default();
+        lib.open(&rec);
+        lib.add(&old).unwrap();
+        let v = lib.next().unwrap();
+        assert!(lib.next().is_none(), "it's being read already");
+        let mut s = Session::new(v.at_ms, "ME");
+        s.id = "old_x_1".into();
+        s.settled = true;
+        let mut m = empty_match(&v);
+        let at = |ms: i64, status| Event { id: 0, t_ms: v.at_ms + ms, kind: EventKind::Elim, detail: None, raw_detail: None, team: None, weapon: None, source: Source::Killfeed, confidence: 1.0, status, range_start_ms: None, user_locked: false, user_who: None };
+        m.events = vec![at(5_000, EventStatus::Confirmed), at(9_000, EventStatus::Unverified), at(10_000, EventStatus::Duplicate)];
+        s.matches = vec![m];
+        lib.store().unwrap().save_session(&s).unwrap();
+        lib.0.lock().list.videos[0].reports = vec![s.id.clone()];
+        let elims = || {
+            let f = lib.view().unwrap().videos[0].found[0].clone();
+            (f.moments[0].moment.count, f.elims.iter().map(|e| (e.at_ms - v.at_ms, e.sure, e.gone)).collect::<Vec<_>>())
+        };
+        assert_eq!(elims(), (2, vec![(5_000, true, false), (9_000, false, false)]));
+        lib.fix(&s.id, v.at_ms + 9_000, Some(true)).unwrap();
+        lib.fix(&s.id, v.at_ms + 5_000, Some(false)).unwrap();
+        lib.fix(&s.id, v.at_ms + 20_000, Some(true)).unwrap();
+        assert_eq!(elims(), (2, vec![(5_000, true, true), (9_000, true, false), (20_000, true, false)]));
+        // It's kept, and can be taken back.
+        lib.open(&rec);
+        lib.fix(&s.id, v.at_ms + 20_000, None).unwrap();
+        lib.fix(&s.id, v.at_ms + 5_000, None).unwrap();
+        assert_eq!(elims(), (2, vec![(5_000, true, false), (9_000, true, false)]));
+        assert!(lib.fix("gone", 0, None).is_err());
+    }
+
+    #[test]
+    fn what_was_read_is_there_again() {
+        let p = folder("kept").join("reads").join("a.json.gz");
+        let o = Observation { t_ms: 7, region: "killfeed".into(), lines: Vec::new(), icons: Vec::new() };
+        save_kept(&p, &Kept { feed: Some(Feed::Tilted), last_t: 9, observations: vec![o] }).unwrap();
+        let k = load_kept(&p).unwrap();
+        assert_eq!((k.feed, k.last_t, k.observations.len(), k.observations[0].t_ms), (Some(Feed::Tilted), 9, 1, 7));
+        std::fs::write(&p, "cut short").unwrap();
+        assert!(load_kept(&p).is_err());
+    }
+
+    #[test]
     fn another_name_reads_again_only_what_it_can_help() {
-        use crate::{types::Source, session::{Event, EventStatus}};
         let (rec, old) = (folder("names-rec"), folder("names-old"));
         for (n, name) in ["known.mp4", "unknown.mp4", "former.mp4"].iter().enumerate() {
             video(&old.join(name), 30_000, n + 1);
@@ -597,7 +833,7 @@ mod tests {
         for v in &mut lib.0.lock().list.videos {
             let name = v.path.file_stem().unwrap().to_string_lossy().into_owned();
             let mut s = Session::new(v.at_ms, if name == "former" { "Former" } else { "P" });
-            let mut m = a_match(v.at_ms);
+            let mut m = empty_match(v);
             m.events.push(Event { id: 1, t_ms: v.at_ms + 5_000, kind: EventKind::Elim, detail: Some("X".into()), raw_detail: None, team: None, source: Source::Killfeed, confidence: 0.9, status: EventStatus::Confirmed, weapon: (name != "unknown").then(|| "AKM".into()), range_start_ms: None, user_locked: false, user_who: None });
             s.matches.push(m);
             let s = reports(v, vec![s], "P").remove(0);
@@ -615,7 +851,8 @@ mod tests {
     fn the_player_is_the_name_the_kill_feed_shows() {
         use crate::lobby::KillRec;
         let mut s = Session::new(0, "P");
-        let mut m = a_match(0);
+        let v = Video { id: String::new(), path: PathBuf::new(), folder: PathBuf::new(), bytes: 0, at_ms: 0, length_ms: 30_000, state: State::Done, error: None, feed: None, version: VERSION, reads: 0, fixes: Vec::new(), reports: Vec::new() };
+        let mut m = empty_match(&v);
         for (killer, victim) in [("FormerName", "Foe"), ("Foe", "FORMERNAME"), ("Mate", "Foe")] {
             m.kills.push(KillRec { killer_raw: killer.into(), victim_raw: victim.into(), ..Default::default() });
         }

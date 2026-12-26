@@ -19,6 +19,8 @@ const ICON_LEFT_TILTED: i32 = 52;
 /// The latest video seen with a tilted feed is of 25 August 2025; those of
 /// December 2026 are level. Until 1 September 2025 it was surely tilted.
 const TILTED_UNTIL: i64 = 1_756_684_800_000;
+/// Before 1 August 2025 there is no doubt.
+pub const SURELY_TILTED: i64 = 1_754_006_400_000;
 
 impl Feed {
     /// The likely one for a video of this time, when its own icons don't say.

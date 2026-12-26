@@ -46,7 +46,7 @@ pub struct Reads {
 }
 
 /// A reader for every part at least this long.
-const PART_MS: i64 = 120_000;
+pub const PART_MS: i64 = 30_000;
 
 /// Reads the video. `progress` gets the milliseconds read so far; an error
 /// when `stop` says so.
@@ -88,8 +88,8 @@ fn regions(prof: &HudProfile) -> Vec<(String, RegionDef)> {
 
 fn read_part(job: &Job, from: i64, to: i64, done: &AtomicI64, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<Reads> {
     unsafe {
-        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
     }
     let mut reader = VideoReader::open(job.file)?;

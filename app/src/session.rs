@@ -208,6 +208,9 @@ pub struct Session {
     /// Questions you chose not to answer (`confirm::Question::id`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
+    /// Every elim here is a row of its own in the kill feed (`ownrows`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settled: bool,
 }
 
 /// Bump whenever recompute logic changes in a way saved games should get.
@@ -278,6 +281,7 @@ impl Session {
             clock_marks: Vec::new(),
             reactions: Vec::new(),
             skipped: Vec::new(),
+            settled: false,
         }
     }
 

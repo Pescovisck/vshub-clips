@@ -33,7 +33,7 @@ function oldStatus() {
   const { now, videos, folders } = state.old, read = videos.filter((v) => v.state !== "waiting").length, bad = videos.filter((v) => v.state === "failed");
   const file = now.id && videos.find((v) => v.id === now.id)?.name;
   const why = { paused: "Paused.", game: "Waiting for THE FINALS to close.", viewer: "Finals Replay is recording, so this app can't read them now. Close it and start VSHUB Clips again." }[now.held];
-  const left = now.waiting, line = !left ? `All ${plural(videos.length, "video")} read.` : why || (state.settings?.player_name ? (file ? `Reading ${file}` : "Starting soon.") : "Set your in-game name in Settings first.");
+  const left = now.waiting, line = !left ? `All ${plural(videos.length, "video")} read.` : why || (state.settings?.player_name ? (now.at_once > 1 ? `Reading ${now.at_once} at once.` : file ? `Reading ${file}` : "Starting soon.") : "Set your in-game name in Settings first.");
   return `<section class="old-s" aria-label="Old recordings">
     <div class="old-l"><div class="old-t"><b>${left ? `${read} of ${videos.length} videos read` : line}</b>${left ? `<span class="sub">${esc(line)}</span>` : ""}</div>
       ${left && now.held !== "viewer" ? `<button class="btn small" id="old-pause">${state.old.paused ? `${ico("play")}Continue` : `${ico("pause")}Pause`}</button>` : ""}
@@ -82,6 +82,38 @@ function oldNow(now) {
     if (!$("#old-status")) return;
     if (first) { state.old = v; paintMoments(); } else { o.now = v.now; o.videos.forEach((x) => { const y = v.videos.find((z) => z.id === x.id); if (y) { x.state = y.state; x.error = y.error; } }); state.oldNew = true; wireOldStatus(); }
   }).catch(() => {});
+}
+
+// The elims in a moment, and how many of them the app isn't sure of.
+const elimsIn = (s, from, to) => (s.elims || []).filter((e) => e.at_ms >= from && e.at_ms <= to);
+function oldDoubt(m) {
+  const n = m.s.old ? elimsIn(m.s, m.from_ms, m.to_ms).filter((e) => !e.sure).length : 0;
+  return n ? [`${plural(n, "elim")} to check`] : [];
+}
+// Beside a moment being watched: its elims, to say which are right. `now` tells
+// where the video is, `go` plays it from somewhere.
+function oldElims(m, item, now, go) {
+  const box = $("#cn-elims"), dlg = $("#clip-now");
+  const draw = () => {
+    const s = oldMatches(state.old).find((x) => x.id === m.s.id) || m.s, list = elimsIn(s, item.from, item.to), left = list.filter((e) => !e.gone).length;
+    box.innerHTML = `<h3>${left ? plural(left, "elim") : "No elims"}</h3>
+      ${list.map((e, i) => `<div class="cn-el${e.gone ? " gone" : ""}"><button class="cn-go" data-go="${i}" title="Play it">${clock(e.at_ms - item.from)}</button><span>${esc(e.weapon || "Unknown weapon")}${e.sure ? "" : `<small>Is this an elim?</small>`}</span>
+        ${e.gone ? `<button class="btn small" data-fix="${i}" data-real="">${ico("undo-2")}Put back</button>` : `${e.sure ? "" : `<button class="btn small" data-fix="${i}" data-real="1" >Yes</button>`}<button class="btn small" data-fix="${i}" data-real="0" ${e.sure ? `aria-label="Not an elim" title="Not an elim">${ico("x")}` : ">No"}</button>`}</div>`).join("")}
+      <button class="btn small" id="cn-more" title="Stop the video where it happens first">${ico("plus")}Add an elim here</button>`;
+    $$("[data-go]", box).forEach((b) => (b.onclick = () => go(Math.max(item.from, list[+b.dataset.go].at_ms - 2000))));
+    $$("[data-fix]", box).forEach((b) => (b.onclick = () => say(list[+b.dataset.fix].at_ms, { 1: true, 0: false }[b.dataset.real] ?? null)));
+    $("#cn-more").onclick = () => say(Math.round(now()), true);
+  };
+  const say = async (at_ms, real) => {
+    try { state.old = await invoke("fix_old_elim", { id: m.s.id, atMs: at_ms, real }); } catch (e) { toast(esc(e)); return; }
+    if (!$("#cn-elims")) return;
+    draw(); $("#cn-more").focus();
+    const s = oldMatches(state.old).find((x) => x.id === m.s.id), is = s && momentsOf([s]).filter((x) => x.from_ms < item.to && x.to_ms > item.from).sort((a, b) => b.score - a.score)[0];
+    if (is) { $(".cn-b h2", dlg).textContent = momentName(is); $(".cn-b p", dlg).firstChild.data = `${momentWhy(is)}.`; }
+    // The cards behind it change once it's closed.
+    dlg.onclose = () => { dlg.onclose = null; if (state.hlFrom === "old" && $("#old-status")) paintMoments.again?.(); };
+  };
+  draw();
 }
 
 // The best moments with a weapon, up to about ten minutes, in the order they

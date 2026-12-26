@@ -13,6 +13,9 @@
 //!                [--engine standard|hardware] [--chunk SECS] [--no-audio] [--mic[=ID]]
 //!       Record a window through the real capture/encode/audio path, printing
 //!       per-chunk capture/encode cost and the process's CPU use.
+//!   hud-replay check <process.exe> <out_dir> [--mic[=ID]] [--engine standard|hardware] [--keep]
+//!       The app's recording check on a window, with its report. A copy of the
+//!       test recording stays in <out_dir> with --keep.
 //!   hud-replay edit <video.mp4> <from ms> <to ms> <edit.json> <out.mp4>
 //!       Make an edited clip the way the editor does (devtest/edit-quick-cash.json).
 //!   hud-replay old <test recordings dir> <folder> --player NAME [--most N]
@@ -93,6 +96,46 @@ fn ocr_all_regions(ocr: &Ocr, prof: &HudProfile, img: &Image, t: i64) -> Result<
         out.push(finals_core::ocr::observe(ocr, prof, &name, &r, img, t)?);
     }
     Ok(out)
+}
+
+fn cmd_check(args: &[String]) -> Result<()> {
+    use finals_core::check::{Check, Step};
+    let exe = args.get(2).context("process name")?;
+    let out = PathBuf::from(args.get(3).context("folder")?);
+    std::fs::create_dir_all(&out)?;
+    let mic = args.iter().find_map(|a| a.strip_prefix("--mic").map(|m| m.trim_start_matches('=').to_string()));
+    let settings = finals_core::settings::Settings {
+        game_process: exe.clone(),
+        recordings_dir: out.clone(),
+        record_mic: mic.is_some(),
+        mic_device: mic.unwrap_or_default(),
+        capture_engine: if arg_value(args, "--engine").as_deref() == Some("standard") { CaptureEngine::Standard } else { CaptureEngine::Hardware },
+        ..Default::default()
+    };
+    if game::find_game_window(exe).is_none() && game::find_minimized_window(exe).is_none() {
+        return Err(anyhow!("{exe} has no window"));
+    }
+    let started = Instant::now();
+    let check = Check::start(settings, 0);
+    let (mut step, mut sound, mut voice) = (None, 0.0f32, 0.0f32);
+    loop {
+        let p = check.progress();
+        (sound, voice) = (sound.max(p.sound), voice.max(p.mic));
+        if step != Some(p.step) {
+            println!("{:5.1}s {:?}", started.elapsed().as_secs_f32(), p.step);
+            step = Some(p.step);
+        }
+        if p.step == Step::Done {
+            println!("loudest: sound {sound:.2}, microphone {voice:.2}");
+            let report = p.report.context("no report")?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if let Some(path) = report.path.filter(|_| args.iter().any(|a| a == "--keep")) {
+                std::fs::copy(&path, out.join("check.mp4"))?;
+            }
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// One real upload, always private and only after a yes. Without a file it
@@ -393,12 +436,11 @@ fn cmd_old(args: &[String]) -> Result<()> {
         lib.set_names(n.split(',').map(str::to_string).collect())?;
     }
     println!("{} new, {} waiting", lib.add(&folder)?, lib.waiting());
-    for _ in 0..most {
-        let Some(v) = lib.next() else { break };
-        let t = Instant::now();
-        lib.read(&v, &player, &prof, 4, &|| false, &|_| ())?;
-        println!("{} in {:.1} s", v.path.display(), t.elapsed().as_secs_f32());
-    }
+    // --slots N: readers side by side.
+    let slots = arg_value(args, "--slots").and_then(|v| v.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map_or(2, |n| n.get()));
+    let t = Instant::now();
+    lib.read_waiting(&player, &prof, slots, most, &|| false, &|_| ())?;
+    println!("read in {:.1} s with {slots} readers", t.elapsed().as_secs_f32());
     let view = lib.view()?;
     let mut best: Option<(u32, &finals_core::store::SavedMoment, &finals_core::import::VideoView)> = None;
     for v in view.videos.iter().filter(|v| v.state != finals_core::import::State::Waiting) {
@@ -908,6 +950,7 @@ fn main() -> Result<()> {
         Some("vod") => cmd_vod(&args),
         Some("old") => cmd_old(&args),
         Some("capture-test") => cmd_capture_test(&args),
+        Some("check") => cmd_check(&args),
         Some("youtube") => cmd_youtube(&args),
         Some("health") => cmd_health(&args),
         Some("align") => cmd_align(&args),
@@ -1162,6 +1205,16 @@ fn main() -> Result<()> {
             let args: Vec<String> = args.iter().filter(|a| *a != "--cuts" && !a.starts_with("--music=")).cloned().collect();
             let [_, _, edit, out, clips @ ..] = args.as_slice() else { anyhow::bail!("usage: reel <edit.json> <out.mp4> [--cuts] [--music=<file>,<from ms>,<balance>] <video.mp4> <from ms> <to ms> ...") };
             draw(edit, out, clips, !cuts, music.as_ref())
+        }
+        // small <video.mp4> <from ms> <to ms>: a copy small enough for a chat, on the clipboard.
+        Some("small") => {
+            let [_, _, video, from, to] = args.as_slice() else { anyhow::bail!("usage: small <video.mp4> <from ms> <to ms>") };
+            let t = Instant::now();
+            let part = finals_core::export::Part { path: video.into(), from_ms: from.parse()?, to_ms: Some(to.parse()?) };
+            let s = finals_core::share::make(&[part], None, "small.mp4", &mut |_| {}, &|| false)?;
+            println!("{s:?} in {:.1}s", t.elapsed().as_secs_f32());
+            println!("{:#?}", finals_core::health::check_file(&s.path));
+            finals_core::clipboard::put_file(&s.path, None)
         }
         Some("clip") => {
             let [root, id, from, to, out] = args.get(2..7).context("clip <root> <id> <from s> <to s> <out.mp4>")? else { unreachable!() };
