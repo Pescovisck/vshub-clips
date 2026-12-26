@@ -205,6 +205,8 @@ That license doesn't cover:
 - The Versus Hub and VSHUB names and logos.
 - The Gasoek One, Geist and Saira fonts, which are under the SIL Open Font License
   (`ui/fonts/OFL.txt`).
+- The icons, which are [Lucide](https://lucide.dev), under the ISC License
+  (`licenses/lucide.txt`)
 - The voice model, which is under the Apache License 2.0
   (`app/assets/voice-license.txt`).
 - The map pictures (`ui/img/maps`), rank icons (`ui/img/ranks`) and other artwork from

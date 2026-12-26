@@ -40,7 +40,7 @@
 /* ---------- shared ---------- */
 h1, h2 { font-family: var(--font-title); font-weight: 400; }
 .st-title, .rankw .rl, .who-pop .wp-head { font-family: var(--font-title); font-weight: 400; }
-.ssec-h .no { color: var(--pick); }
+.ssec-h .lu { color: var(--pick); }
 #dash-live:not(:empty) { margin-bottom: 18px; }
 .page.wide { max-width: 1360px; }
 .page h1 { font-size: 34px; line-height: 1.1; margin: 0; }
@@ -67,7 +67,7 @@ h1, h2 { font-family: var(--font-title); font-weight: 400; }
 .hero.plain .btn.primary { background: #0D0D0D; border-color: #0D0D0D; color: #fff; }
 .rankcard { flex: 1 1 290px; display: flex; flex-direction: column; gap: 16px; padding: 22px 24px; background: var(--card); color: var(--card-ink); font-size: 15px; }
 .page .rankcard h1 { font-size: 40px; }
-.rankcard svg { width: 100%; height: auto; display: block; }
+.rankcard > svg { width: 100%; height: auto; display: block; }
 .rc-n { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .rc-n b { display: block; font-size: 22px; }
 .rankcard .btn { margin-top: auto; background: none; border-color: var(--card-ink); color: var(--card-ink); }
@@ -455,3 +455,15 @@ body:has(#clips-page) #toast { right: auto; left: 24px; }
 /* Icons (icons.js). They follow the size and color of the text they sit next to. */
 .lu { flex: none; width: 1.2em; height: 1.2em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vertical-align: -.22em; }
 .lu.solid { fill: currentColor; }
+.lu.big { display: block; width: 40px; height: 40px; margin-bottom: 14px; stroke-width: 1.75; color: var(--pick); }
+.empty .lu.big { margin: 0 auto 12px; }
+.btn, .tab, .cuts a, .seg button:has(.lu), .ask-x, .ask-f button, .ask-bar span { gap: 8px; }
+.btn.small, .ask-x, .ask-f button, .ask-bar span, .seg button:has(.lu) { gap: 6px; }
+.tab, .seg button:has(.lu), .ask-x, .ask-f button, .ask-bar span { display: inline-flex; align-items: center; justify-content: center; }
+.ask-bar > .lu { width: 20px; height: 20px; color: var(--pick); }
+.ask-bar b { margin-right: auto; }
+.banner > .lu { width: 22px; height: 22px; color: var(--pick); }
+.banner.err > .lu { color: var(--bad, #ff7a66); }
+.icon-btn { font-size: 14px; }
+.st-more .lu { width: 18px; height: 18px; }
+.fb-seg button:has(.lu) { flex: 1 1 auto; padding-inline: 8px; white-space: nowrap; }
