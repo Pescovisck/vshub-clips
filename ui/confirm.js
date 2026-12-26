@@ -62,7 +62,7 @@ function askChip(it) {
 // The line above the feed.
 function askBar(r) {
   const n = askShown(r).length;
-  return n && !r.view.live ? `<button class="ask-bar" id="ask-open"><b>${plural(n, "thing")} to confirm</b><span>Start</span></button>` : "";
+  return n && !r.view.live ? `<button class="ask-bar" id="ask-open">${ico("circle-question-mark")}<b>${plural(n, "thing")} to confirm</b><span>Start${ico("chevron-right")}</span></button>` : "";
 }
 const hasAnswers = (r) => !r.view.live && (r.view.answered?.length || r.view.skipped?.length);
 
@@ -79,7 +79,7 @@ function drawAsk(r) {
   if (r.ask.view === "answers") return drawAnswers(r, el);
   const q = list.find((x) => x.id === r.ask.first) || list[0];
   const close = () => { r.ask = null; drawAsk(r); };
-  const head = (t) => `<div class="ask-h"><span>${t}</span><button class="ask-x" id="ask-close">Back to feed</button></div>`;
+  const head = (t) => `<div class="ask-h"><span>${t}</span><button class="ask-x" id="ask-close">${ico("arrow-left")}Back to feed</button></div>`;
   if (!q) {
     const later = askShown(r, r.view.skipped).length;
     el.innerHTML = `${head("")}<div class="ask-end"><b>That's everything.</b><p>${r.ask.done ? "Your answers also name the same misreads and icons in your other matches." : ""}${later ? ` ${plural(later, "question")} skipped.` : ""}</p>
@@ -97,9 +97,9 @@ function drawAsk(r) {
       <p>${askRow(r, q)}<i>${clock(q.t_ms - origin)}</i></p>
       ${q.read ? `<p class="ask-read">Read as “${esc(q.read)}”</p>` : ""}
       ${weapon && q.rows.length > 1 ? `<p class="ask-read">Seen ${q.rows.length} times in this match</p>` : ""}
-      ${g ? `<button class="btn primary" id="ask-yes">Yes</button>` : ""}
+      ${g ? `<button class="btn primary" id="ask-yes">${ico("check")}Yes</button>` : ""}
       <div class="ask-pick" id="ask-pick" ${g ? "hidden" : ""}></div>
-      <div class="ask-f">${g ? `<button id="ask-other" aria-expanded="false">${weapon ? "Something else" : "Someone else"}</button>` : "<span></span>"}<button id="ask-skip">Skip</button></div>
+      <div class="ask-f">${g ? `<button id="ask-other" aria-expanded="false">${weapon ? "Something else" : "Someone else"}</button>` : "<span></span>"}<button id="ask-skip">Skip${ico("chevron-right")}</button></div>
     </div>`;
   if (weapon && q.icon) drawIcon($(".ask-icon", el), q.icon);
   const pic = $(".ask-pic", el);
@@ -168,9 +168,9 @@ async function askSay(r, cmd, args) {
 function drawAnswers(r, el) {
   const origin = reportRange()[2], list = askShown(r, r.view.answered), later = askShown(r, r.view.skipped).length;
   const what = { elim: "You eliminated", death: "Eliminated you", killer: "Got the elim", victim: "Went down", reviver: "Revived someone", revived: "Was revived" };
-  el.innerHTML = `<div class="ask-h"><span>Your answers</span><button class="ask-x" id="ask-close">Back to feed</button></div>
-    <div class="ask-c">${later ? `<div class="ask-a"><div><b>${plural(later, "question")} skipped</b></div><button class="btn small" id="ask-again">Ask again</button></div>` : ""}
-    ${list.map((a, i) => `<div class="ask-a"><div><b>${esc(a.answer || "Not a weapon")}</b><small>${a.ask === "weapon" ? `Icon seen ${a.rows === 1 ? "once" : `${a.rows} times`}` : what[a.ask]}, ${clock(a.t_ms - origin)}</small></div><button class="btn small ghost" data-undo="${i}">Undo</button></div>`).join("") || (later ? "" : `<p class="ask-read">Nothing answered yet.</p>`)}</div>`;
+  el.innerHTML = `<div class="ask-h"><span>Your answers</span><button class="ask-x" id="ask-close">${ico("arrow-left")}Back to feed</button></div>
+    <div class="ask-c">${later ? `<div class="ask-a"><div><b>${plural(later, "question")} skipped</b></div><button class="btn small" id="ask-again">${ico("circle-question-mark")}Ask again</button></div>` : ""}
+    ${list.map((a, i) => `<div class="ask-a"><div><b>${esc(a.answer || "Not a weapon")}</b><small>${a.ask === "weapon" ? `Icon seen ${a.rows === 1 ? "once" : `${a.rows} times`}` : what[a.ask]}, ${clock(a.t_ms - origin)}</small></div><button class="btn small ghost" data-undo="${i}">${ico("undo-2")}Undo</button></div>`).join("") || (later ? "" : `<p class="ask-read">Nothing answered yet.</p>`)}</div>`;
   $("#ask-close").onclick = () => { r.ask = null; drawAsk(r); };
   if (later) $("#ask-again").onclick = () => { r.ask = { done: 0, view: "ask" }; askSay(r, "ask_skipped", {}); };
   $$("[data-undo]", el).forEach((b) => (b.onclick = () => askSay(r, "undo_answer", { id: list[Number(b.dataset.undo)].id })));
