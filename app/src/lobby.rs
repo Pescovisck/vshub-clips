@@ -650,7 +650,7 @@ fn names_by_id(reads: &mut [RosterRead]) -> BTreeMap<String, Vec<String>> {
 /// scraps of a club tag in front of one ("ÄÜJJASHE" for ASHE): the same team,
 /// never both on one board, and at most one of the two has an ID. Both get the
 /// right name, so the numbers of both count. Returns it with the wrong one.
-fn join_name_ends(reads: &mut [RosterRead], slot_of: &dyn Fn([u8; 3]) -> Option<&'static str>) -> Vec<(String, String)> {
+fn join_name_ends(reads: &mut [RosterRead], kills: &[KillRec], slot_of: &dyn Fn([u8; 3]) -> Option<&'static str>) -> Vec<(String, String)> {
     #[derive(Default)]
     struct Seen {
         id: bool,
@@ -675,13 +675,21 @@ fn join_name_ends(reads: &mut [RosterRead], slot_of: &dyn Fn([u8; 3]) -> Option<
         let team = |s: &Seen| s.teams.iter().max_by_key(|t| t.1).map(|t| *t.0);
         let pair = names.iter().flat_map(|a| names.iter().map(move |b| (a, b))).find(|((x, a), (y, b))| {
             let (x, y) = (low(x), low(y));
-            y.chars().count() >= 4 && x.len() > y.len() && x.ends_with(&y) && !(a.id && b.id) && team(a).is_some() && team(a) == team(b) && !a.at.iter().any(|t| b.at.contains(t))
+            // Not what's left of an ID ("tt07"), nor two single reads.
+            y.chars().count() >= 4 && y.chars().filter(|c| c.is_alphabetic()).count() >= 3 && a.at.len().max(b.at.len()) >= 3 && x.len() > y.len() && x.ends_with(&y) && !(a.id && b.id) && name_similarity(&x, &y) < 0.72 && team(a).is_some() && team(a) == team(b) && !a.at.iter().any(|t| b.at.contains(t))
         });
         let Some(((long, a), (short, b))) = pair else { return out };
-        // The one with the ID; else what's in front is a tag's scraps when it
-        // isn't plain letters.
-        let front = long.chars().take(long.chars().count().saturating_sub(short.chars().count())).all(|c| c.is_ascii());
-        let (name, end) = if a.id || (!b.id && front) { (long.clone(), short.clone()) } else { (short.clone(), long.clone()) };
+        // The one with the ID; else the one the killfeed has, then the board.
+        let feed = |n: &str| kills.iter().flat_map(|k| [&k.killer_raw, &k.victim_raw]).filter(|raw| raw.split_whitespace().last().is_some_and(|w| low(w) == low(n))).count();
+        let (fl, fs) = (feed(long), feed(short));
+        let longer = if a.id != b.id {
+            a.id
+        } else if fl.abs_diff(fs) >= 2 {
+            fl > fs
+        } else {
+            a.at.len() + fl > b.at.len() + fs
+        };
+        let (name, end) = if longer { (long.clone(), short.clone()) } else { (short.clone(), long.clone()) };
         for row in reads.iter_mut().flat_map(|r| &mut r.rows).filter(|r| !r.own) {
             if clean_min(&row.name, 2).is_some_and(|n| n == end) {
                 row.name = name.clone();
@@ -843,7 +851,7 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
         }
     }
     let by_id = names_by_id(&mut reads);
-    let ends = join_name_ends(&mut reads, &slot_of);
+    let ends = join_name_ends(&mut reads, &m.kills, &slot_of);
     // Your own row is always you, however its name reads ("28,039.1_EL-CASCADE-RO").
     let me_idx = if player_name.trim().is_empty() { None } else { b.add(player_name, Some(OWN_SLOT), 5.0, true, m.started_ms, true) };
     let mut points: BTreeMap<(usize, &'static str), Vec<(i64, i64, f32)>> = BTreeMap::new();
@@ -2467,16 +2475,19 @@ mod tests {
         m.roster_reads = vec![
             read(10_000, vec![with("ANDOR", 1), with("ÜÄDMOSSY", 2)]),
             read(20_000, vec![with("ANDOR", 2), with("ÜÄDMOSSY", 3)]),
+            read(25_000, vec![with("ANDOR", 2), with("ÜÄDMOSSY", 3)]),
             read(30_000, vec![with("MISTER_ANDOR", 6), with("MOSSY", 7)]),
         ];
+        // The killfeed settles which is the name.
+        m.kills = (0..3).map(|i| kill(12_000 + 20_000 * i, "Mister_Andor", [4, 126, 171], "Juno", PINK)).chain((0..3).map(|i| kill(15_000 + 20_000 * i, "Mossy", [4, 126, 171], "Juno", PINK))).collect();
         rebuild(&mut m, "Ranger");
         let mut got: Vec<_> = m.lobby.players.iter().filter(|p| !p.is_player).map(|p| (p.name.as_str(), p.stats.as_ref().and_then(|s| s.elims))).collect();
         got.sort();
-        assert_eq!(got, [("MISTER_ANDOR", Some(6)), ("MOSSY", Some(7))]);
+        assert_eq!(got, [("Juno", None), ("Mister_Andor", Some(6)), ("Mossy", Some(7))]);
         // Both on one board: two people.
         m.roster_reads.push(read(40_000, vec![with("MISTER_ANDOR", 6), with("ANDOR", 1)]));
         rebuild(&mut m, "Ranger");
-        assert!(["MISTER_ANDOR", "ANDOR"].iter().all(|n| m.lobby.players.iter().any(|p| p.name == *n)));
+        assert!(["MISTER_ANDOR", "ANDOR"].iter().all(|n| m.lobby.players.iter().any(|p| p.name.to_uppercase() == *n)));
     }
 
     #[test]
