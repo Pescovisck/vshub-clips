@@ -3,14 +3,17 @@
 //! The icon is white, always the same size, and sits at a fixed distance left
 //! of the ">". Each read turns it into 240 numbers (how much edge runs in
 //! which direction, on a 6 x 5 grid) and compares them with the averages in
-//! `assets/weapons.json`. No picture of an icon is stored anywhere.
+//! `assets/weapons.json`. No picture of an icon comes with the app.
 //!
 //! One read can lie (a bright sky behind the icon, a compression smear), so a
 //! row's reads are added up in `Votes`, and an icon that looks like none of
-//! the known ones, or like two of them, stays unnamed.
+//! the known ones, or like two of them, stays unnamed. Such an icon is kept
+//! with the match (`Cut`), so you can say what it was, and what you say is one
+//! more known icon from then on (`taught`).
 
 use std::sync::OnceLock;
 
+use base64::{Engine, prelude::BASE64_STANDARD};
 use serde::{Deserialize, Serialize};
 
 use crate::detector::regroup_rows;
@@ -57,6 +60,98 @@ pub struct IconRead {
     /// Best matches, best first (up to 3 different names): (name, score). An
     /// empty name is an icon that isn't a weapon (a revive, fire, a fall).
     pub best: Vec<(String, f32)>,
+    /// The icon itself, for the ones nobody can name. Never in a log.
+    #[serde(skip)]
+    pub cut: Option<Cut>,
+}
+
+/// An icon as it was on screen: how white each pixel is, with one pixel to
+/// spare on every side of its box.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cut(Vec<u8>);
+
+impl Cut {
+    pub const W: usize = W + 2;
+    pub const H: usize = H + 2;
+
+    /// Left of a ">" whose box starts at `ax`, middle at `ay`.
+    fn beside(m: &White, ax: i32, ay: i32) -> Self {
+        let (x0, y0) = (ax - ICON_LEFT - 1, ay - H as i32 / 2 - 1);
+        Self((0..Self::W * Self::H).map(|i| m.at(x0 + (i % Self::W) as i32, y0 + (i / Self::W) as i32) as u8).collect())
+    }
+
+    /// Several reads of one icon as one: the middle value of each pixel, so
+    /// what passes behind the icon goes and the icon stays.
+    pub fn middle(reads: &[Cut]) -> Option<Self> {
+        (!reads.is_empty()).then(|| {
+            Self((0..Self::W * Self::H).map(|i| {
+                let mut v: Vec<u8> = reads.iter().map(|r| r.0[i]).collect();
+                v.sort_unstable();
+                v[(v.len() - 1) / 2]
+            }).collect())
+        })
+    }
+
+    pub fn to_text(&self) -> String {
+        BASE64_STANDARD.encode(&self.0)
+    }
+
+    pub fn from_text(s: &str) -> Option<Self> {
+        BASE64_STANDARD.decode(s).ok().filter(|v| v.len() == Self::W * Self::H).map(Self)
+    }
+
+    /// Its descriptor, and those of the boxes a pixel off in every direction.
+    fn describe(&self) -> Vec<[f32; N]> {
+        let mut out = Vec::with_capacity(9);
+        for dy in 0..3 {
+            for dx in 0..3 {
+                let mut px = [0.0f32; W * H];
+                for (i, p) in px.iter_mut().enumerate() {
+                    *p = self.0[(dy + i / W) * Self::W + dx + i % W] as f32;
+                }
+                out.extend(describe(&px));
+            }
+        }
+        out
+    }
+
+    /// What tells it apart: its own box less the average of all icons.
+    pub fn features(&self) -> Option<Vec<f32>> {
+        let mut px = [0.0f32; W * H];
+        for (i, p) in px.iter_mut().enumerate() {
+            *p = self.0[(1 + i / W) * Self::W + 1 + i % W] as f32;
+        }
+        describe(&px).map(|d| Known::get().apart(&d))
+    }
+
+    /// The weapon it is, if that's clear enough.
+    pub fn weapon(&self, taught: &[(String, Vec<f32>)]) -> Option<String> {
+        let mut v = Votes::default();
+        v.add(&IconRead { y: 0.0, best: Known::get().rank(&self.describe(), taught), cut: None });
+        v.weapon().map(String::from)
+    }
+
+    /// The weapons it looks most like, best first.
+    pub fn guesses(&self, taught: &[(String, Vec<f32>)]) -> Vec<(String, f32)> {
+        Known::get().rank(&self.describe(), taught)
+    }
+
+    /// How alike two icons are, 1 for the same.
+    pub fn likeness(&self, other: &[f32]) -> f32 {
+        self.describe().iter().map(|d| dot(&Known::get().apart(d), other)).fold(0.0, f32::max)
+    }
+}
+
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// Every weapon the app knows by its icon.
+pub fn known_weapons() -> Vec<String> {
+    let mut v: Vec<String> = Known::get().icons.iter().map(|(n, _)| n.clone()).filter(|n| !n.is_empty()).collect();
+    v.sort_by_key(|n| n.to_lowercase());
+    v.dedup();
+    v
 }
 
 /// The known icons: averages of their descriptors, as whole numbers.
@@ -88,15 +183,25 @@ impl Known {
         KNOWN.get_or_init(|| Known::from_json(include_str!("../assets/weapons.json")).expect("weapons.json"))
     }
 
+    /// A descriptor less the average of all icons, at unit length.
+    fn apart(&self, d: &[f32; N]) -> Vec<f32> {
+        let mut v: Vec<f32> = d.iter().zip(&self.mean).map(|(a, m)| a - m).collect();
+        unit(&mut v);
+        v
+    }
+
     /// The best score of every name, best first, for descriptors of the same
-    /// icon cut a pixel apart.
-    fn rank(&self, ds: &[[f32; N]]) -> Vec<(String, f32)> {
+    /// icon cut a pixel apart. `taught`: the icons you named yourself.
+    fn rank(&self, ds: &[[f32; N]], taught: &[(String, Vec<f32>)]) -> Vec<(String, f32)> {
         let mut out: Vec<(&str, f32)> = Vec::new();
+        let mut yours = 0.0f32;
         for d in ds {
-            let mut v: Vec<f32> = d.iter().zip(&self.mean).map(|(a, m)| a - m).collect();
-            unit(&mut v);
-            for (name, icon) in &self.icons {
-                let s: f32 = v.iter().zip(icon).map(|(a, b)| a * b).sum();
+            let v = self.apart(d);
+            for (i, (name, icon)) in self.icons.iter().chain(taught).enumerate() {
+                let s = dot(&v, icon);
+                if i >= self.icons.len() && !name.is_empty() {
+                    yours = yours.max(s);
+                }
                 match out.iter_mut().find(|(n, _)| n == name) {
                     Some(o) => o.1 = o.1.max(s),
                     None => out.push((name, s)),
@@ -104,6 +209,10 @@ impl Known {
             }
         }
         out.sort_by(|a, b| b.1.total_cmp(&a.1));
+        // An icon the app takes for no weapon, that you gave a name: yours.
+        if yours >= SCORE_MIN && out.iter().any(|(n, s)| n.is_empty() && *s <= yours) {
+            out.retain(|(n, _)| !n.is_empty());
+        }
         out.into_iter().map(|(n, s)| (n.to_string(), s)).collect()
     }
 }
@@ -234,22 +343,6 @@ fn describe(px: &[f32; W * H]) -> Option<[f32; N]> {
     Some(out)
 }
 
-/// The icon left of a ">" whose box starts at `ax`, middle at `ay`: its
-/// descriptor, and those of the boxes a pixel off in every direction.
-fn describe_around(m: &White, ax: i32, ay: i32) -> Vec<[f32; N]> {
-    let mut out = Vec::with_capacity(9);
-    for dy in -1..=1 {
-        for dx in -1..=1 {
-            let mut px = [0.0f32; W * H];
-            for (i, p) in px.iter_mut().enumerate() {
-                *p = m.at(ax - ICON_LEFT + dx + (i % W) as i32, ay - H as i32 / 2 + dy + (i / W) as i32);
-            }
-            out.extend(describe(&px));
-        }
-    }
-    out
-}
-
 /// Where in a row the ">" can be, as fractions of the frame width: at the
 /// word that has it or, when OCR missed it, in the widest gap between words.
 fn arrow_span(words: &[OcrWord]) -> Option<(f32, f32)> {
@@ -274,6 +367,7 @@ pub fn read_icons(img: &Image, rect: [f32; 4], _scale: f32, lines: &[OcrLine]) -
     let (fw, fh) = (img.width as f32, img.height as f32);
     let (left, top) = ((rect[0] * fw) as i32, (rect[1] * fh) as i32);
     let (right, bottom) = (((rect[0] + rect[2]) * fw).min(fw) as i32, ((rect[1] + rect[3]) * fh).min(fh) as i32);
+    let taught = crate::taught::current();
     let mut out = Vec::new();
     for (y, (a, b)) in rows {
         let (a, b, cy) = ((a * fw - ARROW_REACH) as i32, (b * fw + ARROW_REACH) as i32, (y * fh).round() as i32);
@@ -286,10 +380,11 @@ pub fn read_icons(img: &Image, rect: [f32; 4], _scale: f32, lines: &[OcrLine]) -
         let strip = [(x0 as f32 + 0.5) / fw, (y0 as f32 + 0.5) / fh, (x1 - x0) as f32 / fw, (y1 - y0) as f32 / fh];
         let m = White::of(&hud_crop(img, strip, 1.0, hud_anchor("killfeed")));
         let Some((ax, ay)) = find_arrow(&m, a - x0, b - x0 - AW as i32, cy - y0) else { continue };
-        let mut best = Known::get().rank(&describe_around(&m, ax, ay));
+        let cut = Cut::beside(&m, ax, ay);
+        let mut best = Known::get().rank(&cut.describe(), taught.icons());
         best.truncate(3);
         if !best.is_empty() {
-            out.push(IconRead { y, best });
+            out.push(IconRead { y, best, cut: Some(cut) });
         }
     }
     out
@@ -377,9 +472,6 @@ mod tests {
     fn bars(x: f32, _: f32) -> bool {
         (x as i32) % 12 < 5
     }
-    fn dot(a: &[f32], b: &[f32]) -> f32 {
-        a.iter().zip(b).map(|(x, y)| x * y).sum()
-    }
     fn known(shapes: &[(&str, [f32; W * H])]) -> Known {
         let ds: Vec<_> = shapes.iter().map(|(n, p)| (n.to_string(), describe(p).unwrap())).collect();
         let mean: Vec<f32> = (0..N).map(|i| ds.iter().map(|d| d.1[i]).sum::<f32>() / ds.len() as f32).collect();
@@ -394,7 +486,7 @@ mod tests {
         Known { mean, icons }
     }
     fn read(best: &[(&str, f32)]) -> IconRead {
-        IconRead { y: 0.05, best: best.iter().map(|(n, s)| (n.to_string(), *s)).collect() }
+        IconRead { y: 0.05, best: best.iter().map(|(n, s)| (n.to_string(), *s)).collect(), cut: None }
     }
     fn votes(reads: &[&[(&str, f32)]]) -> Votes {
         let mut v = Votes::default();
@@ -423,7 +515,7 @@ mod tests {
         let named = |p: [f32; W * H]| {
             let mut v = Votes::default();
             for _ in 0..5 {
-                v.add(&IconRead { y: 0.0, best: k.rank(&[describe(&p).unwrap()]) });
+                v.add(&IconRead { y: 0.0, best: k.rank(&[describe(&p).unwrap()], &[]), cut: None });
             }
             v.weapon().map(str::to_string)
         };
@@ -460,7 +552,7 @@ mod tests {
         let (x, y) = find_arrow(&m, ax - ox - 14, ax - ox + 14, ay - oy + 2).expect("arrow");
         assert!((x - (ax - ox)).abs() <= 1 && (y - (ay - oy)).abs() <= 1, "{x},{y}");
         let k = known(&[("Ring", draw(ring)), ("Slash", draw(slash)), ("Tee", draw(tee))]);
-        let best = k.rank(&describe_around(&m, x, y));
+        let best = k.rank(&Cut::beside(&m, x, y).describe(), &[]);
         assert_eq!(best[0].0, "Ring");
         assert!(best[0].1 > 0.95);
         // And through the words OCR gives for the row.
@@ -492,6 +584,41 @@ mod tests {
         assert_eq!(votes(&[&[("A", 0.9), ("B", 0.88)], &[("A", 0.9), ("B", 0.87)]]).weapon(), None);
         // Not a weapon.
         assert_eq!(votes(&[&[("", 0.95), ("B", 0.3)], &[("", 0.96), ("B", 0.3)]]).weapon(), None);
+    }
+
+    /// A shape as cut from the screen, `off` pixels to the right.
+    fn cut(f: impl Fn(f32, f32) -> bool, off: f32) -> Cut {
+        Cut((0..Cut::W * Cut::H).map(|i| if f((i % Cut::W) as f32 - 1.0 - off, (i / Cut::W) as f32 - 1.0) { 255 } else { 20 }).collect())
+    }
+
+    #[test]
+    fn an_icon_you_named_is_known_from_then_on() {
+        let c = cut(bars, 0.0);
+        assert_eq!(c.weapon(&[]), None);
+        let taught = vec![("Stripes".to_string(), c.features().unwrap())];
+        assert_eq!(cut(bars, 1.0).weapon(&taught).as_deref(), Some("Stripes"), "a pixel off too");
+        assert_eq!(cut(tee, 0.0).weapon(&taught), None);
+        // Named as no weapon: not asked about, and not a weapon either.
+        assert_eq!(c.weapon(&[(String::new(), c.features().unwrap())]), None);
+        assert_eq!(Cut::from_text(&c.to_text()), Some(c));
+        assert_eq!(Cut::from_text("AAAA"), None);
+    }
+
+    #[test]
+    fn your_name_wins_over_the_apps_no_weapon() {
+        let k = known(&[("", draw(bars)), ("Ring", draw(ring)), ("Tee", draw(tee))]);
+        let d = [describe(&draw(bars)).unwrap()];
+        assert_eq!(k.rank(&d, &[])[0].0, "");
+        let yours = vec![("Stripes".to_string(), k.apart(&d[0]))];
+        let r = k.rank(&d, &yours);
+        assert!(r[0].0 == "Stripes" && r.iter().all(|x| !x.0.is_empty()));
+    }
+
+    #[test]
+    fn what_passes_behind_an_icon_goes() {
+        let bright = |on: bool| cut(move |x, y| ring(x, y) || on && y < 12.0, 0.0);
+        assert_eq!(Cut::middle(&[bright(false), bright(true), bright(false)]), Some(bright(false)));
+        assert_eq!(Cut::middle(&[]), None);
     }
 
     #[test]

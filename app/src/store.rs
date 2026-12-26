@@ -157,6 +157,7 @@ pub struct MapArt {
     pub colour: Option<[u8; 3]>,
 }
 
+#[derive(Clone)]
 pub struct Store {
     pub root: PathBuf,
 }

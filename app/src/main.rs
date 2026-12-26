@@ -4,12 +4,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use finals_core::engine::{self, Command, EngineEvent, EngineHandle, Status};
+use finals_core::confirm::{self, Answered, Question, Reply};
 use finals_core::export::Part;
 use finals_core::music::Track;
 use finals_core::scene::Scene;
 use finals_core::session::{EventKind, EventStatus, Session};
 use finals_core::settings::{Settings, config_dir};
 use finals_core::store::{SavedMoment, SessionSummary, Store};
+use finals_core::taught::{self, Taught};
 use finals_core::types::Source;
 use finals_core::vault::WindowsVault;
 use finals_core::youtube::{self, Config, Vault};
@@ -156,6 +158,10 @@ struct SessionView {
     moments: Vec<SavedMoment>,
     /// What went wrong in each match, the worst first.
     costs: Vec<finals_core::costs::Cost>,
+    /// What to confirm, in the order it's asked; `skipped` holds the ones left for later.
+    questions: Vec<Question>,
+    skipped: Vec<Question>,
+    answered: Vec<Answered>,
 }
 
 /// A game still being played: ours, or one Finals Replay is recording (its
@@ -176,7 +182,10 @@ fn session_view(store: &Store, s: Session, live_id: Option<&str>) -> SessionView
     let live = is_live(&s, live_id);
     let moments = if live { Vec::new() } else { store.moments(&s) };
     let costs = if live { Vec::new() } else { finals_core::costs::costs(&s) };
-    SessionView { session: s, chunks, live, moments, costs }
+    let known = taught::current();
+    let (skipped, questions) = if live { Default::default() } else { confirm::questions(&s, &known, true).into_iter().partition(|q| s.skipped.contains(&q.id)) };
+    let answered = if live { Vec::new() } else { confirm::answered(&s) };
+    SessionView { session: s, chunks, live, moments, costs, questions, skipped, answered }
 }
 
 fn live_id(state: &AppState) -> Option<String> {
@@ -255,7 +264,10 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
         log::warn!("start with Windows: {e}");
     }
     let _ = app.asset_protocol_scope().allow_directory(&s.recordings_dir, true);
-    *state.settings.lock() = s.clone();
+    let moved = std::mem::replace(&mut *state.settings.lock(), s.clone()).recordings_dir != s.recordings_dir;
+    if moved {
+        taught::open(&s.recordings_dir);
+    }
     let _ = state.engine.tx.send(Command::SettingsChanged(s.clone()));
     Ok(s)
 }
@@ -667,24 +679,104 @@ fn update_event(state: State<AppState>, session_id: String, event_id: u32, actio
 /// Name the other player of an elim/death by hand (None hands it back to
 /// the automatic reads).
 #[tauri::command]
-fn set_event_who(state: State<AppState>, session_id: String, event_id: u32, who: Option<String>) -> Result<SessionView, String> {
-    let store = state.store()?;
-    let mut s = load_finished(&store, &session_id)?;
+fn set_event_who(app: AppHandle, state: State<AppState>, session_id: String, event_id: u32, who: Option<String>) -> Result<SessionView, String> {
     let who = who.map(|w| w.trim().to_string()).filter(|w| !w.is_empty());
-    let e = s
-        .matches
-        .iter_mut()
-        .flat_map(|m| m.events.iter_mut())
-        .find(|e| e.id == event_id && matches!(e.kind, EventKind::Elim | EventKind::Death))
-        .ok_or("Event not found")?;
-    if let Some(w) = &who {
-        e.detail = Some(w.clone());
-        e.user_locked = true;
-    }
-    e.user_who = who;
-    s.recompute();
+    teach(&app, &state, &session_id, |s, t| {
+        confirm::name_event(s, t, event_id, who.as_deref())?;
+        s.recompute_with(t);
+        Ok(())
+    })
+}
+
+/// Change a match together with what the app knows from your answers, then
+/// bring the other matches up to date in the background ("session-updated").
+fn teach(app: &AppHandle, state: &AppState, id: &str, f: impl FnOnce(&mut Session, &mut Taught) -> Result<(), String>) -> Result<SessionView, String> {
+    let store = state.store()?;
+    let root = state.settings.lock().recordings_dir.clone();
+    let _one = confirm::editing();
+    let mut s = load_finished(&store, id)?;
+    let before = taught::current();
+    let mut done = Ok(());
+    let new = taught::change(&root, |t| {
+        let old = t.clone();
+        done = f(&mut s, t);
+        if done.is_err() {
+            *t = old;
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    done?;
     store.save_session(&s).map_err(|e| e.to_string())?;
-    Ok(session_view(&store, s, live_id(&state).as_deref()))
+    if new {
+        let now = taught::current();
+        let gone: Vec<String> = before.names.iter().filter(|n| !now.names.contains(n)).map(|n| n.read.clone()).collect();
+        spread(app, store.clone(), id.to_string(), gone);
+    }
+    Ok(session_view(&store, s, live_id(state).as_deref()))
+}
+
+fn spread(app: &AppHandle, store: Store, except: String, gone: Vec<String>) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for id in confirm::spread(&store, &except, &gone) {
+            let _ = app.emit("session-updated", id);
+        }
+    });
+}
+
+/// Answer something the app wasn't sure of: a player's name, or a weapon (""
+/// for an icon that is none).
+#[tauri::command]
+fn answer_question(app: AppHandle, state: State<AppState>, session_id: String, id: String, answer: String) -> Result<SessionView, String> {
+    teach(&app, &state, &session_id, |s, t| confirm::answer(s, t, &id, Reply::Is(answer)))
+}
+
+#[tauri::command]
+fn skip_question(app: AppHandle, state: State<AppState>, session_id: String, id: String) -> Result<SessionView, String> {
+    teach(&app, &state, &session_id, |s, t| confirm::answer(s, t, &id, Reply::Skip))
+}
+
+/// Ask what was skipped in this match again.
+#[tauri::command]
+fn ask_skipped(app: AppHandle, state: State<AppState>, session_id: String) -> Result<SessionView, String> {
+    teach(&app, &state, &session_id, |s, _| {
+        s.skipped.clear();
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn undo_answer(app: AppHandle, state: State<AppState>, session_id: String, id: String) -> Result<SessionView, String> {
+    teach(&app, &state, &session_id, |s, t| confirm::undo(s, t, &id))
+}
+
+/// Weapons to pick from: the ones it knows, and the ones you added.
+#[tauri::command]
+fn list_weapons() -> Vec<String> {
+    let mut v = finals_core::weapon::known_weapons();
+    v.extend(taught::current().icons.iter().map(|i| i.weapon.clone()).filter(|w| !w.is_empty()));
+    v.sort_by_key(|w| w.to_lowercase());
+    v.dedup();
+    v
+}
+
+/// How many names and icons your answers taught the app.
+#[tauri::command]
+fn taught_count() -> (usize, usize) {
+    let t = taught::current();
+    (t.names.len(), t.icons.len())
+}
+
+/// Forget all of it. What you answered stays in the matches you answered it in.
+#[tauri::command]
+fn forget_taught(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+    let store = state.store()?;
+    let root = state.settings.lock().recordings_dir.clone();
+    let gone = taught::current().names.iter().map(|n| n.read.clone()).collect();
+    if taught::change(&root, |t| *t = Taught::default()).map_err(|e| e.to_string())? {
+        spread(&app, store, String::new(), gone);
+    }
+    Ok(())
 }
 
 /// RS going in and after a ranked game, entered by hand (None clears one).
@@ -1243,6 +1335,7 @@ fn main() {
         .setup(move |app| {
             let handle = app.handle().clone();
             let _ = std::fs::create_dir_all(&settings.recordings_dir);
+            taught::open(&settings.recordings_dir);
             let _ = app.asset_protocol_scope().allow_directory(&settings.recordings_dir, true);
 
             let h2 = handle.clone();
@@ -1397,6 +1490,13 @@ fn main() {
             delete_session,
             update_event,
             set_event_who,
+            answer_question,
+            skip_question,
+            ask_skipped,
+            undo_answer,
+            list_weapons,
+            taught_count,
+            forget_taught,
             add_event,
             set_ranked_rs,
             finish_session,

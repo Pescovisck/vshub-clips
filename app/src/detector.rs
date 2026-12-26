@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use crate::hud::{HudProfile, any_match};
 use crate::text::{best_name_match, name_similarity, norm_alnum, parse_cell, parse_int, same_team_colour};
 use crate::types::{EndKind, Observation, OcrLine, OcrWord, ScoreRow, Signal, Source};
-use crate::weapon::{IconRead, Votes};
+use crate::weapon::{Cut, IconRead, Votes};
 
 // Killfeed entries can show up a few seconds after the popup, so hold
 // candidates long enough to merge them.
@@ -464,6 +464,9 @@ impl Detector {
         }
 
         self.killfeed_seen.retain(|e| t - e.2 < KILLFEED_MEMORY_MS);
+        for e in self.feed_seen.iter_mut().filter(|e| t - e.2 > ROW_ICON_GAP_MS) {
+            out.extend(e.4.left());
+        }
         self.feed_seen.retain(|e| t - e.2 < KILLFEED_MEMORY_MS);
         self.chat_seen.retain(|(_, ts)| t - *ts < 60_000);
         self.popup_seen.retain(|(_, ts)| t - *ts < POPUP_MEMORY_MS);
@@ -485,6 +488,9 @@ impl Detector {
             }
         }
         self.pending = keep;
+        if now == i64::MAX {
+            ready.extend(self.feed_seen.iter_mut().filter_map(|e| e.4.left()));
+        }
         ready.sort_by_key(|s| s.t());
         ready
     }
@@ -620,19 +626,24 @@ impl Detector {
             for c in self.self_cands.iter_mut().filter(|c| name_similarity(&c.key, &vk) >= 0.6 && t - c.last < 15_000) {
                 c.done = true; // named after all: not a self-elimination
             }
-            let icon = icon_at(icons, row.words[row.words.len() / 2].cy());
+            let y = row.words[row.words.len() / 2].cy();
+            let left = row.words.iter().map(|w| w.x).fold(1.0, f32::min);
+            let icon = icon_at(icons, y);
             match self.feed_seen.iter().position(|(a, b, ..)| name_similarity(a, &kk) >= 0.6 && name_similarity(b, &vk) >= 0.6) {
                 Some(i) => {
                     frame_copies[i] += 1;
                     row_icons[i] = icon;
                     self.feed_seen[i].4.closed |= t - self.feed_seen[i].2 > ROW_ICON_GAP_MS;
                     self.feed_seen[i].2 = t;
+                    self.feed_seen[i].4.at(t, left, y);
                     if frame_copies[i] > self.feed_seen[i].3.n {
                         extra[i] = Some(Signal::Kill { t, killer: kname, victim: vname, killer_rgb: krgb, victim_rgb: vrgb, second: true });
                     }
                 }
                 None => {
-                    self.feed_seen.push((kk, vk, t, Copies::new(t), RowIcon::new(t, &kname, &vname)));
+                    let mut row = RowIcon::new(t, &kname, &vname);
+                    row.at(t, left, y);
+                    self.feed_seen.push((kk, vk, t, Copies::new(t), row));
                     frame_copies.push(1);
                     extra.push(None);
                     row_icons.push(icon);
@@ -1987,11 +1998,39 @@ struct RowIcon {
     sent: Option<String>,
     /// The row may be another kill's from here on.
     closed: bool,
+    /// Its icon as read, while nobody can name it.
+    cuts: Vec<Cut>,
+    /// When it was seen, its left edge and its middle, the first few times.
+    seen: Vec<(i64, f32, f32)>,
+    told: bool,
 }
 
 impl RowIcon {
     fn new(t: i64, killer: &str, victim: &str) -> Self {
-        Self { t, killer: killer.into(), victim: victim.into(), votes: Votes::default(), sent: None, closed: false }
+        Self { t, killer: killer.into(), victim: victim.into(), votes: Votes::default(), sent: None, closed: false, cuts: Vec::new(), seen: Vec::new(), told: false }
+    }
+
+    /// Reads of a row worth keeping: it's on screen for about 25.
+    const KEEP: usize = 15;
+
+    fn at(&mut self, t: i64, x: f32, y: f32) {
+        if !self.closed && self.seen.len() < 3 {
+            self.seen.push((t, x, y));
+        }
+    }
+
+    /// The row has left the feed: where it was, and its icon if that was
+    /// never named. Said once.
+    fn left(&mut self) -> Option<Signal> {
+        // The last of the first reads: by then the row has faded in.
+        let &(at, x, y) = self.seen.last()?;
+        if std::mem::replace(&mut self.told, true) {
+            return None;
+        }
+        // One read alone can be anything.
+        let icon = if self.sent.is_none() && self.cuts.len() >= 2 { Cut::middle(&self.cuts).map(|c| c.to_text()) } else { None };
+        self.cuts = Vec::new();
+        Some(Signal::Row { t: self.t, killer: self.killer.clone(), victim: self.victim.clone(), at, x, y, icon })
     }
 
     /// One more read. A signal when the answer changed.
@@ -2000,6 +2039,7 @@ impl RowIcon {
             return None;
         }
         self.votes.add(r);
+        self.cuts.extend(r.cut.clone().filter(|_| self.cuts.len() < Self::KEEP));
         let weapon = self.votes.weapon().map(String::from);
         if weapon == self.sent {
             return None;
@@ -2399,8 +2439,9 @@ mod tests {
     fn det() -> Detector {
         Detector::new(HudProfile::default_profile(), "Ranger#1234")
     }
+    /// What's left at the end, but for where the feed's rows were.
     fn drain(d: &mut Detector) -> Vec<Signal> {
-        d.flush(i64::MAX)
+        d.flush(i64::MAX).into_iter().filter(|s| !matches!(s, Signal::Row { .. })).collect()
     }
 
     #[test]
@@ -2420,7 +2461,7 @@ mod tests {
             // Names are only taken in their team's colour.
             (o.lines[0].words[0].rgb, o.lines[0].words[2].rgb) = (Some([0, 133, 196]), Some([211, 62, 157]));
             let cy = o.lines[0].cy();
-            o.icons = vec![IconRead { y: cy, best: vec![(icon.into(), 0.95)] }, IconRead { y: cy + 0.03, best: vec![("Sword".into(), 0.99)] }];
+            o.icons = vec![IconRead { y: cy, best: vec![(icon.into(), 0.95)], cut: None }, IconRead { y: cy + 0.03, best: vec![("Sword".into(), 0.99)], cut: None }];
             o
         };
         // The row moves down as another comes in above it.

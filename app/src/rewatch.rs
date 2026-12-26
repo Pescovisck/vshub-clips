@@ -43,7 +43,7 @@ pub trait Part {
 }
 
 fn parts() -> Vec<Box<dyn Part>> {
-    vec![Box::new(Weapons::default()), Box::new(Boards::default())]
+    vec![Box::new(Weapons::default()), Box::new(Unsure::default()), Box::new(Boards::default())]
 }
 
 /// The parts this report hasn't had, with what each needs.
@@ -195,6 +195,8 @@ struct Weapons {
     det: Option<Detector>,
     /// Kill feed rows with a weapon: (first read, killer, victim) and weapon.
     rows: BTreeMap<(i64, String, String), String>,
+    /// Where every row was on screen, and its icon if that had no name.
+    left: BTreeMap<(i64, String, String), ((i64, f32, f32), Option<String>)>,
 }
 
 /// A kill needing its weapon.
@@ -218,51 +220,100 @@ impl Part for Weapons {
     fn wants(&self, s: &Session) -> Vec<Want> {
         // A match with weapons was read live, better than its video can be.
         let old = |m: &&Match| m.kills.iter().all(|k| k.weapon.is_none());
-        let mut at: Vec<i64> = s.matches.iter().filter(old).flat_map(|m| &m.kills).filter(|k| lacks_weapon(k)).map(|k| k.t_ms).collect();
-        at.sort();
-        let mut out: Vec<Want> = Vec::new();
-        for t in at {
-            let (from_ms, to_ms) = (t - FEED_BEFORE_MS, t + FEED_AFTER_MS);
-            match out.last_mut() {
-                Some(w) if from_ms <= w.to_ms + FEED_EVERY_MS => w.to_ms = to_ms,
-                _ => out.push(Want { regions: &["killfeed"], from_ms, to_ms, every_ms: FEED_EVERY_MS }),
-            }
-        }
-        out
+        feed_at(s.matches.iter().filter(old).flat_map(|m| &m.kills).filter(|k| lacks_weapon(k)).map(|k| k.t_ms).collect())
     }
     fn look(&mut self, _img: &Image, seen: &[Observation]) {
         // Who you are doesn't matter here: every row counts the same.
         let det = self.det.get_or_insert_with(|| Detector::new(HudProfile::default_profile(), ""));
-        for o in seen.iter().filter(|o| o.region == "killfeed") {
-            for sig in det.feed(o) {
-                if let Signal::Weapon { t, killer, victim, weapon } = sig {
-                    match weapon {
-                        Some(w) => self.rows.insert((t, killer, victim), w),
-                        None => self.rows.remove(&(t, killer, victim)),
-                    };
-                }
-            }
-        }
+        let sigs: Vec<Signal> = seen.iter().filter(|o| o.region == "killfeed").flat_map(|o| det.feed(o)).collect();
+        self.take(sigs);
     }
     fn apply(&mut self, s: &mut Session) -> bool {
+        let last = self.det.as_mut().map(|d| d.flush(i64::MAX)).unwrap_or_default();
+        self.take(last);
         let mut changed = false;
-        for ((t, killer, victim), weapon) in &self.rows {
-            // Out of every row then, the one it's most like: a revive or a row
-            // that has its weapon takes it away from the others.
-            let row = s
-                .matches
-                .iter_mut()
-                .flat_map(|m| &mut m.kills)
-                .filter(|k| (k.t_ms - t).abs() <= SAME_ROW_MS)
-                .map(|k| (row_likeness(k, killer, victim), (k.t_ms - t).abs(), k))
-                .filter(|(like, ..)| *like >= 1.2)
-                .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
-            if let Some((_, _, k)) = row.filter(|(_, _, k)| k.weapon.is_none() && !k.revive && !k.team_wipe && !k.self_kill) {
-                k.weapon = Some(weapon.clone());
+        for (key, weapon) in &self.rows {
+            if let Some(k) = same_row(s, key).filter(|k| (k.weapon.is_none() || k.weapon_taught) && !k.revive && !k.team_wipe && !k.self_kill) {
+                (k.weapon, k.weapon_taught) = (Some(weapon.clone()), false);
+                changed = true;
+            }
+        }
+        for (key, (seen, icon)) in &self.left {
+            if let Some(k) = same_row(s, key).filter(|k| k.seen.is_none()) {
+                k.seen = Some(*seen);
+                k.icon = icon.clone().filter(|_| k.weapon.is_none());
                 changed = true;
             }
         }
         changed
+    }
+}
+
+/// Out of every row then, the one it's most like: a revive or a row that has
+/// its weapon takes it away from the others.
+fn same_row<'a>(s: &'a mut Session, (t, killer, victim): &(i64, String, String)) -> Option<&'a mut KillRec> {
+    s.matches
+        .iter_mut()
+        .flat_map(|m| &mut m.kills)
+        .filter(|k| (k.t_ms - t).abs() <= SAME_ROW_MS)
+        .map(|k| (row_likeness(k, killer, victim), (k.t_ms - t).abs(), k))
+        .filter(|(like, ..)| *like >= 1.2)
+        .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
+        .map(|(_, _, k)| k)
+}
+
+impl Weapons {
+    fn take(&mut self, sigs: Vec<Signal>) {
+        for sig in sigs {
+            match sig {
+                Signal::Weapon { t, killer, victim, weapon: Some(w) } => drop(self.rows.insert((t, killer, victim), w)),
+                Signal::Weapon { t, killer, victim, weapon: None } => drop(self.rows.remove(&(t, killer, victim))),
+                Signal::Row { t, killer, victim, at, x, y, icon } => drop(self.left.insert((t, killer, victim), ((at, x, y), icon))),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The moments of the kill feed around these times.
+fn feed_at(mut at: Vec<i64>) -> Vec<Want> {
+    at.sort();
+    let mut out: Vec<Want> = Vec::new();
+    for t in at {
+        let (from_ms, to_ms) = (t - FEED_BEFORE_MS, t + FEED_AFTER_MS);
+        match out.last_mut() {
+            Some(w) if from_ms <= w.to_ms + FEED_EVERY_MS => w.to_ms = to_ms,
+            _ => out.push(Want { regions: &["killfeed"], from_ms, to_ms, every_ms: FEED_EVERY_MS }),
+        }
+    }
+    out
+}
+
+/// Rows with a name or an icon nobody could make out, in matches recorded
+/// before the app kept where they were and what they looked like, so it can
+/// ask you (`confirm`).
+#[derive(Default)]
+struct Unsure(Weapons);
+
+impl Part for Unsure {
+    fn name(&self) -> &'static str {
+        "unsure"
+    }
+    fn version(&self) -> u32 {
+        1
+    }
+    fn wants(&self, s: &Session) -> Vec<Want> {
+        let unsure = |m: &Match, k: &KillRec| {
+            let known = |n: &Option<String>| m.lobby.players.iter().any(|p| Some(&p.name) == n.as_ref());
+            k.seen.is_none() && !k.duplicate && !k.team_wipe && !k.self_kill && ((k.weapon.is_none() && !k.revive) || known(&k.killer) != known(&k.victim))
+        };
+        feed_at(s.matches.iter().flat_map(|m| m.kills.iter().filter(move |k| unsure(m, k))).map(|k| k.t_ms).collect())
+    }
+    fn look(&mut self, img: &Image, seen: &[Observation]) {
+        self.0.look(img, seen);
+    }
+    fn apply(&mut self, s: &mut Session) -> bool {
+        self.0.apply(s)
     }
 }
 
@@ -407,7 +458,7 @@ mod tests {
     fn a_weapon_goes_to_the_row_it_was_read_in() {
         let mut s = game(vec![kill(100_000, "Ranger", "Harrow"), kill(101_000, "Ranger", "Okapi"), KillRec { revive: true, ..kill(102_000, "Moss", "Juno") }, kill(200_000, "Ranger", "Harrow")]);
         let row = |t, a: &str, b: &str, w: &str| ((t, a.to_string(), b.to_string()), w.to_string());
-        let mut p = Weapons { det: None, rows: BTreeMap::from([row(100_400, "Ranqer", "Harrow", "AKM"), row(101_900, "Moss", "Juno", "Defibrillator"), row(150_000, "Ranger", "Harrow", "Bow")]) };
+        let mut p = Weapons { det: None, left: BTreeMap::new(), rows: BTreeMap::from([row(100_400, "Ranqer", "Harrow", "AKM"), row(101_900, "Moss", "Juno", "Defibrillator"), row(150_000, "Ranger", "Harrow", "Bow")]) };
         assert!(p.apply(&mut s));
         let got: Vec<_> = s.matches[0].kills.iter().map(|k| k.weapon.as_deref()).collect();
         assert_eq!(got, [Some("AKM"), None, None, None]);

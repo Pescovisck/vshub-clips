@@ -187,6 +187,11 @@ pub enum Signal {
     /// The weapon of a `Kill` sent earlier, by its time and names: a row's
     /// icon takes several reads to be sure of. None takes it back.
     Weapon { t: i64, killer: String, victim: String, weapon: Option<String> },
+    /// Where the row of a `Kill` sent earlier was on screen (left edge and
+    /// middle, as fractions of the frame) a moment later, once it had left the feed.
+    /// `icon`: what its icon looked like, when the app couldn't name it
+    /// (`weapon::Cut` as text).
+    Row { t: i64, killer: String, victim: String, at: i64, x: f32, y: f32, icon: Option<String> },
     /// Every player row read from a scoreboard.
     Roster { t: i64, rows: Vec<crate::lobby::RosterRow>, teams: Vec<crate::lobby::RosterTeam> },
     /// A player left or joined (chat box).
@@ -232,6 +237,7 @@ impl Signal {
             | Signal::Menu { t }
             | Signal::Kill { t, .. }
             | Signal::Weapon { t, .. }
+            | Signal::Row { t, .. }
             | Signal::Roster { t, .. }
             | Signal::Chat { t, .. }
             | Signal::OwnTeamWiped { t }

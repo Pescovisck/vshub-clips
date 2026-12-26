@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::session::{EventKind, Match};
+use crate::taught::find_player;
 use crate::text::{fold_confusables, hsv, name_similarity, norm_alnum, strip_tag_fuzzy};
 use crate::types::ScoreRow;
 
@@ -35,6 +36,24 @@ pub struct KillRec {
     /// The weapon or gadget, from the row's icon. None: couldn't tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weapon: Option<String>,
+    /// `weapon` isn't from reading the row but from what you said it is, or
+    /// taught the app. Worked out again on every rebuild.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub weapon_taught: bool,
+    /// What the icon looked like, when it couldn't be named (`weapon::Cut`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// A moment the row was easy to see, its left edge and its middle then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<(i64, f32, f32)>,
+    /// What you said they were. They win over every read; an empty weapon is
+    /// no weapon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub killer_user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub victim_user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weapon_user: Option<String>,
     // ---- derived
     #[serde(default)]
     pub killer: Option<String>,
@@ -743,6 +762,10 @@ fn settled(seen: &[(i64, f32)], counting: bool) -> Option<i64> {
 
 /// Rebuild `m.lobby` and the resolved fields of kills/events from raw reads.
 pub fn rebuild(m: &mut Match, player_name: &str) {
+    rebuild_with(m, player_name, &crate::taught::current())
+}
+
+pub(crate) fn rebuild_with(m: &mut Match, player_name: &str, taught: &crate::taught::Taught) {
     for k in m.kills.iter_mut() {
         k.killer_raw = unspill(&k.killer_raw, player_name);
         k.victim_raw = unspill(&k.victim_raw, player_name);
@@ -1643,11 +1666,20 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
                 }
             }
         }
+        // What you said, then what you said of the same misread elsewhere.
+        let yours = |said: &Option<String>, i: Option<usize>, raw: &str, rgb: Option<[u8; 3]>| match said {
+            Some(n) => find_player(n, &players),
+            None => i.or_else(|| taught.who(raw, rgb.and_then(slot_of), &players)),
+        };
+        if !selfish {
+            ki = yours(&k.killer_user, ki, &k.killer_raw, k.killer_rgb);
+        }
+        vi = yours(&k.victim_user, vi, &k.victim_raw, k.victim_rgb);
         // A name no player has stays raw; one with characters no name can
         // have ("t�-fEtt") names nobody.
         let spelt = |raw: &str| clean(raw).filter(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')));
-        k.killer = ki.map(|i| players[i].name.clone()).or_else(|| spelt(&k.killer_raw));
-        k.victim = vi.map(|i| players[i].name.clone()).or_else(|| spelt(&k.victim_raw));
+        k.killer = ki.map(|i| players[i].name.clone()).or_else(|| k.killer_user.clone()).or_else(|| spelt(&k.killer_raw));
+        k.victim = vi.map(|i| players[i].name.clone()).or_else(|| k.victim_user.clone()).or_else(|| spelt(&k.victim_raw));
         k.killer_team = ki.and_then(|i| players[i].team.clone()).or_else(|| k.killer_rgb.and_then(slot_of).map(String::from));
         k.victim_team = vi.and_then(|i| players[i].team.clone()).or_else(|| k.victim_rgb.and_then(slot_of).map(String::from));
         if let (Some(a), Some(b2)) = (&k.killer_team, &k.victim_team) {
@@ -1871,12 +1903,12 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
         if !matches!(e.kind, EventKind::Elim | EventKind::Death) {
             continue;
         }
-        if e.raw_detail.is_none() {
+        if e.raw_detail.is_none() && e.user_who.is_none() {
             e.raw_detail = e.detail.clone().filter(|d| !d.starts_with("Missed") && !d.starts_with("Added"));
         }
         // Named by the user: theirs stands, whatever the reads say.
         if let Some(n) = e.user_who.clone() {
-            let p = players.iter().find(|p| p.name.eq_ignore_ascii_case(&n));
+            let p = find_player(&n, &players).map(|i| &players[i]);
             e.team = p.and_then(|p| p.team.clone());
             e.detail = Some(p.map(|p| p.name.clone()).unwrap_or(n));
             continue;
@@ -1954,6 +1986,9 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
                 .min_by_key(|k| (read.is_empty() || !row_names(k, &read), (k.t_ms - e.t_ms).abs()))
                 .and_then(|k| if want_killer_is_player { k.victim.clone() } else { k.killer.clone() })
                 .filter(|n| players.iter().find(|p| &p.name == n).map(|p| p.team.as_deref() != Some(OWN_SLOT)).unwrap_or(true));
+        }
+        if name.is_none() {
+            name = e.raw_detail.as_deref().and_then(|r| taught.who(r, row_team.as_deref(), &players)).filter(enemy).map(|i| players[i].name.clone());
         }
         if name.is_none() && e.kind == EventKind::Elim && e.raw_detail.is_none() {
             // An "ELIMINATION" popup with no name and no row of yours (OCR
@@ -2278,7 +2313,7 @@ fn attribute_from_board(m: &mut Match, players: &[LobbyPlayer], reads: &[RosterR
     let n = m.kills.len();
     for i in 0..n {
         let k = m.kills[i].clone();
-        if !usable(&k) {
+        if !usable(&k) || k.killer_user.is_some() || k.victim_user.is_some() {
             continue;
         }
         let (ki, vi) = (idx_of(&k.killer), idx_of(&k.victim));

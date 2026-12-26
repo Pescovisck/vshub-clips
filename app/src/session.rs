@@ -205,6 +205,9 @@ pub struct Session {
     /// When you laughed or shouted, heard in your microphone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reactions: Vec<crate::voice::Reaction>,
+    /// Questions you chose not to answer (`confirm::Question::id`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
 }
 
 /// Bump whenever recompute logic changes in a way saved games should get.
@@ -274,6 +277,7 @@ impl Session {
             logic: LOGIC_VERSION,
             clock_marks: Vec::new(),
             reactions: Vec::new(),
+            skipped: Vec::new(),
         }
     }
 
@@ -288,6 +292,10 @@ impl Session {
     }
 
     pub fn recompute(&mut self) {
+        self.recompute_with(&crate::taught::current())
+    }
+
+    pub fn recompute_with(&mut self, taught: &crate::taught::Taught) {
         // A short "round" with none of your events right after a game-ending
         // result (WINNERS, eliminated) is the results and summary screens read
         // as play: fold its reads back into the real match.
@@ -380,7 +388,7 @@ impl Session {
             m.lobby = Default::default();
             clear_duplicates(m);
             calibrate::recalibrate(m);
-            lobby::rebuild(m, &self.player_name);
+            lobby::rebuild_with(m, &self.player_name, taught);
             m.lobby.two_sides |= self.mode.as_deref().is_some_and(|x| TWO_SIDED_MODES.contains(&x));
             // Which boards are misread takes the lobby.
             calibrate::recalibrate(m);
@@ -392,6 +400,7 @@ impl Session {
         }
         self.unify_players();
         for m in &mut self.matches {
+            taught_weapons(m, taught);
             name_weapons(m, &self.player_name);
         }
         // The mode is read from the loading screen or the results screens;
@@ -1154,6 +1163,13 @@ impl SessionManager {
                     k.weapon = weapon.clone();
                 }
             }
+            Signal::Row { t, killer, victim, at, x, y, icon } => {
+                let kills = self.session.iter_mut().flat_map(|s| &mut s.matches).flat_map(|m| &mut m.kills);
+                if let Some(k) = kills.into_iter().find(|k| k.t_ms == *t && !k.second && k.killer_raw == *killer && k.victim_raw == *victim) {
+                    k.seen = Some((*at, *x, *y));
+                    k.icon = icon.clone();
+                }
+            }
             Signal::Roster { t, rows, teams } => {
                 if self.session.is_some() || self.phase == Phase::InMatch {
                     let i = self.match_for_read(*t, &mut out);
@@ -1631,6 +1647,26 @@ fn name_weapons(m: &mut Match, player_name: &str) {
     }
     for (ki, w) in shared {
         m.kills[ki].weapon = Some(w);
+        m.kills[ki].weapon_taught = true;
+    }
+}
+
+/// The weapons of the rows whose icon the app couldn't name: what you said,
+/// or what the icons you named since make of it.
+fn taught_weapons(m: &mut Match, taught: &crate::taught::Taught) {
+    for k in m.kills.iter_mut() {
+        if std::mem::take(&mut k.weapon_taught) {
+            k.weapon = None;
+        }
+        // While it's played, the rows are read with what you taught anyway.
+        if k.weapon.is_some() || k.revive || k.self_kill || m.ended_ms.is_none() {
+            continue;
+        }
+        let read = || k.icon.as_deref().filter(|_| !taught.icons().is_empty()).and_then(crate::weapon::Cut::from_text)?.weapon(taught.icons());
+        if let Some(w) = k.weapon_user.clone().or_else(read).filter(|w| !w.is_empty()) {
+            k.weapon = Some(w);
+            k.weapon_taught = true;
+        }
     }
 }
 
