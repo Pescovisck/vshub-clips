@@ -816,15 +816,33 @@ function updateDashboardLive() {
 
 // Map identity for the games list: the name as the loading screen shows it, the
 // loading screen's block colour (read after each game; the ones below are for
-// maps not seen yet), and a picture if there's one in the map's folder.
+// maps not seen yet), and a picture: one the player put in the map's folder, or
+// the one that comes with the app.
 const MAP_TITLE = { "Nozomi Citadel": "Nozomi/Citadel", "Kyoto 1568": "Kyoto" };
 const MAP_COLOUR = { "Bernal": [25, 145, 58], "Fangwai City": [186, 23, 68], "Kyoto 1568": [186, 23, 68], "Galaxy Estates": [214, 127, 35], "Las Vegas Stadium": [186, 23, 68], "Monaco": [223, 179, 56], "Nozomi Citadel": [165, 99, 196], "Seoul": [47, 156, 189], "Starlight Hollow": [186, 23, 68], "SYS$HORIZON": [161, 90, 194] };
+// The game's own art, by Embark Studios.
+const MAP_PICTURE = {
+  "Bernal": "img/maps/bernal.webp",
+  "Fangwai City": "img/maps/fangwai-city.webp",
+  "Fortune Stadium": "img/maps/fortune-stadium.webp",
+  "Galaxy Estates": "img/maps/galaxy-estates.webp",
+  "Kyoto 1568": "img/maps/kyoto-1568.webp",
+  "Las Vegas": "img/maps/las-vegas.webp",
+  "Las Vegas Stadium": "img/maps/las-vegas-stadium.webp",
+  "Monaco": "img/maps/monaco.webp",
+  "Nozomi Citadel": "img/maps/nozomi-citadel.webp",
+  "PEACE Center": "img/maps/peace-center.webp",
+  "SYS$HORIZON": "img/maps/sys-horizon.webp",
+  "Seoul": "img/maps/seoul.webp",
+  "Skyway Stadium": "img/maps/skyway-stadium.webp",
+  "Starlight Hollow": "img/maps/starlight-hollow.webp",
+};
 const BLUE = [56, 34, 255]; // a map whose colour isn't known yet
 function mapLook(map, seed = "") {
   if (!map) return null;
   const art = state.mapArt?.[map];
   const rgb = art?.colour || MAP_COLOUR[map] || BLUE;
-  let img = null;
+  let img = MAP_PICTURE[map] || null;
   if (art?.images?.length) {
     // Different games of a map show different stills (time of day, weather).
     let h = 0; for (const ch of seed) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
@@ -2379,6 +2397,7 @@ async function renderSettings() {
       ${row(`<span class="k">Check for updates<small id="f-version"></small></span>`, `<button class="btn small ghost" id="check-update">Check now</button>${sw("f-updates", s.check_updates !== false, "Check for updates")}`)}
       ${ytRow(row, key)}
       ${row(key("Built on Finals Replay", "The open source recorder by QuentinSoftpaw"), `<button class="btn small ghost" id="kofi-full">Support its author on Ko-fi</button>`)}
+      ${row(key("Map pictures and rank icons by Embark Studios", "From THE FINALS. VSHUB Clips is a fan project, not made or endorsed by Embark Studios."), "")}
     </div>`),
     sec("adv", "06", "Advanced", `<button class="disc" id="adv-disc" aria-expanded="false" aria-controls="adv">${SET_ICONS.chev}<span id="adv-l">Show</span></button>
       <div class="slist" id="adv" hidden>
@@ -2866,8 +2885,7 @@ var MockBackend = (() => {
         case "delete_clip": mockClips.splice(mockClips.findIndex((x) => x.path === args.path), 1); return null;
         case "list_sessions": return summaries;
         case "ranked_history": return new URLSearchParams(location.search).has("norank") ? [] : history;
-        case "map_art": return Object.fromEntries([["Fangwai City", "2026-11-27_19-08-07", [186, 23, 68]], ["Galaxy Estates", "2026-11-26_16-06-38", [214, 127, 35]], ["Kyoto 1568", "2026-11-26_15-31-37", [186, 23, 68]], ["Nozomi Citadel", "2026-11-27_11-40-48", [165, 99, 196]]]
-          .map(([m, f, c]) => [m, { images: [`/devtest/maps/${m}/${f}.jpg`], colour: c }]));
+        case "map_art": return ({ "Fangwai City": { images: [], colour: [186, 23, 68] }, "Galaxy Estates": { images: [], colour: [214, 127, 35] } });
         case "get_session": {
           // Dev hook: ?real=<served recordings dir> loads a real report + chunks over HTTP.
           const real = new URLSearchParams(location.search).get("real");
