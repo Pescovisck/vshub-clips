@@ -334,6 +334,40 @@ h1, h2 { font-family: var(--font-title); font-weight: 400; }
 .co-go b { font-size: 16px; } .co-go i { color: #FF9D8F; font: 14px var(--font-mono); }
 .co-go small { display: block; margin-top: 2px; color: var(--muted); font-size: 13.5px; overflow-wrap: anywhere; }
 .co-at { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 14px 12px; }
+/* ---------- names and weapons to confirm ---------- */
+.ask-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px; margin-bottom: 12px; padding: 0 14px; border: 0; border-left: 4px solid var(--pick); border-radius: 2px; background: var(--panel-2); text-align: left; cursor: pointer; }
+.ask-bar span { font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+.ask-bar:hover { background: var(--line-2); }
+.ask-q { padding: 0 6px; border: 1px dashed var(--muted); border-radius: 2px; background: none; color: var(--text); font: inherit; font-weight: 700; cursor: pointer; }
+.ask-q:hover { border-style: solid; background: var(--panel-2); }
+.feedbox.asking:not(.costing) > :not(.fb-seg, #ask) { display: none; }
+.feedbox.asking:not(.costing) > #ask { display: flex; flex: 1; flex-direction: column; min-height: 0; margin: 0 -16px; }
+.ask-h { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 16px 8px; color: var(--muted); }
+.ask-x, .ask-f button { padding: 6px 0; border: 0; background: none; color: var(--muted); font-weight: 600; cursor: pointer; }
+.ask-x:hover, .ask-f button:hover { color: var(--text); }
+.ask-c { flex: 1; min-height: 0; padding: 0 16px 14px; overflow-y: auto; }
+.ask-c h3 { margin: 0 0 12px; font-size: 21px; line-height: 1.25; overflow-wrap: anywhere; }
+.ask-c > p { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; margin: 10px 0 0; }
+.ask-c > p i { margin-left: auto; color: var(--muted); font: 14px var(--font-mono); }
+.ask-c .ask-read { margin-top: 4px; color: var(--muted); font-size: 13.5px; overflow-wrap: anywhere; }
+.ask-gap { padding: 0 8px; border: 1px dashed var(--muted); border-radius: 2px; }
+.ask-pic { position: relative; display: block; width: calc(100% + 32px); margin: 0 -16px; padding: 0; border: 0; background: #000; overflow: hidden; cursor: pointer; }
+.ask-pic video { position: absolute; max-width: none; height: auto; }
+.ask-pic span { position: absolute; right: 8px; bottom: 8px; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 2px; background: rgba(13,13,13,.85); opacity: 0; }
+.ask-pic span svg { width: 16px; } .ask-pic:hover span, .ask-pic:focus-visible span { opacity: 1; }
+.ask-icon { display: block; width: 152px; height: 128px; margin: 0 auto 12px; }
+#ask-yes { width: 100%; min-height: 44px; margin-top: 14px; font-size: 16px; }
+.ask-f { display: flex; justify-content: space-between; margin-top: 8px; }
+.ask-pick { margin-top: 14px; }
+.ask-pick .wp-team { margin-bottom: 10px; } .ask-pick .wp-th { padding: 0 8px 2px; font-size: 13px; font-weight: 700; }
+.ask-pick .wp-p { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 4px 8px; border: 0; border-radius: 2px; background: none; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.ask-pick .wp-p:hover { background: var(--panel-2); } .ask-pick .wp-p i { flex: none; width: 10px; height: 10px; border-radius: 50%; }
+.ask-pick .wp-p.new { font-weight: 700; } .ask-pick input { width: 100%; }
+.ask-ws { max-height: 260px; margin-top: 6px; overflow-y: auto; }
+.ask-end { padding: 8px 16px; } .ask-end b { font-size: 19px; } .ask-end p { margin: 6px 0 14px; color: var(--muted); }
+.ask-a { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.ask-a div { flex: 1; min-width: 0; } .ask-a b { overflow-wrap: anywhere; } .ask-a small { display: block; color: var(--muted); font-size: 13px; }
+#ask-answers { width: 100%; margin-top: 8px; padding: 8px 0 0; border: 0; border-top: 1px solid var(--line); background: none; text-align: left; cursor: pointer; }
 .rl { position: sticky; top: 0; display: flex; flex-direction: column; max-height: calc(100vh - 114px); background: var(--panel); }
 .rl-h { display: flex; align-items: baseline; gap: 10px; padding: 16px 16px 12px; }
 .page .rl-h h2 { margin: 0; font-size: 20px; }

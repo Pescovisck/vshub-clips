@@ -476,4 +476,18 @@ mod tests {
         assert_eq!(store.map_art()["Seoul"].images.len(), 2);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// The app comes with a picture of every map it can recognise.
+    #[test]
+    fn every_map_comes_with_a_picture() {
+        let profile: serde_json::Value = serde_json::from_str(include_str!("../assets/hud_profile.json")).unwrap();
+        let ui = include_str!("../../ui/app.js");
+        let pictures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/img/maps");
+        let maps = profile["rules"]["maps"].as_array().unwrap();
+        assert!(!maps.is_empty());
+        for map in maps.iter().map(|m| m.as_str().unwrap()) {
+            let file = ui.split_once(&format!("\"{map}\": \"img/maps/")).unwrap_or_else(|| panic!("{map} has no picture in app.js")).1.split('"').next().unwrap();
+            assert!(pictures.join(file).is_file(), "{map}: {file} is missing");
+        }
+    }
 }

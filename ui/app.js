@@ -816,15 +816,33 @@ function updateDashboardLive() {
 
 // Map identity for the games list: the name as the loading screen shows it, the
 // loading screen's block colour (read after each game; the ones below are for
-// maps not seen yet), and a picture if there's one in the map's folder.
+// maps not seen yet), and a picture: one the player put in the map's folder, or
+// the one that comes with the app.
 const MAP_TITLE = { "Nozomi Citadel": "Nozomi/Citadel", "Kyoto 1568": "Kyoto" };
 const MAP_COLOUR = { "Bernal": [25, 145, 58], "Fangwai City": [186, 23, 68], "Kyoto 1568": [186, 23, 68], "Galaxy Estates": [214, 127, 35], "Las Vegas Stadium": [186, 23, 68], "Monaco": [223, 179, 56], "Nozomi Citadel": [165, 99, 196], "Seoul": [47, 156, 189], "Starlight Hollow": [186, 23, 68], "SYS$HORIZON": [161, 90, 194] };
+// The game's own art, by Embark Studios.
+const MAP_PICTURE = {
+  "Bernal": "img/maps/bernal.webp",
+  "Fangwai City": "img/maps/fangwai-city.webp",
+  "Fortune Stadium": "img/maps/fortune-stadium.webp",
+  "Galaxy Estates": "img/maps/galaxy-estates.webp",
+  "Kyoto 1568": "img/maps/kyoto-1568.webp",
+  "Las Vegas": "img/maps/las-vegas.webp",
+  "Las Vegas Stadium": "img/maps/las-vegas-stadium.webp",
+  "Monaco": "img/maps/monaco.webp",
+  "Nozomi Citadel": "img/maps/nozomi-citadel.webp",
+  "PEACE Center": "img/maps/peace-center.webp",
+  "SYS$HORIZON": "img/maps/sys-horizon.webp",
+  "Seoul": "img/maps/seoul.webp",
+  "Skyway Stadium": "img/maps/skyway-stadium.webp",
+  "Starlight Hollow": "img/maps/starlight-hollow.webp",
+};
 const BLUE = [56, 34, 255]; // a map whose colour isn't known yet
 function mapLook(map, seed = "") {
   if (!map) return null;
   const art = state.mapArt?.[map];
   const rgb = art?.colour || MAP_COLOUR[map] || BLUE;
-  let img = null;
+  let img = MAP_PICTURE[map] || null;
   if (art?.images?.length) {
     // Different games of a map show different stills (time of day, weather).
     let h = 0; for (const ch of seed) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
@@ -1346,11 +1364,11 @@ function evLabel(e, origin) {
   const who = e.detail && !/^(Missed|Added|Manual)/.test(e.detail) ? e.detail : "";
   const range = e.status === "inferred" && e.range_start_ms != null ? `${clock(e.range_start_ms - origin)}–${clock(e.t_ms - origin)}` : "";
   switch (e.kind) {
-    case "elim": return e.status === "inferred" ? `Missed elim <small>Scoreboard shows one between ${range}</small>` : `You eliminated ${who ? nameHtml(who, e.team) : "someone"}${withArm(e.weapon)}`;
+    case "elim": return e.status === "inferred" ? `Missed elim <small>Scoreboard shows one between ${range}</small>` : `You eliminated ${who ? nameHtml(who, e.team) : askChip(e) || "someone"}${withArm(e.weapon)}`;
     case "death":
       if (e.status === "inferred") return `Missed death <small>Scoreboard shows one between ${range}</small>`;
       if (e.team === "blue" && who && who === playerName(e.match || state.report?.view?.session?.matches?.[0] || {})) return `You eliminated yourself`;
-      return `${who ? nameHtml(who, e.team) : "Someone"} eliminated you${e.team === "blue" && who ? ` <small>friendly fire</small>` : ""}${withArm(e.weapon)}`;
+      return `${who ? nameHtml(who, e.team) : askChip(e) || "Someone"} eliminated you${e.team === "blue" && who ? ` <small>friendly fire</small>` : ""}${withArm(e.weapon)}`;
     case "assist": { const k = assistKill(e, e.match); return k ? `Assist <span class="arrow">·</span> ${nameHtml(k.killer, k.killer_team)} <span class="arrow">›</span> ${nameHtml(k.victim, k.victim_team)}` : "Assist"; }
     case "revive": return "Revive";
     case "bookmark": return esc(e.detail || "Bookmark");
@@ -1379,7 +1397,7 @@ function itemLabel(it, origin) {
       return `${nameHtml(k.killer, k.killer_team)} revived ${nameHtml(k.victim, k.victim_team)}${nc}`;
     }
     if (k.self_kill) return `${nameHtml(k.victim, k.victim_team)} eliminated themselves`;
-    return `${nameHtml(k.killer, k.killer_team)} <span class="arrow">›</span> ${nameHtml(k.victim, k.victim_team)}${withArm(k.weapon)}`;
+    return `${nameHtml(k.killer, k.killer_team)} <span class="arrow">›</span> ${nameHtml(k.victim, k.victim_team)}${withArm(k.weapon)}${askChip(it)}`;
   }
   const le = it.le;
   if (le.kind === "wipe") {
@@ -1581,12 +1599,14 @@ function drawReplay(keep = null, hint = null) {
     </div>
     <div class="side panel feedbox ${r.side === "cost" ? "costing" : ""}">
       ${view.live ? "" : `<div class="seg fb-seg">${[["feed", "Feed"], ["cost", "What went wrong"]].map(([k, l]) => `<button data-side="${k}" class="${r.side === k ? "active" : ""}" aria-pressed="${r.side === k}">${l}</button>`).join("")}</div>`}
+      <div id="ask"></div>
       <div class="row fb-head">${view.live ? "<h2>Feed</h2>" : ""}
         <span class="chips viewbar">${["key:You", "team:Team"].map((x) => { const [k, l] = x.split(":"); return `<button class="chip ${r.filter === k ? "active" : ""}" data-f="${k}">${l}</button>`; }).join("")}</span>
         <span class="spacer"></span>
         <span class="menu-wrap"><button class="icon-btn" id="view-menu-btn" title="More options">⋯</button>
           <div class="menu" id="view-menu" hidden>
             <label><input type="checkbox" id="pref-showall" ${viewPrefs.get("showAll") ? "checked" : ""}> Show doubtful and removed readings</label>
+            ${hasAnswers(r) ? `<button id="ask-answers">Names and weapons you confirmed</button>` : ""}
           </div></span>
       </div>
       <div id="rank-strip">${state.rankStrip?.id === s.id ? state.rankStrip.html : ""}</div>
@@ -1834,7 +1854,8 @@ function drawReplay(keep = null, hint = null) {
         // Elims and deaths: name the other player by hand. Always shown when
         // nobody is named; on hover otherwise (to correct a name).
         if ((e.kind === "elim" || e.kind === "death") && e.status !== "inferred" && !gone(e) && !view.live) {
-          if (!e.team) whoBtn = `<button class="who-btn" data-who="1" title="Who was it?">${ICON.pencil}</button>`;
+          if (!e.team && askChip(e)) whoBtn = "";
+          else if (!e.team) whoBtn = `<button class="who-btn" data-who="1" title="Who was it?">${ICON.pencil}</button>`;
           else acts = `<button class="icon-btn pen" data-who="1" title="Change who it was">${ICON.pencil}</button>` + acts;
         }
         cls += " " + e.status;
@@ -1850,6 +1871,8 @@ function drawReplay(keep = null, hint = null) {
       row.onclick = async (ev) => {
         const who = ev.target.closest("[data-who]");
         if (who) { ev.stopPropagation(); openWho(row, list[Number(row.dataset.i)]); return; }
+        const ask = ev.target.closest("[data-ask]");
+        if (ask) { ev.stopPropagation(); r.ask = { done: 0, view: "ask", first: ask.dataset.ask }; drawAsk(r); return; }
         const act = ev.target.closest("[data-act]");
         if (act) {
           ev.stopPropagation();
@@ -1912,6 +1935,8 @@ function drawReplay(keep = null, hint = null) {
   drawBoard();
   markPinned(); drawFilters(); restoreSpot();
   if (!view.live) drawCosts(r, origin);
+  drawAsk(r);
+  if ($("#ask-answers")) $("#ask-answers").onclick = () => { $("#view-menu").hidden = true; r.ask = { done: 0, view: "answers" }; drawAsk(r); };
   $$("[data-side]").forEach((x) => (x.onclick = () => {
     r.side = x.dataset.side;
     $(".feedbox").classList.toggle("costing", r.side === "cost");
@@ -2362,6 +2387,7 @@ async function renderSettings() {
     sec("reports", "04", "Reports", `<div class="slist">
       ${row(key("Top 500", "Diamond 1 RS vs. public leaderboard"), sw("f-top500", s.top500 !== false, "Top 500"))}
       ${row(key("Jump lead-in", "", "f-lead"), `<input id="f-lead" class="num-in" type="number" min="0" max="30" step="1" value="${s.lead_in_s ?? 5}"/><span class="unit">s</span>`)}
+      ${row(`<span class="k">Learned from your answers<small id="taught-n"></small></span>`, `<button class="btn small ghost" id="taught-x" hidden></button>`)}
       ${row(key("Diagnostics captures", "Screenshots and text-recognition logs"), sw("f-diag", s.diagnostics, "Diagnostics captures"))}
     </div>`),
     sec("app", "05", "App", `<div class="slist">
@@ -2371,6 +2397,7 @@ async function renderSettings() {
       ${row(`<span class="k">Check for updates<small id="f-version"></small></span>`, `<button class="btn small ghost" id="check-update">Check now</button>${sw("f-updates", s.check_updates !== false, "Check for updates")}`)}
       ${ytRow(row, key)}
       ${row(key("Built on Finals Replay", "The open source recorder by QuentinSoftpaw"), `<button class="btn small ghost" id="kofi-full">Support its author on Ko-fi</button>`)}
+      ${row(key("Map pictures and rank icons by Embark Studios", "From THE FINALS. VSHUB Clips is a fan project, not made or endorsed by Embark Studios."), "")}
     </div>`),
     sec("adv", "06", "Advanced", `<button class="disc" id="adv-disc" aria-expanded="false" aria-controls="adv">${SET_ICONS.chev}<span id="adv-l">Show</span></button>
       <div class="slist" id="adv" hidden>
@@ -2386,7 +2413,7 @@ async function renderSettings() {
     ${state.records ? "" : `<div class="banner"><div><b>Finals Replay is running, so it does the recording.</b> <span class="sub">VSHUB Clips shows its games and leaves its settings alone. To record with VSHUB Clips and the settings here, close Finals Replay and open VSHUB Clips again.</span></div></div>`}
     ${sections.join("")}</div>`);
 
-  wireColours(); wireYtRow();
+  wireColours(); wireYtRow(); wireTaught();
   // Saving: the whole form, whenever anything is committed.
   let quality = s.quality, recordFilter = rf, engine = s.capture_engine === "standard" ? "standard" : "hardware";
   const savedTag = $("#saved");
@@ -2799,7 +2826,7 @@ var MockBackend = (() => {
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
         case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;
-        case "app_version": return "0.10.0-dev";
+        case "app_version": return "0.11.1-dev";
         case "mic_test_start": mockMic = { volume: args.volume, t0: performance.now() }; return null;
         case "mic_test_stop": mockMic = null; return null;
         case "mic_test_volume": if (mockMic) mockMic.volume = args.volume; return null;
@@ -2858,8 +2885,7 @@ var MockBackend = (() => {
         case "delete_clip": mockClips.splice(mockClips.findIndex((x) => x.path === args.path), 1); return null;
         case "list_sessions": return summaries;
         case "ranked_history": return new URLSearchParams(location.search).has("norank") ? [] : history;
-        case "map_art": return Object.fromEntries([["Fangwai City", "2026-11-27_19-08-07", [186, 23, 68]], ["Galaxy Estates", "2026-11-26_16-06-38", [214, 127, 35]], ["Kyoto 1568", "2026-11-26_15-31-37", [186, 23, 68]], ["Nozomi Citadel", "2026-11-27_11-40-48", [165, 99, 196]]]
-          .map(([m, f, c]) => [m, { images: [`/devtest/maps/${m}/${f}.jpg`], colour: c }]));
+        case "map_art": return ({ "Fangwai City": { images: [], colour: [186, 23, 68] }, "Galaxy Estates": { images: [], colour: [214, 127, 35] } });
         case "get_session": {
           // Dev hook: ?real=<served recordings dir> loads a real report + chunks over HTTP.
           const real = new URLSearchParams(location.search).get("real");
@@ -2875,8 +2901,23 @@ var MockBackend = (() => {
             cost("wiped", 1, [r2 + 742e3, r2 + 747e3, r2 + 751e3], 95, { all: true, late: true }), cost("wiped", 0, [s0 + 420e3], 60),
             cost("lost_fight", 0, [s0 + 143e3, s0 + 150e3], 45, { elims: 1, who: ["Moss"] }), cost("late", 1, [r2 + 770e3], 50, { who: ["BADGUY"], late: true }),
             cost("same_player", 1, [r2 + 90e3, r2 + 420e3, r2 + 560e3], 38, { who: ["A_very_long_opponent_name"] }), cost("again", 0, [s0 + 300e3, s0 + 331e3], 30)].sort((a, b) => b.score - a.score);
-          return (window.__mockView = { session, chunks: [], live: false, costs });
+          const icon = btoa(Array.from({ length: 38 * 32 }, (_, i) => { const x = (i % 38) - 19, y = Math.floor(i / 38) - 16; return String.fromCharCode(Math.abs(x + y) < 4 || Math.abs(x - y) < 3 ? 240 : 0); }).join(""));
+          const ask = (id, ask, t_ms, guesses, more = {}) => ({ id, ask, round: 1, t_ms, yours: true, event: null, rows: [], read: null, team: null, guesses: guesses.map((name) => ({ name, team: null })), picture: null, icon: null, ...more });
+          const questions = new URLSearchParams(location.search).has("sure") ? [] : [ask("e7", "death", r2 + 420e3, ["BADGUY", "Harrow"], { event: 7, read: "B4DCUY" }), ask("k1", "weapon", r2 + 60e3, ["Sword", "FCAR"], { icon, rows: [0, 1, 2] }), ask("k2", "weapon", r2 + 90e3, [], { icon })];
+          return (window.__mockView = { session, chunks: [], live: false, costs, questions, skipped: [], answered: [] });
         }
+        // Names and weapons to confirm. Dev hook: ?sure = nothing to ask
+        case "answer_question": case "skip_question": case "undo_answer": case "ask_skipped": {
+          const v = window.__mockView, i = v.questions.findIndex((q) => q.id === args.id);
+          if (cmd === "ask_skipped") v.questions.push(...v.skipped.splice(0));
+          else if (cmd === "undo_answer") v.questions.push(v.answered.splice(v.answered.findIndex((a) => a.id === args.id), 1)[0].q);
+          else if (cmd === "skip_question") v.skipped.push(...v.questions.splice(i, 1));
+          else { const [q] = v.questions.splice(i, 1); v.answered.push({ id: q.id, ask: q.ask, round: q.round, t_ms: q.t_ms, answer: args.answer, rows: q.rows.length || 1, q }); }
+          return { ...v };
+        }
+        case "list_weapons": return ["AKM", "FCAR", "Frag Grenade", "Mine", "Sword", "Throwing Knives"];
+        case "taught_count": return [2, 1];
+        case "forget_taught": return null;
         case "update_event": {
           const v = window.__mockView;
           for (const m of v.session.matches) for (const e of m.events) if (e.id === args.eventId) e.status = args.action === "remove" ? "removed" : "unverified";

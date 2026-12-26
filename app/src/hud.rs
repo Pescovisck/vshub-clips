@@ -54,6 +54,10 @@ pub struct RulesDef {
     /// The bottom bar when nobody else did it.
     #[serde(default)]
     pub death_self: Vec<String>,
+    /// "ELIMINATED BY", as often misread as not: the card's heading, and the
+    /// start of the bar at the bottom.
+    #[serde(default)]
+    pub death_heading: Vec<String>,
     pub death_killer_pattern: String,
     /// Where the death screen's "ELIMINATED BY <name>" card sits (x, y, w, h,
     /// fractions of the screen). Its heading often isn't read, but the name is.
@@ -128,6 +132,7 @@ pub struct HudProfile {
     pub revive_popup_exclude: Vec<Regex>,
     pub death_screen: Vec<Regex>,
     pub death_self: Vec<Regex>,
+    pub death_heading: Vec<Regex>,
     pub death_killer: Regex,
     pub match_timer: Regex,
     pub round_banner: Vec<Regex>,
@@ -167,6 +172,7 @@ impl HudProfile {
             revive_popup_exclude: res(&r.revive_popup_exclude)?,
             death_screen: res(&r.death_screen)?,
             death_self: res(&r.death_self)?,
+            death_heading: res(&r.death_heading)?,
             death_killer: re(&r.death_killer_pattern)?,
             match_timer: re(&r.match_timer)?,
             round_banner: res(&r.round_banner)?,

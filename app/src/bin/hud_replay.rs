@@ -978,6 +978,7 @@ fn main() -> Result<()> {
             // hud-replay postmatch <root> <session id>: the post-match footage
             // work (alignment, map art, results screens) on a saved report.
             let (Some(root), Some(id)) = (args.get(2), args.get(3)) else { anyhow::bail!("usage: postmatch <root> <session id>") };
+            finals_core::taught::open(std::path::Path::new(root));
             let store = finals_core::store::Store::new(std::path::Path::new(root))?;
             let t = std::time::Instant::now();
             let r = finals_core::postmatch::run(&store, id, &|| false)?;
@@ -992,6 +993,7 @@ fn main() -> Result<()> {
             // hud-replay rewatch <root> <session id>: fill in what older
             // versions didn't read, from the footage of a saved report.
             let (Some(root), Some(id)) = (args.get(2), args.get(3)) else { anyhow::bail!("usage: rewatch <root> <session id>") };
+            finals_core::taught::open(std::path::Path::new(root));
             let store = finals_core::store::Store::new(std::path::Path::new(root))?;
             let due = finals_core::rewatch::pending(&store, &store.load_session(id)?);
             let t = std::time::Instant::now();

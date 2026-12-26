@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use crate::hud::{HudProfile, any_match};
 use crate::text::{best_name_match, name_similarity, norm_alnum, parse_cell, parse_int, same_team_colour};
 use crate::types::{EndKind, Observation, OcrLine, OcrWord, ScoreRow, Signal, Source};
-use crate::weapon::{IconRead, Votes};
+use crate::weapon::{Cut, IconRead, Votes};
 
 // Killfeed entries can show up a few seconds after the popup, so hold
 // candidates long enough to merge them.
@@ -57,6 +57,26 @@ struct SelfCand {
 #[derive(Debug, Clone)]
 struct Pending {
     sig: Signal,
+    /// How well a death's killer was read: a better read replaces it.
+    read: KillerRead,
+}
+
+/// Where a killer's name was read, the least reliable first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum KillerRead {
+    Nowhere,
+    /// The death screen, a name nothing else has shown.
+    Screen,
+    /// The death screen, a name the killfeed has just shown too.
+    ScreenAndFeed,
+    /// Your own killfeed row, or a screen that names nobody else ("SELF").
+    Row,
+}
+
+impl Pending {
+    fn new(sig: Signal) -> Self {
+        Self { sig, read: KillerRead::Nowhere }
+    }
 }
 
 pub struct Detector {
@@ -77,6 +97,11 @@ pub struct Detector {
     popup_seen: Vec<(String, i64)>,
     dead: bool,
     dead_last_seen: i64,
+    /// The scoreboard last covered the death screen at this time: whether
+    /// you're back can't be seen.
+    dead_covered: i64,
+    /// Last time the bar "ELIMINATED BY: NAME" showed.
+    last_death_bar: i64,
     /// Last respawn countdown read: (time, seconds shown).
     respawn_timer: Option<(i64, i32)>,
     dead_since: i64,
@@ -149,6 +174,8 @@ impl Detector {
             popup_seen: Vec::new(),
             dead: false,
             dead_last_seen: 0,
+            dead_covered: i64::MIN / 2,
+            last_death_bar: i64::MIN / 2,
             respawn_timer: None,
             dead_since: i64::MIN / 2,
             last_inmatch: i64::MIN / 2,
@@ -320,7 +347,7 @@ impl Detector {
             for (i, l) in lines.iter().enumerate() {
                 if any_match(&self.prof.death_self, &l.text) && in_zone(Claim::SelfDeath, l) {
                     self.own_doing(t);
-                } else if any_match(&self.prof.death_screen, &l.text) && in_zone(Claim::DeathScreen, l) {
+                } else if (any_match(&self.prof.death_screen, &l.text) || any_match(&self.prof.death_heading, &l.text)) && in_zone(Claim::DeathScreen, l) {
                     // "GETTING REVIVED" / "RESPAWN AVAILABLE IN" only happen
                     // during a death: soon after one, they're still that death.
                     // The respawn countdown tells them apart: a count that
@@ -361,8 +388,15 @@ impl Detector {
                         continue;
                     }
                     let feed: Vec<String> = self.feed_seen.iter().flat_map(|(a, b, ..)| [a.clone(), b.clone()]).collect();
-                    let killer = self.extract_killer(&lines, i).or_else(|| card_candidates(&obs.lines, rules.death_card_rect, &feed).into_iter().next());
-                    self.death_seen(t, killer, Source::DeathScreen, 0.8);
+                    let (killer, read) = self.killer_shown(&obs.lines, i, rules.death_card_rect, &feed);
+                    // The bar only shows as you go down: a new one is a new death.
+                    if l.words.first().is_some_and(|w| w.y >= 0.88) && any_match(&self.prof.death_heading, &l.text) {
+                        if self.dead && t - self.last_death_bar > DEATH_CLEAR_MS && t - self.dead_since > DEATH_MERGE_WINDOW_MS {
+                            self.dead = false;
+                        }
+                        self.last_death_bar = t;
+                    }
+                    self.death_seen(t, killer, read, Source::DeathScreen, 0.8);
                 }
             }
         }
@@ -397,6 +431,10 @@ impl Detector {
                 out.push(Signal::OwnTeamWiped { t });
             }
             self.last_own_wipe = t;
+            // Until your team is back, you're still down.
+            if self.dead && self.revived_at <= self.dead_since {
+                self.dead_last_seen = t;
+            }
         }
 
         if matches!(region, "killfeed" | "full" | "top") {
@@ -458,12 +496,18 @@ impl Detector {
             }
         }
 
+        if region == "full" && self.dead && self.scoreboard_active(t) && t - self.dead_last_seen.max(self.dead_covered) <= DEATH_CLEAR_MS {
+            self.dead_covered = t;
+        }
         // Death state clears once the death screen has been gone a while.
-        if self.dead && t - self.dead_last_seen > DEATH_CLEAR_MS && t - self.dead_since > DEAD_MIN_MS {
+        if self.dead && t - self.dead_last_seen.max(self.dead_covered) > DEATH_CLEAR_MS && t - self.dead_since > DEAD_MIN_MS {
             self.dead = false;
         }
 
         self.killfeed_seen.retain(|e| t - e.2 < KILLFEED_MEMORY_MS);
+        for e in self.feed_seen.iter_mut().filter(|e| t - e.2 > ROW_ICON_GAP_MS) {
+            out.extend(e.4.left());
+        }
         self.feed_seen.retain(|e| t - e.2 < KILLFEED_MEMORY_MS);
         self.chat_seen.retain(|(_, ts)| t - *ts < 60_000);
         self.popup_seen.retain(|(_, ts)| t - *ts < POPUP_MEMORY_MS);
@@ -485,6 +529,9 @@ impl Detector {
             }
         }
         self.pending = keep;
+        if now == i64::MAX {
+            ready.extend(self.feed_seen.iter_mut().filter_map(|e| e.4.left()));
+        }
         ready.sort_by_key(|s| s.t());
         ready
     }
@@ -510,7 +557,7 @@ impl Detector {
                 // you hurt can still go down while you're dead, so those are
                 // kept as possible ones: the scoreboard decides.
                 if t - self.last_assist > 2_500 {
-                    self.pending.push(Pending { sig: Signal::Assist { t, spectating } });
+                    self.pending.push(Pending::new(Signal::Assist { t, spectating }));
                 }
                 self.last_assist = t;
             }
@@ -554,28 +601,28 @@ impl Detector {
                 && t - self.last_revive > 4_000
             {
                 self.last_revive = t;
-                self.pending.push(Pending { sig: Signal::Revive { t } });
+                self.pending.push(Pending::new(Signal::Revive { t }));
             }
         }
     }
 
-    fn extract_killer(&self, lines: &[OcrLine], i: usize) -> Option<String> {
+    /// Who eliminated you, going by the death screen's line `i` and its card,
+    /// and how sure that is. The bar's lettering
+    /// ("ELIMINATED BY: BADGUY" reads "ELIMINATEDBV.• =paocuv") is misread
+    /// more than the card's.
+    fn killer_shown(&self, lines: &[OcrLine], i: usize, card: [f32; 4], feed: &[String]) -> (Option<String>, KillerRead) {
         // "ELIMINATED BY A HAZARD" (the void, a mine of nobody's).
         if norm_alnum(&lines[i].text).to_uppercase().ends_with("AHAZARD") {
-            return Some("Hazard".into());
+            return (Some("Hazard".into()), KillerRead::Row);
         }
-        if let Some(c) = self.prof.death_killer.captures(&lines[i].text) {
-            if let Some(m) = c.get(1) {
-                return clean_name(m.as_str());
-            }
+        let known = |n: &str| feed.iter().any(|f| name_similarity(f, &norm_alnum(n)) >= 0.7);
+        let bar = lines[i].words.first().filter(|w| w.y >= 0.88).and_then(|_| bar_name(&lines[i].text));
+        let on_card = card_candidates(lines, card, feed).into_iter().next();
+        let read = || [&bar, &on_card].into_iter().flatten();
+        if let Some(n) = read().find(|n| *n == "Hazard" || known(n)) {
+            return (Some(n.clone()), if n == "Hazard" { KillerRead::Row } else { KillerRead::ScreenAndFeed });
         }
-        // "ELIMINATED BY" on one line, name on the next
-        if lines[i].text.ends_with(" BY") || lines[i].text == "ELIMINATED BY" {
-            if let Some(n) = lines.get(i + 1) {
-                return clean_name(&n.text);
-            }
-        }
-        None
+        (on_card.or(bar), KillerRead::Screen)
     }
 
     // -------------------------------------------------------------- killfeed
@@ -620,19 +667,24 @@ impl Detector {
             for c in self.self_cands.iter_mut().filter(|c| name_similarity(&c.key, &vk) >= 0.6 && t - c.last < 15_000) {
                 c.done = true; // named after all: not a self-elimination
             }
-            let icon = icon_at(icons, row.words[row.words.len() / 2].cy());
+            let y = row.words[row.words.len() / 2].cy();
+            let left = row.words.iter().map(|w| w.x).fold(1.0, f32::min);
+            let icon = icon_at(icons, y);
             match self.feed_seen.iter().position(|(a, b, ..)| name_similarity(a, &kk) >= 0.6 && name_similarity(b, &vk) >= 0.6) {
                 Some(i) => {
                     frame_copies[i] += 1;
                     row_icons[i] = icon;
                     self.feed_seen[i].4.closed |= t - self.feed_seen[i].2 > ROW_ICON_GAP_MS;
                     self.feed_seen[i].2 = t;
+                    self.feed_seen[i].4.at(t, left, y);
                     if frame_copies[i] > self.feed_seen[i].3.n {
                         extra[i] = Some(Signal::Kill { t, killer: kname, victim: vname, killer_rgb: krgb, victim_rgb: vrgb, second: true });
                     }
                 }
                 None => {
-                    self.feed_seen.push((kk, vk, t, Copies::new(t), RowIcon::new(t, &kname, &vname)));
+                    let mut row = RowIcon::new(t, &kname, &vname);
+                    row.at(t, left, y);
+                    self.feed_seen.push((kk, vk, t, Copies::new(t), row));
                     frame_copies.push(1);
                     extra.push(None);
                     row_icons.push(icon);
@@ -735,7 +787,7 @@ impl Detector {
             } else if revive_of_me {
                 self.revive_row(t, &other_name); // a teammate revived you
             } else {
-                self.death_seen(t, Some(other_name), Source::Killfeed, KILLFEED_ONE_READ);
+                self.death_seen(t, Some(other_name), KillerRead::Row, Source::Killfeed, KILLFEED_ONE_READ);
             }
         }
         // A second identical row next to the first (held for two reads): the
@@ -750,7 +802,7 @@ impl Detector {
             if killer {
                 self.add_elim(t, Some(name), Source::Killfeed, KILLFEED_REREAD);
             } else {
-                self.death_seen(t, Some(name), Source::Killfeed, KILLFEED_REREAD);
+                self.death_seen(t, Some(name), KillerRead::Row, Source::Killfeed, KILLFEED_REREAD);
             }
         }
     }
@@ -797,7 +849,7 @@ impl Detector {
                 }
             }
         }
-        self.pending.push(Pending { sig: Signal::Elim { t, victim, source, confidence: conf } });
+        self.pending.push(Pending::new(Signal::Elim { t, victim, source, confidence: conf }));
     }
 
     /// Your killfeed row read again while its elim or death is still held:
@@ -840,19 +892,20 @@ impl Detector {
     /// "ELIMINATED SELF": you, whoever the damage card names.
     fn own_doing(&mut self, t: i64) {
         let you = if self.player.is_empty() { "Hazard".to_string() } else { self.player.clone() };
-        self.death_seen(t, Some(you.clone()), Source::DeathScreen, 0.8);
+        self.death_seen(t, Some(you.clone()), KillerRead::Row, Source::DeathScreen, 0.8);
         // The damage card or a respawn line may have come first.
         for p in &mut self.pending {
             if let Signal::Death { t: pt, killer, .. } = &mut p.sig {
                 if (t - *pt).abs() <= DEATH_CLEAR_MS {
                     *killer = Some(you.clone());
+                    p.read = KillerRead::Row;
                 }
             }
         }
     }
 
-    fn death_seen(&mut self, t: i64, killer: Option<String>, source: Source, conf: f32) {
-        if self.dead && t - self.dead_last_seen > DEATH_CLEAR_MS && t - self.dead_since > DEAD_MIN_MS {
+    fn death_seen(&mut self, t: i64, killer: Option<String>, read: KillerRead, source: Source, conf: f32) {
+        if self.dead && t - self.dead_last_seen.max(self.dead_covered) > DEATH_CLEAR_MS && t - self.dead_since > DEAD_MIN_MS {
             self.dead = false;
         }
         if self.dead && self.revived_at > self.dead_since {
@@ -865,8 +918,9 @@ impl Detector {
             if let Signal::Death { t: pt, killer: pk, source: ps, confidence } = &mut p.sig {
                 let revive_between = revived_at > (*pt).min(t) && revived_at <= (*pt).max(t);
                 if (t - *pt).abs() <= DEATH_MERGE_WINDOW_MS && !revive_between {
-                    if pk.is_none() && killer.is_some() {
+                    if killer.is_some() && (pk.is_none() || read > p.read) {
                         *pk = killer.clone();
+                        p.read = read;
                     }
                     if *ps != source && *ps != Source::Merged {
                         *ps = Source::Merged;
@@ -886,7 +940,7 @@ impl Detector {
         self.dead = true;
         self.dead_last_seen = t;
         self.dead_since = t;
-        self.pending.push(Pending { sig: Signal::Death { t, killer, source, confidence: conf } });
+        self.pending.push(Pending { read: if killer.is_some() { read } else { KillerRead::Nowhere }, sig: Signal::Death { t, killer, source, confidence: conf } });
     }
 
     // ---------------------------------------------------- banners and modes
@@ -1726,8 +1780,25 @@ fn card_candidates(lines: &[OcrLine], rect: [f32; 4], feed_names: &[String]) -> 
     c.into_iter().map(|(n, _)| n).collect()
 }
 
+/// The name on the bar at the bottom ("ELIMINATED BY: NAME", all capitals).
+/// Lowercase letters there are ones the reader made up, but for an E read as
+/// an f: such a read names nobody.
+fn bar_name(text: &str) -> Option<String> {
+    let up = text.to_uppercase();
+    let end = ["TED", "TFD"].iter().filter_map(|k| up.find(k)).min()? + 3;
+    let rest = text.get(end..)?;
+    let at = rest.find([':', '•', '.'])?;
+    let name = rest[at..].trim_matches(|c: char| !c.is_alphanumeric());
+    if name.chars().any(|c| c.is_lowercase() && !matches!(c, 'f' | 'l')) {
+        return None;
+    }
+    clean_name(name).filter(|n| plausible_name(n))
+}
+
 fn card_raw(lines: &[OcrLine], rect: [f32; 4]) -> Vec<(String, usize)> {
     let [x, y, w, h] = rect;
+    // "200 to NAME": the damage you did, not who eliminated you.
+    let dealt: Vec<(f32, f32)> = lines.iter().flat_map(|l| &l.words).filter(|wd| wd.text.eq_ignore_ascii_case("to")).map(|wd| (wd.x, wd.cy())).collect();
     let mut seen: Vec<(String, usize)> = Vec::new();
     for l in lines {
         let words: Vec<&OcrWord> = l
@@ -1735,7 +1806,7 @@ fn card_raw(lines: &[OcrLine], rect: [f32; 4]) -> Vec<(String, usize)> {
             .iter()
             .filter(|wd| {
                 let (cx, cy) = (wd.x + wd.w / 2.0, wd.y + wd.h / 2.0);
-                cx >= x && cx <= x + w && cy >= y && cy <= y + h
+                cx >= x && cx <= x + w && cy >= y && cy <= y + h && !dealt.iter().any(|(tx, ty)| wd.x >= *tx && (cy - ty).abs() < 0.012)
             })
             .filter(|wd| {
                 // The heading is often misread ("fliMINATfDBV"), so match it loosely.
@@ -1987,11 +2058,39 @@ struct RowIcon {
     sent: Option<String>,
     /// The row may be another kill's from here on.
     closed: bool,
+    /// Its icon as read, while nobody can name it.
+    cuts: Vec<Cut>,
+    /// When it was seen, its left edge and its middle, the first few times.
+    seen: Vec<(i64, f32, f32)>,
+    told: bool,
 }
 
 impl RowIcon {
     fn new(t: i64, killer: &str, victim: &str) -> Self {
-        Self { t, killer: killer.into(), victim: victim.into(), votes: Votes::default(), sent: None, closed: false }
+        Self { t, killer: killer.into(), victim: victim.into(), votes: Votes::default(), sent: None, closed: false, cuts: Vec::new(), seen: Vec::new(), told: false }
+    }
+
+    /// Reads of a row worth keeping: it's on screen for about 25.
+    const KEEP: usize = 15;
+
+    fn at(&mut self, t: i64, x: f32, y: f32) {
+        if !self.closed && self.seen.len() < 3 {
+            self.seen.push((t, x, y));
+        }
+    }
+
+    /// The row has left the feed: where it was, and its icon if that was
+    /// never named. Said once.
+    fn left(&mut self) -> Option<Signal> {
+        // The last of the first reads: by then the row has faded in.
+        let &(at, x, y) = self.seen.last()?;
+        if std::mem::replace(&mut self.told, true) {
+            return None;
+        }
+        // One read alone can be anything.
+        let icon = if self.sent.is_none() && self.cuts.len() >= 2 { Cut::middle(&self.cuts).map(|c| c.to_text()) } else { None };
+        self.cuts = Vec::new();
+        Some(Signal::Row { t: self.t, killer: self.killer.clone(), victim: self.victim.clone(), at, x, y, icon })
     }
 
     /// One more read. A signal when the answer changed.
@@ -2000,6 +2099,7 @@ impl RowIcon {
             return None;
         }
         self.votes.add(r);
+        self.cuts.extend(r.cut.clone().filter(|_| self.cuts.len() < Self::KEEP));
         let weapon = self.votes.weapon().map(String::from);
         if weapon == self.sent {
             return None;
@@ -2399,8 +2499,9 @@ mod tests {
     fn det() -> Detector {
         Detector::new(HudProfile::default_profile(), "Ranger#1234")
     }
+    /// What's left at the end, but for where the feed's rows were.
     fn drain(d: &mut Detector) -> Vec<Signal> {
-        d.flush(i64::MAX)
+        d.flush(i64::MAX).into_iter().filter(|s| !matches!(s, Signal::Row { .. })).collect()
     }
 
     #[test]
@@ -2420,7 +2521,7 @@ mod tests {
             // Names are only taken in their team's colour.
             (o.lines[0].words[0].rgb, o.lines[0].words[2].rgb) = (Some([0, 133, 196]), Some([211, 62, 157]));
             let cy = o.lines[0].cy();
-            o.icons = vec![IconRead { y: cy, best: vec![(icon.into(), 0.95)] }, IconRead { y: cy + 0.03, best: vec![("Sword".into(), 0.99)] }];
+            o.icons = vec![IconRead { y: cy, best: vec![(icon.into(), 0.95)], cut: None }, IconRead { y: cy + 0.03, best: vec![("Sword".into(), 0.99)], cut: None }];
             o
         };
         // The row moves down as another comes in above it.
@@ -2634,6 +2735,59 @@ mod tests {
             let s = drain(&mut d);
             assert!(matches!(&s[..], [Signal::Death { killer: Some(k), .. }] if k == "Hazard"), "{text}: {s:?}");
         }
+    }
+
+    /// How the reader takes the death screen's lettering: "ELIMINATED BY".
+    #[test]
+    fn a_misread_heading_is_a_death() {
+        for text in ["fliMINATfDBV", "ELIMINATEDBV.\u{2022}", "ELIMINATED W:", "fillWINATfDBV", "ELIMINATED BY:"] {
+            let words = |x: f32, y: f32| line(text.split(' ').enumerate().map(|(i, s)| OcrWord { h: 0.029, ..w(s, x + i as f32 * 0.08, y, 0.07) }).collect());
+            // The card on the right, the bar at the bottom.
+            for at in [words(0.72, 0.15), words(0.42, 0.949)] {
+                let mut d = det();
+                d.feed(&obs(1_000, "full", vec![at]));
+                let s = drain(&mut d);
+                assert!(matches!(&s[..], [Signal::Death { t: 1_000, killer: None, .. }]), "{text}: {s:?}");
+            }
+        }
+        // Your own elim's popup is none.
+        let mut d = det();
+        d.feed(&obs(1_000, "full", vec![line(vec![w("ELIMINATED", 0.45, 0.649, 0.07), w("BYTEFOX", 0.53, 0.649, 0.05)])]));
+        assert!(drain(&mut d).iter().all(|s| !matches!(s, Signal::Death { .. })));
+    }
+
+    #[test]
+    fn the_bar_names_nobody_when_misread() {
+        assert_eq!(bar_name("ELIMINATED BY: BADGUY").as_deref(), Some("BADGUY"));
+        assert_eq!(bar_name("ELIMINATEDBV.\u{2022} BADfOX").as_deref(), Some("BADfOX"));
+        assert_eq!(bar_name("ELIMINATEDBV.\u{2022} =paocuv"), None);
+        assert_eq!(bar_name("ELIMINATED W:"), None);
+        assert_eq!(bar_name("RESPAWN AVAILABLE IN 6"), None);
+    }
+
+    /// The bar is the first to name the killer and the worst at it: your row
+    /// in the killfeed says who it was.
+    #[test]
+    fn the_killfeed_corrects_the_killer_on_the_bar() {
+        let mut d = det();
+        let tall = |s: &str, x: f32, wd: f32| OcrWord { h: 0.029, ..w(s, x, 0.949, wd) };
+        d.feed(&obs(1_000, "full", vec![line(vec![tall("ELIMINATED", 0.40, 0.08), tall("BY:", 0.49, 0.02), tall("PAOCUV", 0.52, 0.06)])]));
+        d.feed(&obs(1_700, "killfeed", vec![line(vec![w("BadGuy", 0.75, 0.05, 0.05), w(">", 0.83, 0.05, 0.01), w("Ranger", 0.86, 0.05, 0.05)])]));
+        let s = drain(&mut d);
+        assert!(matches!(&s[..], [Signal::Death { t: 1_000, killer: Some(k), .. }] if k.eq_ignore_ascii_case("BadGuy")), "{s:?}");
+    }
+
+    /// "200 to NAME" on the card is the damage you did.
+    #[test]
+    fn whoever_you_hurt_is_not_your_killer() {
+        let mut d = det();
+        let card = vec![
+            line(vec![w("ELIMINATED", 0.72, 0.15, 0.08), w("BY", 0.81, 0.15, 0.02)]),
+            line(vec![w("200", 0.72, 0.30, 0.02), w("to", 0.745, 0.30, 0.01), w("LONGERNAME", 0.76, 0.30, 0.07)]),
+        ];
+        d.feed(&obs(1_000, "full", card));
+        let s = drain(&mut d);
+        assert!(matches!(&s[..], [Signal::Death { killer: None, .. }]), "{s:?}");
     }
 
     #[test]

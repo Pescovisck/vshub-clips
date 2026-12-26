@@ -205,10 +205,13 @@ pub struct Session {
     /// When you laughed or shouted, heard in your microphone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reactions: Vec<crate::voice::Reaction>,
+    /// Questions you chose not to answer (`confirm::Question::id`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
 }
 
 /// Bump whenever recompute logic changes in a way saved games should get.
-pub const LOGIC_VERSION: u32 = 27;
+pub const LOGIC_VERSION: u32 = 28;
 
 /// Modes with one side against the other. Event modes are told by the red of
 /// their opponents (`lobby::rebuild`). Ranked and Cashout finals have two
@@ -274,6 +277,7 @@ impl Session {
             logic: LOGIC_VERSION,
             clock_marks: Vec::new(),
             reactions: Vec::new(),
+            skipped: Vec::new(),
         }
     }
 
@@ -288,6 +292,10 @@ impl Session {
     }
 
     pub fn recompute(&mut self) {
+        self.recompute_with(&crate::taught::current())
+    }
+
+    pub fn recompute_with(&mut self, taught: &crate::taught::Taught) {
         // A short "round" with none of your events right after a game-ending
         // result (WINNERS, eliminated) is the results and summary screens read
         // as play: fold its reads back into the real match.
@@ -380,7 +388,7 @@ impl Session {
             m.lobby = Default::default();
             clear_duplicates(m);
             calibrate::recalibrate(m);
-            lobby::rebuild(m, &self.player_name);
+            lobby::rebuild_with(m, &self.player_name, taught);
             m.lobby.two_sides |= self.mode.as_deref().is_some_and(|x| TWO_SIDED_MODES.contains(&x));
             // Which boards are misread takes the lobby.
             calibrate::recalibrate(m);
@@ -392,6 +400,7 @@ impl Session {
         }
         self.unify_players();
         for m in &mut self.matches {
+            taught_weapons(m, taught);
             name_weapons(m, &self.player_name);
         }
         // The mode is read from the loading screen or the results screens;
@@ -1154,6 +1163,13 @@ impl SessionManager {
                     k.weapon = weapon.clone();
                 }
             }
+            Signal::Row { t, killer, victim, at, x, y, icon } => {
+                let kills = self.session.iter_mut().flat_map(|s| &mut s.matches).flat_map(|m| &mut m.kills);
+                if let Some(k) = kills.into_iter().find(|k| k.t_ms == *t && !k.second && k.killer_raw == *killer && k.victim_raw == *victim) {
+                    k.seen = Some((*at, *x, *y));
+                    k.icon = icon.clone();
+                }
+            }
             Signal::Roster { t, rows, teams } => {
                 if self.session.is_some() || self.phase == Phase::InMatch {
                     let i = self.match_for_read(*t, &mut out);
@@ -1481,9 +1497,11 @@ pub fn is_continuation(prev: &Session, cur: &Session) -> bool {
         return false;
     }
     // The match clock settles it when both have it: one countdown carrying
-    // on is the same game; a clock that jumped back up is a new one.
+    // on is the same game; a clock that jumped back up is a new one. Look at
+    // all of its readings: a new game first shows the countdown to its start
+    // (0:13), which can pass for the last game's clock (1:24) running on.
     if let (Some(&a), Some(&b)) = (prev.clock_marks.last(), cur.clock_marks.first()) {
-        return clock_follows(a, b);
+        return clock_follows(a, b) && cur.clock_marks.iter().all(|m| m.1 <= a.1 + 1) && !board_starts_over(prev, cur);
     }
     let last = prev.matches[0].scoreboards.iter().rev().find(|r| !r.rejected);
     let first = cur.matches[0].scoreboards.iter().find(|r| !r.rejected && r.t_ms - cur.started_ms <= 60_000);
@@ -1494,6 +1512,73 @@ pub fn is_continuation(prev: &Session, cur: &Session) -> bool {
         (Some(x), Some(y)) => y >= x,
         _ => true,
     })
+}
+
+/// The first scoreboard of `cur` (in its first minute) is back near zero:
+/// nothing on it went up since the last one of `prev`, and two or more of
+/// its numbers went down (one alone can be a misread digit).
+fn board_starts_over(prev: &Session, cur: &Session) -> bool {
+    let last = prev.matches[0].scoreboards.iter().rev().find(|r| !r.rejected);
+    let first = cur.matches[0].scoreboards.iter().find(|r| r.t_ms - cur.started_ms <= 60_000);
+    let (Some(a), Some(b)) = (last, first) else { return false };
+    let pairs: Vec<(i64, i64)> = ["elims", "deaths", "assists", "revives"].iter().filter_map(|k| Some((a.row.get(k)?, b.row.get(k)?))).collect();
+    pairs.iter().all(|(x, y)| y <= x) && pairs.iter().filter(|(x, y)| y < x).count() >= 2
+}
+
+/// Undo `merge_continuation` on two games it joined by mistake (0.10.0 and
+/// before took a new game's starting countdown for the last game's clock).
+/// `joined` is the report as it is now; `first` and `second` are the two as
+/// they were saved before. What was read, found in the footage or edited
+/// since stays, each half with the game it's from. None when `joined` isn't
+/// those two, or they do belong together.
+pub fn split_joined(joined: &Session, first: &Session, second: &Session) -> Option<(Session, Session)> {
+    let (end, start) = (first.ended_ms?, second.started_ms);
+    if joined.id != first.id || joined.ended_ms != second.ended_ms || end > start {
+        return None;
+    }
+    if [joined, first, second].iter().any(|s| s.matches.len() != 1) || is_continuation(first, second) || is_results_echo(first, second) || is_empty_game(second) {
+        return None;
+    }
+    // Results screens are read a little after a game, its intro a little before.
+    let cut = end + (start - end) / 2;
+    let (mut a, mut b) = (joined.clone(), second.clone());
+    a.ended_ms = first.ended_ms;
+    a.result = first.result;
+    a.reactions.retain(|r| r.start_ms < cut);
+    b.reactions = joined.reactions.iter().filter(|r| r.start_ms >= cut).cloned().collect();
+    b.rewatched = joined.rewatched.clone();
+    b.skipped = joined.skipped.clone();
+    b.next_event_id = joined.next_event_id;
+    b.footage_deleted = joined.footage_deleted;
+    let (ma, mb) = (&mut a.matches[0], &mut b.matches[0]);
+    ma.ended_ms = first.matches[0].ended_ms;
+    ma.end_kind = first.matches[0].end_kind;
+    ma.end_text = first.matches[0].end_text.clone();
+    // What scoreboards implied is worked out again for each half.
+    ma.events.retain(|e| e.status != EventStatus::Inferred || e.user_locked);
+    mb.events = ma.events.iter().filter(|e| e.t_ms >= cut).cloned().collect();
+    ma.events.retain(|e| e.t_ms < cut);
+    mb.kills = ma.kills.iter().filter(|k| k.t_ms >= cut).cloned().collect();
+    ma.kills.retain(|k| k.t_ms < cut);
+    mb.scoreboards = ma.scoreboards.iter().filter(|x| x.t_ms >= cut).cloned().collect();
+    ma.scoreboards.retain(|x| x.t_ms < cut);
+    mb.roster_reads = ma.roster_reads.iter().filter(|x| x.t_ms >= cut).cloned().collect();
+    ma.roster_reads.retain(|x| x.t_ms < cut);
+    mb.chat = ma.chat.iter().filter(|x| x.t_ms >= cut).cloned().collect();
+    ma.chat.retain(|x| x.t_ms < cut);
+    mb.own_wipes = ma.own_wipes.iter().copied().filter(|t| *t >= cut).collect();
+    ma.own_wipes.retain(|t| *t < cut);
+    // Each keeps the footage of its own time, as far as it's still there.
+    for s in [&mut a, &mut b] {
+        let (from, to) = s.footage_window();
+        s.chunks = joined.chunks.iter().filter(|c| c.end_ms > from && c.start_ms < to).cloned().collect();
+        s.logic = 0;
+    }
+    a.aligned = 0;
+    a.results = 0;
+    b.aligned = 0;
+    b.results = 0;
+    Some((a, b))
 }
 
 /// Join the split-off rest of a game back onto it.
@@ -1631,6 +1716,26 @@ fn name_weapons(m: &mut Match, player_name: &str) {
     }
     for (ki, w) in shared {
         m.kills[ki].weapon = Some(w);
+        m.kills[ki].weapon_taught = true;
+    }
+}
+
+/// The weapons of the rows whose icon the app couldn't name: what you said,
+/// or what the icons you named since make of it.
+fn taught_weapons(m: &mut Match, taught: &crate::taught::Taught) {
+    for k in m.kills.iter_mut() {
+        if std::mem::take(&mut k.weapon_taught) {
+            k.weapon = None;
+        }
+        // While it's played, the rows are read with what you taught anyway.
+        if k.weapon.is_some() || k.revive || k.self_kill || m.ended_ms.is_none() {
+            continue;
+        }
+        let read = || k.icon.as_deref().and_then(crate::weapon::Cut::from_text)?.weapon(taught.icons());
+        if let Some(w) = k.weapon_user.clone().or_else(read).filter(|w| !w.is_empty()) {
+            k.weapon = Some(w);
+            k.weapon_taught = true;
+        }
     }
 }
 
@@ -2741,6 +2846,68 @@ mod tests {
         assert!(is_continuation(&first, &rest), "one countdown carrying on");
         rest.clock_marks = vec![(515_000, 1078)];
         assert!(!is_continuation(&first, &rest), "the clock started again: a new game");
+    }
+
+    /// Two Quick Cash games in a row (2026-12-26): the second began with its
+    /// 0:13 countdown three minutes after the first was at 1:24.
+    fn back_to_back() -> (Session, Session) {
+        let snap = |t: i64, e: i64, d: i64, a: i64| ScoreSnapshot { t_ms: t, row: ScoreRow { elims: Some(e), deaths: Some(d), assists: Some(a), revives: Some(0), ..Default::default() }, rejected: false, final_screen: false };
+        let mk = |start: i64, end: i64, map: &str, reads: Vec<ScoreSnapshot>, marks: Vec<(i64, u32)>| {
+            let mut s = Session::new(start, "El-Cascadero");
+            s.mode = Some("Quick Cash".into());
+            s.map = Some(map.into());
+            s.ended_ms = Some(end);
+            s.result = Some(EndKind::Out);
+            s.clock_marks = marks;
+            s.chunks = vec![ChunkRef { file: format!("{start}.mp4"), start_ms: start - 5_000, end_ms: end + 5_000 }];
+            s.matches.push(Match { index: 1, label: "Match 1".into(), started_ms: start, ended_ms: Some(end), end_kind: Some(EndKind::Out), end_text: Some(format!("DEFEATED QUICKCASH / {map}")), events: vec![], scoreboards: reads, stats: Stats::default(), kills: vec![], roster_reads: vec![], chat: vec![], own_wipes: vec![], lobby: Default::default(), map: Some(map.into()) });
+            s
+        };
+        let mut a = mk(0, 1_115_000, "Sys Horizon", vec![snap(500_000, 3, 2, 4), snap(1_071_000, 8, 6, 7)], vec![(5_000, 31), (72_000, 1078), (1_067_000, 84)]);
+        let mut b = mk(1_249_000, 2_028_000, "Bernal", vec![snap(1_273_000, 0, 0, 0), snap(1_990_000, 10, 9, 2)], vec![(1_254_000, 13), (1_290_000, 1072), (2_000_000, 362)]);
+        a.push_event(0, 400_000, EventKind::Elim, Some("Ann".into()), Source::Merged, 0.9);
+        b.push_event(0, 1_500_000, EventKind::Elim, Some("Bob".into()), Source::Merged, 0.9);
+        a.recompute();
+        b.recompute();
+        (a, b)
+    }
+
+    #[test]
+    fn the_countdown_to_the_next_game_is_not_the_last_games_clock() {
+        let (a, mut b) = back_to_back();
+        assert!(clock_follows(a.clock_marks[2], b.clock_marks[0]), "the countdown alone fits");
+        assert!(!is_continuation(&a, &b), "but the clock then starts at 18:00");
+        // Left during the countdown: the scoreboard back at zero tells.
+        b.clock_marks.truncate(1);
+        assert!(!is_continuation(&a, &b));
+    }
+
+    #[test]
+    fn games_joined_by_mistake_come_apart_with_later_edits() {
+        let (a, b) = back_to_back();
+        let mut joined = a.clone();
+        merge_continuation(&mut joined, &b);
+        joined.recompute();
+        let bob = joined.matches[0].events.iter_mut().find(|e| e.t_ms == 1_500_000).unwrap();
+        bob.user_locked = true;
+        bob.user_who = Some("Robert".into());
+        let (mut x, mut y) = split_joined(&joined, &a, &b).unwrap();
+        x.recompute();
+        y.recompute();
+        for (s, was) in [(&x, &a), (&y, &b)] {
+            assert_eq!((&s.id, s.started_ms, s.ended_ms, &s.map, s.result), (&was.id, was.started_ms, was.ended_ms, &was.map, was.result));
+            assert_eq!(s.matches[0].end_text, was.matches[0].end_text);
+            assert_eq!(s.totals, was.totals);
+            assert_eq!(s.chunks.iter().map(|c| &c.file).collect::<Vec<_>>(), was.chunks.iter().map(|c| &c.file).collect::<Vec<_>>());
+        }
+        assert!(y.matches[0].events.iter().any(|e| e.user_who.as_deref() == Some("Robert")), "what you named stays");
+        // Done once: the first game no longer ends where the second does.
+        assert!(split_joined(&x, &a, &b).is_none());
+        // One game really split by a misread result stays joined.
+        let mut rest = b.clone();
+        rest.clock_marks = vec![(1_254_000, 60)];
+        rest.matches[0].scoreboards[0].row = a.matches[0].scoreboards[1].row.clone();
+        assert!(is_continuation(&a, &rest) && split_joined(&joined, &a, &rest).is_none());
     }
 
     #[test]

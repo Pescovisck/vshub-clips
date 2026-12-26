@@ -5,6 +5,39 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.11.1 (2026-12-26)
+
+- Two matches played back to back are no longer joined into one. The countdown before the second
+  match was taken for the first match's clock still running.
+- Matches already joined that way are split in two again by themselves, each with its own numbers,
+  kill feed, map and video. Names and weapons you confirmed stay.
+
+## 0.11.0 (2026-12-26)
+
+- When the app isn't sure of a name or a weapon, it suggests one and you confirm it: open a
+  finished match and press Start next to "things to confirm" above the feed. Each question has a
+  picture from the video. Pick someone else if the guess is wrong, or skip it.
+- The app learns from your answers. A name it misreads the same way and an icon it didn't know
+  are filled in by themselves in your other matches, and in the ones you play later. Weapons it
+  has never heard of can be added by name. All of it stays on your PC.
+- Any answer can be undone, from the "..." menu of the feed. Settings, under Reports, has
+  "Forget all".
+- Weapons are recognised more often when something bright or striped is behind the icon, like the
+  screen you see while you're down.
+- Every map has its picture, from the first match on. The pictures are THE FINALS' own art, by
+  Embark Studios, credited in Settings under App. Pictures you put in a map's folder
+  (`maps\<map>\pictures` in the recordings folder) still come first.
+- Your deaths are saved the moment the death screen shows. Its "ELIMINATED BY" is nearly always
+  misread, so some were only noticed when the respawn countdown came up, seconds later.
+- Who eliminated you comes from the clearest place it was read. A misread name on the bar at the
+  bottom no longer stays when the kill feed has the right one, and someone you only damaged is
+  never taken for the player who eliminated you.
+- Opening the scoreboard while you're down no longer adds a second death.
+- Team lists no longer show half a name as an extra player.
+- A kill feed row read twice, once with the wrong name in front, counts as one elimination.
+- Videos made without the graphics card keep every frame, at its own time. Windows evened out the
+  frames on the way, which lost some and showed others twice.
+
 ## 0.10.0 (2026-12-25)
 
 - A match with a single round no longer repeats its numbers in a "Game" line under the Stats table.

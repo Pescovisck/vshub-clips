@@ -63,7 +63,8 @@ the text on the screen. Windows 10 is untested.
 2. Fill in your in-game name when the app opens. That's how it tells your elims
    and deaths from everyone else's. The other choices can stay as they are.
 3. Play. Your match is under **Matches** when it ends, and its best moments are
-   under **Highlights**.
+   under **Highlights**. If the app wasn't sure of a name or a weapon, the match's
+   page asks you, and it learns from your answers.
 
 From 0.9.2 on, new versions show as an **Update** button at the top of the app. Updating keeps
 your recordings, clips, layouts and settings, and waits until THE FINALS is closed
@@ -91,7 +92,8 @@ laughs and shouts happens on your PC too, and only the times are kept.
 
 The app goes online to look for new versions on GitHub, which you can turn off,
 and to download the public leaderboard when it compares your rank score with the
-Top 500. Neither sends anything about you or your matches.
+Top 500. Neither sends anything about you or your matches. What the app learns from
+your answers is kept in `taught.json` in the recordings folder.
 
 ## Where your files are
 
@@ -129,7 +131,7 @@ window and plain HTML and JavaScript in `ui`. It doesn't use Python, Node or ffm
   match clock, the kill feed and the scoreboard. The top of
   [`app/src/lib.rs`](app/src/lib.rs) explains the layers.
 - **Weapons** are recognized by comparing kill feed icons with the numbers in
-  `app/assets/weapons.json`.
+  `app/assets/weapons.json`, and with the icons you named yourself.
 - **Laughs and shouts** are heard by a 3 MB cut-down version of Google's
   [YAMNet](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet).
 
@@ -205,7 +207,8 @@ That license doesn't cover:
   (`ui/fonts/OFL.txt`).
 - The voice model, which is under the Apache License 2.0
   (`app/assets/voice-license.txt`).
-- The rank icons and other artwork from THE FINALS, which belong to Embark Studios.
+- The map pictures (`ui/img/maps`), rank icons (`ui/img/ranks`) and other artwork from
+  THE FINALS, which belong to Embark Studios.
 
 VSHUB Clips is a fan project. It isn't affiliated with or endorsed by Embark Studios.
 THE FINALS is a trademark of Embark Studios AB.
