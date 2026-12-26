@@ -218,6 +218,9 @@ impl Library {
         let mut i = self.0.lock();
         let gone: Vec<String> = i.list.names.iter().filter(|n| !new.contains(n)).cloned().collect();
         let more = new.iter().any(|n| !i.list.names.contains(n));
+        if gone.is_empty() && !more {
+            return Ok(());
+        }
         for v in i.list.videos.iter_mut().filter(|v| v.state == State::Done) {
             let found: Vec<Session> = v.reports.iter().filter_map(|id| store.load_session(id).ok()).collect();
             if v.reads == READS || found.iter().any(|s| gone.contains(&s.player_name)) || (more && !highlights::mostly_known(&found)) {

@@ -63,7 +63,7 @@ function wireOldStatus() {
     try { state.old = await invoke("set_old_names", { names }); } catch (x) { toast(esc(x)); return; }
     const n = state.old.now.waiting - before;
     $("#old-n").value = $("#old-n").defaultValue;
-    paintMoments(); toast(n > 0 ? `Saved. ${plural(n, "video")} will be read again.` : "Saved.");
+    paintMoments(); toast(n > 0 ? `Saved. Checking ${plural(n, "video")} for that name.` : "Saved.");
   };
   $$("[data-off]", box).forEach((b) => (b.onclick = async () => {
     try { state.old = await invoke("remove_old_folder", { folder: state.old.folders[+b.dataset.off] }); } catch (e) { toast(esc(e)); return; }
