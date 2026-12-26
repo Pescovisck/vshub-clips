@@ -400,6 +400,13 @@ function exportLabel(id) {
   if (!x) return "Export video";
   return x.id === id && !x.clip ? `Exporting ${Math.round(x.p * 100)}%` : "Export video";
 }
+// Every button that makes a video, after one started, got further or ended.
+function savingPaint() {
+  const btn = $("#export-btn"), cb = $("#ct-save");
+  if (btn) { btn.innerHTML = EXPORT_BTN(btn.dataset.id); btn.disabled = !!state.exporting; }
+  if (cb) { cb.innerHTML = CLIP_BTN(); cb.disabled = !!state.exporting; }
+  reelSaving(); copyPaint();
+}
 function toast(html, ms = 6000) {
   const t = $("#toast");
   t.innerHTML = html; t.hidden = false; t.classList.remove("out");
@@ -2626,7 +2633,7 @@ async function boot() {
   await checkRecorder();
   if (!state.records) setInterval(() => { if (!document.hidden) checkRecorder(); }, 5000);
   renderPill();
-  ytBoot();
+  ytBoot(); copyBoot();
   route();
   if (state.settings && state.settings.setup_done === false) showSetup();
   invoke("take_open_game").then((id) => { if (id) location.hash = `#/game/${encodeURIComponent(id)}`; }).catch(() => {});
@@ -2640,14 +2647,11 @@ async function boot() {
   listen("open-game", (e) => { location.hash = `#/game/${encodeURIComponent(e.payload)}`; });
   // Exporting a game as one video: progress on its button, then a toast.
   listen("export", (e) => {
-    const ev = e.payload, btn = $("#export-btn");
-    const done = ev.path != null || ev.error != null, made = state.exporting;
+    const ev = e.payload, done = ev.path != null || ev.error != null, made = state.exporting;
     state.exporting = done ? null : { ...state.exporting, id: ev.id, clip: ev.clip, p: ev.progress };
-    reelSaving();
+    savingPaint();
     if (ev.path && made?.from) clipSaved(ev.path, made.from);
     if (ev.path && ev.clip) videoMade(ev.path, made?.about);
-    if (btn && btn.dataset.id === ev.id) { btn.innerHTML = EXPORT_BTN(ev.id); btn.disabled = !done; }
-    const cb = $("#ct-save"); if (cb) { cb.innerHTML = CLIP_BTN(); cb.disabled = !done; }
     if (ev.path) {
       toast(`${ev.clip && !made?.reel ? "Clip" : "Video"} saved. ${ev.clip ? `<a class="btn small primary" href="#/videos/${esc(encodeURIComponent(clipName(ev.path)))}">${ico("clapperboard")}See it in Videos</a> ` : ""}${ev.clip && state.yt ? `<button class="btn small" id="export-yt">${ico("upload")}Publish to YouTube</button>` : `<button class="btn small ${ev.clip ? "" : "primary"}" id="export-show">${ico("folder-open")}Show in folder</button>`}`, 15000);
       if (ev.clip) loadClips();
@@ -2785,6 +2789,19 @@ var MockBackend = (() => {
               if (clip) mockClips.push({ title: args.title || "Clip", map: null, at_ms: Date.now(), made_ms: Date.now(), length_ms: 12e3, dated: true, bytes: 3.1e7, path, width: frame.width, height: frame.height });
               emit({ id, clip, progress: 1, path, error: null });
             }
+          }, 300);
+          return null;
+        }
+        // Dev hooks: ?copy=rough = a long clip, busy = the clipboard is taken, fail = it can't be made
+        case "copy_clip": {
+          window.__lastCopy = args; window.__stopExport = false;
+          const q = new URLSearchParams(location.search).get("copy"), emit = (more) => (mockListeners.copy || []).forEach((cb) => cb({ payload: { key: args.key, progress: p, done: null, error: null, ...more } }));
+          let p = 0;
+          const t = setInterval(() => {
+            p = Math.min(1, p + 0.2);
+            if (window.__stopExport) { clearInterval(t); emit({ error: "cancelled" }); }
+            else if (p < 1) emit({});
+            else { clearInterval(t); emit(q === "fail" ? { error: "it's too long to fit in 20 MB. Clips of up to 5 minutes do" } : { done: { path: "C:\\Users\\you\\AppData\\Local\\Temp\\VSHUB Clips\\a.mp4", bytes: 18.7e6, rough: q === "rough", pasteable: q !== "busy" } }); }
           }, 300);
           return null;
         }

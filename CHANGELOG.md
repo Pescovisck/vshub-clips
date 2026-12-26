@@ -5,6 +5,13 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## Unreleased
+
+- Copy for Discord: open one of your videos and press the button, then paste in a chat with Ctrl+V. The
+  app makes a copy that fits in the 20 MB Discord gives free accounts and puts it on the clipboard. Your
+  own video stays as it is. It tells you when a clip is too long to look good at that size. Up to about
+  half a minute looks best, and five minutes is the most that fits.
+
 ## 0.13.0 (2026-12-26)
 
 - Highlights from recordings you already have: on Highlights, open "Old recordings" and add a folder

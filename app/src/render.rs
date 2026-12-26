@@ -47,6 +47,15 @@ const STUCK: Duration = Duration::from_secs(15);
 /// The message of an export the user stopped.
 pub const CANCELLED: &str = "cancelled";
 
+/// What a video has to keep to when its file can't be big. Bits per second for
+/// the picture and the sound, and the most frames per second.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Squeeze {
+    pub video: u32,
+    pub sound: u32,
+    pub fps: u32,
+}
+
 /// A stretch of footage and how it is drawn.
 pub type Shot<'a> = (Part, &'a Scene);
 
@@ -56,6 +65,16 @@ pub type Shot<'a> = (Part, &'a Scene);
 /// start to end. `progress` gets 0..1; `cancel` stops early. A file that isn't finished is removed.
 #[allow(clippy::too_many_arguments)]
 pub fn render(shots: &[Shot], joins: &[usize], pictures: &[Image], music: Option<&Track>, out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
+    render_as(shots, joins, pictures, music, None, out, progress, cancel)
+}
+
+/// The `shots`, one after the other, in a file that is kept small.
+pub fn render_small(shots: &[Shot], squeeze: &Squeeze, out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
+    render_as(shots, &[], &[], None, Some(squeeze), out, progress, cancel)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_as(shots: &[Shot], joins: &[usize], pictures: &[Image], music: Option<&Track>, squeeze: Option<&Squeeze>, out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
     crate::health::mf_start()?;
     let Some((_, first)) = shots.first() else { bail!("no footage to export") };
     for (_, scene) in shots {
@@ -68,7 +87,7 @@ pub fn render(shots: &[Shot], joins: &[usize], pictures: &[Image], music: Option
     let mut res = Err(anyhow!("not started"));
     for hardware in [true, false] {
         let started = Instant::now();
-        res = make(hardware, shots, joins, pictures, music, &tmp, progress, cancel);
+        res = make(hardware, shots, joins, pictures, music, squeeze, &tmp, progress, cancel);
         // Some graphics cards write footage that plays as solid green.
         if hardware && res.is_ok() {
             res = crate::health::check_picture(&tmp).map_err(|e| anyhow!("the picture is broken: {e}"));
@@ -855,7 +874,7 @@ unsafe fn picture_type(subtype: &GUID, scene: &Scene, rate: (u32, u32)) -> Resul
 }
 
 impl Output {
-    unsafe fn create(path: &Path, card: &Card, scene: &Scene, rate: (u32, u32), sound: bool, music: Option<Mix>) -> Result<Self> {
+    unsafe fn create(path: &Path, card: &Card, scene: &Scene, rate: (u32, u32), sound: bool, music: Option<Mix>, squeeze: Option<&Squeeze>) -> Result<Self> {
         unsafe {
             let a = attributes(4)?;
             a.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
@@ -868,7 +887,7 @@ impl Output {
             let w = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &a).context("create the output file")?;
             let fps = rate.0 as f64 / rate.1 as f64;
             let out = picture_type(&MFVideoFormat_H264, scene, rate)?;
-            out.SetUINT32(&MF_MT_AVG_BITRATE, scene.bitrate(fps))?;
+            out.SetUINT32(&MF_MT_AVG_BITRATE, squeeze.map_or_else(|| scene.bitrate(fps), |s| s.video))?;
             out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main.0 as u32)?;
             let gop = (fps * 2.0).round().max(1.0) as u32;
             out.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, gop)?;
@@ -896,7 +915,7 @@ impl Output {
                 aac.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
                 aac.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, SOUND_RATE as u32)?;
                 aac.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
-                aac.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
+                aac.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, squeeze.map_or(24_000, |s| s.sound / 8))?;
                 let s = w.AddStream(&aac).context("no sound encoder")?;
                 w.SetInputMediaType(s, &sound_type()?, None)?;
                 Some(s)
@@ -1043,6 +1062,36 @@ impl Output {
 }
 
 /// A shot being played, from `start` in the video.
+/// Leaves out frames, evenly, to stay under so many per second.
+struct Pace {
+    /// One in this many stays.
+    one_in: u32,
+    /// The time between those.
+    every: i64,
+    next: i64,
+}
+
+impl Pace {
+    fn new(rate: (u32, u32), most: u32) -> Self {
+        // Recordings are a little off a round number of frames.
+        let one_in = (rate.0 as f64 / rate.1 as f64 / most as f64 - 0.05).ceil().max(1.0) as u32;
+        Self { one_in, every: SECOND * rate.1 as i64 * one_in as i64 / rate.0 as i64, next: 0 }
+    }
+
+    /// Does the frame at `t` stay?
+    fn take(&mut self, t: i64, dur: i64) -> bool {
+        if self.one_in == 1 {
+            return true;
+        }
+        if t + dur / 2 < self.next {
+            return false;
+        }
+        // After a pause, or when it has drifted, it goes on from this frame.
+        self.next = if (t - self.next).abs() > self.every / 2 { t } else { self.next } + self.every;
+        true
+    }
+}
+
 struct Playing<'a> {
     scene: &'a Scene,
     video: Picture,
@@ -1134,7 +1183,7 @@ fn moving_area(a: &Scene, b: &Scene, steady: usize) -> Rect {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn make(hardware: bool, shots: &[Shot], joins: &[usize], pictures: &[Image], music: Option<&Track>, tmp: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
+fn make(hardware: bool, shots: &[Shot], joins: &[usize], pictures: &[Image], music: Option<&Track>, squeeze: Option<&Squeeze>, tmp: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
     let mut ends = Vec::new();
     let mut stretches = Vec::new();
     for (p, _) in shots {
@@ -1154,6 +1203,7 @@ fn make(hardware: bool, shots: &[Shot], joins: &[usize], pictures: &[Image], mus
         }
         let mut out: Option<Output> = None;
         let mut drawn = 0u64;
+        let mut pace: Option<Pace> = None;
         let mut coming: Option<Playing> = None;
         let mut offset = 0i64;
         for (i, shot) in shots.iter().enumerate() {
@@ -1163,7 +1213,15 @@ fn make(hardware: bool, shots: &[Shot], joins: &[usize], pictures: &[Image], mus
             };
             let out = match &mut out {
                 Some(o) => o,
-                None => out.insert(Output::create(tmp, &card, now.scene, now.video.rate, has_sound, mixed.take())?),
+                None => {
+                    let mut rate = now.video.rate;
+                    if let Some(s) = squeeze {
+                        let p = Pace::new(rate, s.fps);
+                        rate.1 *= p.one_in;
+                        pace = Some(p);
+                    }
+                    out.insert(Output::create(tmp, &card, now.scene, rate, has_sound, mixed.take(), squeeze)?)
+                }
             };
             let end = now.end();
             offset = end;
@@ -1175,6 +1233,13 @@ fn make(hardware: bool, shots: &[Shot], joins: &[usize], pictures: &[Image], mus
             while let Some((t, dur, s)) = now.next()? {
                 if cancel() {
                     bail!(CANCELLED);
+                }
+                let mut dur = dur;
+                if let Some(p) = &mut pace {
+                    if !p.take(t, dur) {
+                        continue;
+                    }
+                    dur = dur.max(p.every).min((end - t).max(1));
                 }
                 // The clip opens with a picture, whatever the footage does.
                 let t = if drawn == 0 { 0 } else { t };
@@ -1240,7 +1305,7 @@ mod tests {
         crate::health::mf_start().unwrap();
         let out = temp(name);
         let shots: Vec<Shot> = parts.iter().map(|p| (p.clone(), scene)).collect();
-        make(false, &shots, &[], pictures, None, &out, &mut |_| {}, &|| false).unwrap();
+        make(false, &shots, &[], pictures, None, None, &out, &mut |_| {}, &|| false).unwrap();
         out
     }
 
@@ -1361,7 +1426,7 @@ mod tests {
         let (plain, mut covered) = (Scene::plain(1280, 720), Scene::plain(1280, 720));
         covered.layers.push(Layer::Picture { index: 0, place: Rect::FULL, opacity: 1.0 });
         let out = temp("ways");
-        make(false, &[(part(1, 0, Some(500)), &plain), (part(1, 0, Some(500)), &covered)], &[], &[red], None, &out, &mut |_| {}, &|| false).unwrap();
+        make(false, &[(part(1, 0, Some(500)), &plain), (part(1, 0, Some(500)), &covered)], &[], &[red], None, None, &out, &mut |_| {}, &|| false).unwrap();
         // Inside the fourth bar: blue in the footage, red under the picture.
         let px = |ms| {
             let f = frame(&out, ms);
@@ -1399,6 +1464,40 @@ mod tests {
     }
 
     #[test]
+    fn frames_are_left_out_evenly() {
+        let kept = |rate: (u32, u32), most: u32| {
+            let mut p = Pace::new(rate, most);
+            let one = SECOND * rate.1 as i64 / rate.0 as i64;
+            // Times are a little uneven, as in a recording.
+            let ts: Vec<i64> = (0..120i64).filter(|i| p.take(i * one + i % 3 * 10_000, one)).collect();
+            (p.one_in, ts.windows(2).all(|w| w[1] - w[0] == p.one_in as i64), ts.len())
+        };
+        assert_eq!(kept((60, 1), 30), (2, true, 60));
+        assert_eq!(kept((61, 1), 30), (2, true, 60));
+        assert_eq!(kept((60, 1), 60), (1, true, 120));
+        assert_eq!(kept((30, 1), 30), (1, true, 120));
+        assert_eq!(kept((50, 1), 30), (2, true, 60));
+        assert_eq!(kept((120, 1), 30), (4, true, 30));
+    }
+
+    #[test]
+    fn a_small_video_keeps_to_its_size() {
+        // 60 frames a second in, half of them out; the sound runs to the end.
+        let from = |n: &str| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests-media").join(n);
+        let (out, scene) = (temp("small"), Scene::plain(320, 180));
+        let squeeze = Squeeze { video: 300_000, sound: 128_000, fps: 30 };
+        render_small(&[(Part { path: from("uneven.mp4"), from_ms: 0, to_ms: None }, &scene)], &squeeze, &out, &mut |_| {}, &|| false).unwrap();
+        let h = crate::health::check_file(&out);
+        assert!(h.error.is_none() && (55..=65).contains(&h.video_frames), "{h:?}");
+        render_small(&[(part(1, 0, None), &scene)], &squeeze, &out, &mut |_| {}, &|| false).unwrap();
+        let h = crate::health::check_file(&out);
+        assert!(h.ok() && (h.audio_s.unwrap() - 6.0).abs() < 0.1, "{h:?}");
+        let bytes = out.metadata().unwrap().len();
+        assert!(bytes < 6 * 428_000 / 8 * 13 / 10, "{bytes} bytes");
+        let _ = std::fs::remove_file(&out);
+    }
+
+    #[test]
     fn reads_pictures_with_see_through_parts() {
         // Our own icon: transparent inside, white frame.
         let img = picture(crate::icons::png(64, false)).unwrap();
@@ -1415,7 +1514,7 @@ mod tests {
         let out = temp("joined");
         // The files go on past the cut, so nothing gets shorter.
         let shots = [(part(1, 1_000, Some(3_000)), &scene), (part(2, 2_000, Some(4_000)), &scene), (part(1, 2_000, Some(4_000)), &scene)];
-        make(false, &shots, &[1, 2], &[], None, &out, &mut |_| {}, &|| false).unwrap();
+        make(false, &shots, &[1, 2], &[], None, None, &out, &mut |_| {}, &|| false).unwrap();
         let h = crate::health::check_file(&out);
         assert!(h.ok(), "{h:?}");
         assert!(h.video_frames.abs_diff(180) <= 2, "{h:?}");
@@ -1438,7 +1537,7 @@ mod tests {
         b.layers.push(title(1));
         assert_eq!(steady_layers(&a, &b, &[red(), red()]), 1);
         let out = temp("title");
-        make(false, &[(part(1, 0, Some(1_500)), &a), (part(2, 0, Some(1_500)), &b)], &[1], &[red(), red()], None, &out, &mut |_| {}, &|| false).unwrap();
+        make(false, &[(part(1, 0, Some(1_500)), &a), (part(2, 0, Some(1_500)), &b)], &[1], &[red(), red()], None, None, &out, &mut |_| {}, &|| false).unwrap();
         for ms in [1_300, 1_400, 1_500, 1_600] {
             let f = frame(&out, ms);
             let o = ((f.height / 10 * f.width + f.width / 2) * 4) as usize;
@@ -1539,7 +1638,7 @@ mod tests {
         let make_it = |name: &str, balance: f32| {
             let out = temp(name);
             let track = Track { path: file.clone(), from_ms: 500, balance };
-            make(false, &shots, &[1], &[], Some(&track), &out, &mut |_| {}, &|| false).unwrap();
+            make(false, &shots, &[1], &[], Some(&track), None, &out, &mut |_| {}, &|| false).unwrap();
             out
         };
         let out = make_it("music", 1.0);

@@ -144,7 +144,7 @@ function closeClip() {
   // Lets go of the file, so it can be renamed or deleted.
   if (box._film) { box._film.destroy(); box._film = null; }
   const v = $("video", box); if (v) { v.pause(); v.removeAttribute("src"); v.load(); }
-  ytButton = () => {}; box.innerHTML = ""; if (box.open) box.close();
+  ytButton = () => {}; copyOpen = null; box.innerHTML = ""; if (box.open) box.close();
 }
 async function playClip(c, at = 0, play = true) {
   const item = clipItem(c), long = item?.id ? await footageOf(item.id, item.from, item.to) : []; // made longer than its file
@@ -155,7 +155,7 @@ async function playClip(c, at = 0, play = true) {
   box.innerHTML = `${long.length ? `<div class="cn-v"></div>` : `<video controls playsinline src="${esc(fileSrc(c.path) + part)}"></video>`}
     <div class="cn-b"><form id="cn-form"><input id="cn-title" type="text" maxlength="60" value="${esc(c.title)}" aria-label="Video title"><button class="btn primary" id="cn-save" hidden>${ico("check")}Rename</button></form>
       <p>${where ? esc(where) + ". " : ""}Made ${w.day.toLowerCase() === "today" || w.day.toLowerCase() === "yesterday" ? w.day.toLowerCase() : w.day} ${w.time}. ${item ? clock(itemMs(item)) + ", " : ""}${gb(c.bytes)}.</p>
-      ${item ? `<div class="row"><span class="cn-yt" id="cn-yt"></span><button class="btn" id="cn-edit" title="${reel ? "Opens the reel it was made from" : "Change where it starts and ends"}">${ico("pencil")}${reel ? "Edit again" : "Edit"}</button><button class="btn" id="cn-reel" data-key="${esc(c.path)}"></button></div>
+      ${item ? `<div class="row"><span class="cn-yt" id="cn-yt"></span>${COPY_BOX}<button class="btn" id="cn-edit" title="${reel ? "Opens the reel it was made from" : "Change where it starts and ends"}">${ico("pencil")}${reel ? "Edit again" : "Edit"}</button><button class="btn" id="cn-reel" data-key="${esc(c.path)}"></button></div>${COPY_SAID}
       <label class="switch"><input type="checkbox" id="cn-posted" ${f.posted ? "checked" : ""}><span>Posted</span></label>` : ""}
       <div class="row cn-more"><button class="btn" id="cn-show">${ico("folder-open")}Show in folder</button>${m && f.kind === "clip" ? `<a class="btn" href="#/game/${encodeURIComponent(m.id)}">${ico("swords")}Open the match</a>` : ""}<button class="btn" id="cn-del">${ico("trash-2")}Delete</button><button class="btn" id="cn-close">${ico("x")}Close</button></div></div>`;
   const seek = long.length ? clipPlayer($(".cn-v", box), long, item.from, item.to) : null, v = $("video", box);
@@ -182,6 +182,7 @@ async function playClip(c, at = 0, play = true) {
   $("#cn-close").onclick = closeClip;
   if (item) {
     ytButton = ytButtonFor(c, $("#cn-yt")); ytButton();
+    wireCopy(c, item);
     $("#cn-posted").onchange = (e) => { setPosted(c.path, e.target.checked); ytButton(); };
     $("#cn-reel").onclick = () => { if (inReel(item)) toggleReel(item); else { closeClip(); addToReel(item); } };
     $("#cn-edit").onclick = () => {
