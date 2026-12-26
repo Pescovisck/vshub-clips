@@ -30,7 +30,8 @@ use finals_core::capture::{Capture, CaptureEvent, OcrFrame, RecordConfig, Shared
 use finals_core::detector::Detector;
 use finals_core::hud::HudProfile;
 use finals_core::ocr::{Image, Ocr};
-use finals_core::session::{FinalizeReason, SessionManager};
+use finals_core::oldfeed::Feed;
+use finals_core::vod::{self, Analysis};
 use finals_core::settings::{CaptureEngine, Quality};
 use finals_core::types::{Observation, Signal};
 use finals_core::{audio, game};
@@ -131,83 +132,15 @@ fn clock(t: i64, t_first: i64) -> String {
     format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
 }
 
-/// Detection and game grouping over observations in time order, as the
-/// engine runs them (shared by `replay` and `vod`).
-struct Analysis {
-    det: Detector,
-    mgr: SessionManager,
-    sessions: Vec<finals_core::session::Session>,
-    last_tick: i64,
-    t_first: i64,
-    started: bool,
-}
-
-impl Analysis {
-    fn new(prof: HudProfile, player: &str) -> Self {
-        Self { det: Detector::new(prof, player), mgr: SessionManager::new(player), sessions: Vec::new(), last_tick: 0, t_first: 0, started: false }
-    }
-
-    fn handle(&mut self, s: Signal) {
-        let show_kills = std::env::args().any(|a| a == "--kills");
-        let show_rosters = std::env::args().any(|a| a == "--rosters");
-        let quiet = std::env::args().any(|a| a == "--quiet");
+/// Detection and game grouping, printing the signals (shared by `replay` and `vod`).
+fn analysis<'a>(prof: HudProfile, player: &str, t_first: i64) -> Analysis<'a> {
+    let has = |k: &str| std::env::args().any(|a| a == k);
+    let (show_kills, show_rosters, quiet) = (has("--kills"), has("--rosters"), has("--quiet"));
+    Analysis::new(prof, player).watched(move |s| {
         if !quiet && (!matches!(s, Signal::InMatch { .. } | Signal::Kill { .. } | Signal::Roster { .. } | Signal::Menu { .. }) || (show_kills && matches!(s, Signal::Kill { .. })) || (show_rosters && matches!(s, Signal::Roster { .. }))) {
-            println!("{}  {}", clock(s.t(), self.t_first), serde_json::to_string(&s).unwrap());
+            println!("{}  {}", clock(s.t(), t_first), serde_json::to_string(s).unwrap());
         }
-        // Post-match screens after the report was saved (as the engine does).
-        if matches!(s, Signal::FinalStats { .. } | Signal::FinalBoard { .. } | Signal::RsUpdate { .. }) && self.mgr.session.is_none() {
-            if let Some(last) = self.sessions.last_mut() {
-                let recent = last.ended_ms.is_some_and(|e| s.t() >= e && s.t() - e < 20 * 60_000);
-                if recent {
-                    match s {
-                        Signal::RsUpdate { .. } => finals_core::session::apply_rs_update(last, &s),
-                        _ => finals_core::session::apply_final(last, &s),
-                    };
-                }
-            }
-            return;
-        }
-        for a in self.mgr.on_signal(&s) {
-            if let finals_core::session::Action::FinalizeRequested(r) = a {
-                if let Some(x) = self.mgr.finalize(s.t(), r) {
-                    self.sessions.push(x);
-                }
-            }
-        }
-    }
-
-    fn feed(&mut self, o: &Observation) {
-        if !self.started {
-            self.started = true;
-            self.t_first = o.t_ms;
-        }
-        for s in self.det.feed(o) {
-            self.handle(s);
-        }
-        if o.t_ms - self.last_tick > 1000 {
-            self.last_tick = o.t_ms;
-            for a in self.mgr.tick(o.t_ms) {
-                if let finals_core::session::Action::FinalizeRequested(r) = a {
-                    for s in self.det.flush(i64::MAX) {
-                        let _ = self.mgr.on_signal(&s);
-                    }
-                    if let Some(x) = self.mgr.finalize(o.t_ms, r) {
-                        self.sessions.push(x);
-                    }
-                }
-            }
-        }
-    }
-
-    fn finish(mut self, last_t: i64) -> Vec<finals_core::session::Session> {
-        for s in self.det.flush(i64::MAX) {
-            self.handle(s);
-        }
-        if let Some(x) = self.mgr.finalize(last_t, FinalizeReason::GameClosed) {
-            self.sessions.push(x);
-        }
-        self.sessions
-    }
+    })
 }
 
 fn print_sessions(sessions: &[finals_core::session::Session], t_first: i64) {
@@ -291,7 +224,7 @@ fn cmd_replay(args: &[String]) -> Result<()> {
                 let img = load_image(&f)?;
                 if let (true, Some(r)) = (ink, &kf) {
                     let lines = finals_core::ocr::recognize_killfeed_ink(&ocr, &img, r.rect, r.scale)?;
-                    observations.push(Observation { t_ms: t, region: "killfeed".into(), icons: finals_core::weapon::read_icons(&img, r.rect, r.scale, &lines), lines });
+                    observations.push(Observation { t_ms: t, region: "killfeed".into(), icons: finals_core::weapon::read_icons(&img, r.rect, finals_core::weapon::ICON_LEFT, &lines), lines });
                 }
                 if !hybrid {
                     continue;
@@ -320,7 +253,8 @@ fn cmd_replay(args: &[String]) -> Result<()> {
         }
     }
     observations.sort_by_key(|o| o.t_ms);
-    let mut run = Analysis::new(prof.clone(), &player);
+    let t_first = observations.first().map_or(0, |o| o.t_ms);
+    let mut run = analysis(prof.clone(), &player, t_first);
     // --overhead: as if the overhead test was asked for before the game opened,
     // again and again. The reports must come out the same as without it.
     let mut test = args.iter().any(|a| a == "--overhead").then(OverheadTest::new);
@@ -349,7 +283,6 @@ fn cmd_replay(args: &[String]) -> Result<()> {
     if test.is_some() {
         eprintln!("overhead test: {skipped} of {} reads left out, paused {pauses} times", observations.len());
     }
-    let t_first = run.t_first;
     let mut sessions = run.finish(observations.last().map(|o| o.t_ms).unwrap_or(0));
     // --out <dir>: save the re-analysed reports (chunks attached from the
     // recordings folder that holds this diagnostics capture).
@@ -381,70 +314,6 @@ fn parse_secs(v: &str) -> Option<i64> {
     v.split(':').try_fold(0i64, |acc, p| p.trim().parse::<f64>().ok().map(|x| acc * 60 + (x * 1000.0) as i64 / 1000)).map(|s| s * 1000)
 }
 
-/// Analyse a video file (a stream VOD, a clip) as if it were being played
-/// live: frames at the live reader's pace, each region on its own schedule,
-/// faster while the scoreboard is up.
-struct Segment {
-    observations: Vec<Observation>,
-    frames: u64,
-    reads: u64,
-    ocr_time: Duration,
-    last_t: i64,
-}
-
-/// Reads `[from, to]` of the video as the live reader would: frames at its
-/// pace, each region on its own schedule, faster while the scoreboard is up
-/// (judged by a detector of its own). Segments run on their own threads.
-#[allow(clippy::too_many_arguments)]
-fn read_segment(file: &Path, from: i64, to: i64, base: i64, layout: &finals_core::layout::HudLayout, prof: &HudProfile, player: &str, done: &std::sync::atomic::AtomicI64, show: bool, dur: Option<i64>, started: Instant) -> Result<Segment> {
-    unsafe {
-        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
-    }
-    let mut reader = finals_core::video::VideoReader::open(file)?;
-    let ocr = Ocr::new()?;
-    let regions = finals_core::ocr::region_order(prof);
-    let pace = regions.iter().map(|(_, r)| r.boost_ms.unwrap_or(r.every_ms).min(r.every_ms)).min().unwrap_or(340) as i64;
-    let mut boost = Detector::new(prof.clone(), player);
-    let mut last_run: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
-    let mut seg = Segment { observations: Vec::new(), frames: 0, reads: 0, ocr_time: Duration::ZERO, last_t: base + from };
-    let mut boost_until = 0i64;
-    let mut prev = from;
-    let mut next_note = 60_000i64;
-    reader.sample(from, to, pace, &mut |t, img| {
-        let t_abs = base + t;
-        seg.last_t = t_abs;
-        seg.frames += 1;
-        let raw = Arc::new(img);
-        let frame = finals_core::ocr::prepare(&raw, layout);
-        let boosted = boost_until > t_abs;
-        for (name, r) in &regions {
-            let every = if boosted { r.boost_ms.unwrap_or(r.every_ms) } else { r.every_ms } as i64;
-            if t_abs - last_run.get(name).copied().unwrap_or(i64::MIN / 2) < every - 60 {
-                continue;
-            }
-            last_run.insert(name.clone(), t_abs);
-            let t0 = Instant::now();
-            let o = finals_core::ocr::observe(&ocr, prof, name, r, &frame, t_abs)?;
-            seg.ocr_time += t0.elapsed();
-            seg.reads += 1;
-            let _ = boost.feed(&o);
-            if boost.scoreboard_active(t_abs) {
-                boost_until = t_abs + 2_000;
-            }
-            seg.observations.push(o);
-        }
-        let total = done.fetch_add(t - prev, Ordering::Relaxed) + (t - prev);
-        prev = t;
-        if show && started.elapsed().as_millis() as i64 >= next_note {
-            next_note += 60_000;
-            let speed = total as f64 / 1000.0 / started.elapsed().as_secs_f64().max(0.001);
-            eprintln!("  {} of {} read ({speed:.1}x real time)", clock(total, 0), dur.map(|d| clock(d, 0)).unwrap_or_default());
-        }
-        Ok(true)
-    })?;
-    Ok(seg)
-}
-
 fn cmd_vod(args: &[String]) -> Result<()> {
     let file = PathBuf::from(args.get(2).context("video file required")?);
     let prof = load_profile(args)?;
@@ -471,56 +340,43 @@ fn cmd_vod(args: &[String]) -> Result<()> {
     let base = arg_value(args, "--start").and_then(|v| v.parse::<i64>().ok()).unwrap_or(modified - dur.unwrap_or(0));
 
     drop(reader);
-    // Split into segments read side by side (each has its own reader and
-    // recogniser), then run detection over all of it in order.
-    let end = to.min(dur.unwrap_or(i64::MAX));
-    let threads = arg_value(args, "--threads").and_then(|v| v.parse::<i64>().ok()).unwrap_or_else(|| (std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2) / 2).clamp(1, 6) as i64);
-    let n = if end == i64::MAX { 1 } else { threads.min(((end - from) / 120_000).max(1)) };
-    let span = if n == 1 { i64::MAX } else { (end - from) / n + 1 };
+    let threads = arg_value(args, "--threads").and_then(|v| v.parse::<usize>().ok()).unwrap_or_else(|| (std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2) / 2).clamp(1, 6));
     let started = Instant::now();
-    let done = std::sync::atomic::AtomicI64::new(0);
-    let segments: Vec<Result<Segment>> = std::thread::scope(|sc| {
-        let hs: Vec<_> = (0..n)
-            .map(|i| {
-                let (a, b) = (from + i * span, if n == 1 { to } else { (from + (i + 1) * span - 1).min(end) });
-                let (file, layout, prof, player, done) = (&file, &layout, &prof, player.as_str(), &done);
-                sc.spawn(move || read_segment(file, a, b, base, layout, prof, player, done, i == 0, dur, started))
-            })
-            .collect();
-        hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(anyhow!("a reader thread panicked")))).collect()
-    });
+    // --feed level|tilted: how the kill feed is drawn; found out otherwise.
+    let feed = match arg_value(args, "--feed").as_deref() {
+        Some("level") => Some(Feed::Level),
+        Some("tilted") => Some(Feed::Tilted),
+        _ => vod::feed_of(&file, &prof, &layout, &|| false)?,
+    };
+    println!("kill feed: {feed:?} ({:.1} s to tell)", started.elapsed().as_secs_f32());
+    let job = vod::Job { file: &file, player: &player, prof: &prof, layout, feed: feed.unwrap_or_default(), base, from, to, threads };
+    let noted = std::sync::atomic::AtomicI64::new(60);
+    let got = vod::read(&job, &|| false, &|ms| {
+        let s = started.elapsed().as_secs() as i64;
+        if s >= noted.load(Ordering::Relaxed) {
+            noted.store(s + 60, Ordering::Relaxed);
+            eprintln!("  {} of {} read ({:.1}x real time)", clock(ms, 0), dur.map(|d| clock(d, 0)).unwrap_or_default(), ms as f64 / 1000.0 / s.max(1) as f64);
+        }
+    })?;
     // --reads <dir>: what was read, for `replay`, and the reports.
     let reads_dir = arg_value(args, "--reads").map(PathBuf::from);
-    let mut reads_file = match &reads_dir {
-        Some(d) => {
-            std::fs::create_dir_all(d)?;
-            Some(std::io::BufWriter::new(std::fs::File::create(d.join("observations.jsonl"))?))
+    if let Some(d) = &reads_dir {
+        std::fs::create_dir_all(d)?;
+        let mut f = std::io::BufWriter::new(std::fs::File::create(d.join("observations.jsonl"))?);
+        for o in &got.observations {
+            serde_json::to_writer(&mut f, o)?;
+            f.write_all(b"\n")?;
         }
-        None => None,
-    };
-    let mut run = Analysis::new(prof.clone(), &player);
-    let (mut frames, mut reads, mut ocr_time, mut last_t) = (0u64, 0u64, Duration::ZERO, base);
-    for seg in segments {
-        let seg = seg?;
-        for o in &seg.observations {
-            if let Some(f) = &mut reads_file {
-                serde_json::to_writer(&mut *f, o)?;
-                f.write_all(b"\n")?;
-            }
-            run.feed(o);
-        }
-        frames += seg.frames;
-        reads += seg.reads;
-        ocr_time += seg.ocr_time;
-        last_t = last_t.max(seg.last_t);
+        f.flush()?;
     }
-    eprintln!("read {} with {n} reader(s)", clock(last_t - base - from, 0));
-    let t_first = run.t_first;
+    let t_first = got.observations.first().map_or(base, |o| o.t_ms);
+    let mut run = analysis(prof.clone(), &player, t_first);
+    got.observations.iter().for_each(|o| run.feed(o));
+    let (frames, reads, ocr_time, last_t) = (got.frames, got.reads, got.ocr_time, got.last_t);
     let mut sessions = run.finish(last_t);
     let wall = started.elapsed().as_secs_f64();
     let video_s = (last_t - base - from) as f64 / 1000.0;
-    if let (Some(d), Some(mut f)) = (&reads_dir, reads_file) {
-        f.flush()?;
+    if let Some(d) = &reads_dir {
         std::fs::write(d.join("reports.json"), serde_json::to_vec_pretty(&sessions)?)?;
     }
 
