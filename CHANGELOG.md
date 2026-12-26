@@ -5,6 +5,19 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## Unreleased
+
+- Your deaths are saved the moment the death screen shows. Its "ELIMINATED BY" is nearly always
+  misread, so some were only noticed when the respawn countdown came up, seconds later.
+- Who eliminated you comes from the clearest place it was read. A misread name on the bar at the
+  bottom no longer stays when the kill feed has the right one, and someone you only damaged is
+  never taken for the player who eliminated you.
+- Opening the scoreboard while you're down no longer adds a second death.
+- Team lists no longer show half a name as an extra player.
+- A kill feed row read twice, once with the wrong name in front, counts as one elimination.
+- Videos made without the graphics card keep every frame. They used to lose a few when the
+  recording had a pause in it.
+
 ## 0.10.0 (2026-12-25)
 
 - A match with a single round no longer repeats its numbers in a "Game" line under the Stats table.

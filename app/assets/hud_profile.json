@@ -109,7 +109,7 @@
       "\\bELIMINATED BY\\b",
       "\\bYOU WERE ELIMINATED\\b",
       "\\bYOU HAVE BEEN ELIMINATED\\b",
-      "\\bRESPAWN(ING)?\\s+IN\\b",
+      "\\bRESPAWN(ING)?\\s+IN ?(\\b|\\d)",
       "\\bWAITING FOR (A )?REVIVE\\b",
       "\\bHOLD .* TO RESPAWN\\b",
       "\\bKILLED BY\\b",
@@ -117,6 +117,9 @@
       "\\bR[EF]SPAWN ?AVAI",
       "\\bWAIT ?F[O0]R ?R[EF]VIV",
       "^[EF][LI1]{1,4}[MWN]\\w{0,4}AT[EF]D\\s*B[YVW]?\\W*A?\\s*HA[ZS2]ARD$"
+    ],
+    "death_heading": [
+      "^\\W*[EF][LIU1/]{1,4}[MWN]\\w{0,4}AT[EF]D ?(B[YVW]?|W)(\\b|\\W)"
     ],
     "death_screen_regions": [
       "center",
