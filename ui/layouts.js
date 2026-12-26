@@ -1,7 +1,8 @@
 "use strict";
 // Layouts: how a video looks. Each has its shape, the game and parts of its
 // display cut out and placed by hand, a title, a banner and your own images.
-// They're made on their own page and picked when a video is created. What the
+// They're made on their own page, opened from the reel, and picked when a video
+// is created. What the
 // canvas shows is what the app saves: both come from the same list of pieces.
 
 // ------------------------------------------------------------- the game's display
@@ -351,10 +352,10 @@ const shapeName = (look) => (look.shape === "custom" ? look.size.join(" x ") : E
 const layShape = (x) => (x.name === shapeName(x.look) ? "" : shapeName(x.look)); // what to say under a name that doesn't say it
 
 // ------------------------------------------------------------- the page
-// Opens on the layout that was open last, or on the one the reel uses.
+// Opens on the one the reel uses. Another one opened here is the reel's from then on.
 async function renderLayouts() {
   setPage(`<div class="page wide" id="layouts">
-    <div class="ed-h"><div><h1>Layouts</h1><p>How your videos look. Every change is saved, and videos you create use it.</p></div>
+    <div class="ed-h"><a class="btn" id="lay-exit" href="#/highlights"><span aria-hidden="true">←</span> Back to Highlights</a><div><h1>Layouts</h1><p>How your videos look. Every change is saved, and your reel uses the one that's open here.</p></div>
       <button class="btn" id="lay-undo" disabled>Undo</button><button class="btn primary" id="lay-new">New layout</button></div>
     <div class="lay">
       <div class="lay-list" id="lay-list" role="group" aria-label="Your layouts"></div>
@@ -364,8 +365,8 @@ async function renderLayouts() {
   const canvas = $("#ed-c"), g = canvas.getContext("2d"), over = $("#ed-over"), stage = $("#ed-stage");
   await edOpened; await loadSessions();
   if (!canvas.isConnected) return;
-  const st = (state.lay ||= { id: null, undo: {} }), stills = layStills(), kinds = Object.keys(stills);
-  let item = layoutOf(st.id) || reelLayout(), frame = null, box = null, src = null, hud = stills[st.hud] ? st.hud : kinds[0] || "three", was = null, waiting = 0;
+  const st = (state.lay ||= { undo: {} }), stills = layStills(), kinds = Object.keys(stills);
+  let item = reelLayout(), frame = null, box = null, src = null, hud = stills[st.hud] ? st.hud : kinds[0] || "three", was = null, waiting = 0;
   const ed = { title: "Your title", look: item.look, sel: null, cutting: null, mode: "" };
 
   // ---- the picture it's shown on
@@ -401,7 +402,7 @@ async function renderLayouts() {
   }
   function open(it) {
     if (waiting) commit();
-    item = it; st.id = it.id; ed.look = it.look; was = copyLook(it.look); ed.sel = ed.cutting = null;
+    item = it; getReel().layout = it.id; keepReel(); ed.look = it.look; was = copyLook(it.look); ed.sel = ed.cutting = null;
     whenPictures(ed.look, () => { paint(); thumbs(); }); layout(); side(); list(); undoable();
   }
 

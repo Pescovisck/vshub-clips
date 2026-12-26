@@ -5,6 +5,20 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.12.0 (2026-12-26)
+
+- Your clips and reels have a page of their own: Videos, next to Highlights. The newest are first,
+  and you can show only vertical or wide ones, clips or reels, a weapon, a map, or what you haven't
+  posted yet.
+- Open a video to play it, rename it, publish it, find its file or delete it. "Edit again" brings
+  back the reel it was made from, with its clips, layout, music and transitions. That works for
+  videos made from this version on, while the footage of their matches is still there.
+- Switch on "Posted" for videos you've put online. Publishing to YouTube from the app does it for
+  you.
+- When a video is ready, the message takes you straight to it.
+- Layouts are no longer in the menu: open them with "Edit layouts" in your reel, and go back with
+  the button at the top. Your reel uses the layout you had open.
+
 ## 0.11.1 (2026-12-26)
 
 - Two matches played back to back are no longer joined into one. The countdown before the second

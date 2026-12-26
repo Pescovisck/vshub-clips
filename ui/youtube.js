@@ -29,7 +29,7 @@ function ytBoot() {
   listen("youtube", (e) => {
     const ev = e.payload, n = state.ytNow; if (!n || n.path !== ev.path) return;
     Object.assign(n, { p: ev.progress, waiting: ev.waiting, video: ev.video, error: ev.error });
-    if (ev.video) ytVideos.set(ev.path, ev.video);
+    if (ev.video) { ytVideos.set(ev.path, ev.video); setPosted(ev.path, true); }
     ytChip();
     const here = $("#yt-dlg")?.dataset.path === ev.path;
     if (ev.video || ev.error) {
@@ -82,7 +82,7 @@ async function showPublish(clip) {
   function formView() {
     const had = ytVideos.get(clip.path);
     body.innerHTML = `<form id="yt-form"><h2 id="yt-h">Publish to YouTube</h2>${test()}
-      ${had ? `<p>You already published this clip. Publishing it again makes a second video. <button type="button" class="lnk" id="yt-had">Watch the first</button></p>` : ""}
+      ${had ? `<p>You already published this video. Publishing it again makes a second video. <button type="button" class="lnk" id="yt-had">Watch the first</button></p>` : ""}
       <label for="yt-title">Title</label><input type="text" id="yt-title" maxlength="100" value="${esc(draft.title)}">
       <label for="yt-desc">Description</label><textarea id="yt-desc" rows="4">${esc(draft.description)}</textarea>
       <h3 id="yt-vl">Who can watch it</h3><div class="ed-seg" role="group" aria-labelledby="yt-vl">${YT_SEE.map(([k, l]) => `<button type="button" data-see="${k}">${l}</button>`).join("")}</div><p id="yt-see-t"></p>
@@ -152,7 +152,7 @@ async function showPublish(clip) {
 // changed afterwards has to be made into a video first.
 function publishClip(c) {
   if (cutsNow()[c.path]) {
-    toast(`You changed where this clip starts and ends. Add it to the reel and press Create video, then publish that one.`, 10000);
+    toast(`You changed where this video starts and ends. Add it to the reel and press Create video, then publish that one.`, 10000);
     return;
   }
   showPublish({ path: c.path, title: c.title, map: c.map });
@@ -161,7 +161,7 @@ function publishClip(c) {
 // ------------------------------------------------------------- settings
 function ytRow(row, key) {
   if (!state.yt) return "";
-  return row(key("YouTube", state.yt.connected ? "Connected. Nothing goes up until you press Publish on a clip." : "Not connected. Press Publish on a clip to connect your channel."),
+  return row(key("YouTube", state.yt.connected ? "Connected. Nothing goes up until you press Publish on a video." : "Not connected. Press Publish on a video to connect your channel."),
     state.yt.connected ? `<button class="btn small ghost" id="yt-access">See it at Google</button><button class="btn small ghost" id="yt-off">Disconnect</button>` : `<button class="btn small ghost" id="yt-priv">Privacy policy</button>`);
 }
 function wireYtRow() {
