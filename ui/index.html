@@ -14,18 +14,18 @@
       <i aria-hidden="true"></i><span>Clips</span>
     </a>
     <nav class="nav" aria-label="Sections">
-      <a href="#/" data-route="tonight"><span>Tonight</span></a>
-      <a href="#/matches" data-route="matches"><span>Matches</span></a>
-      <a href="#/highlights" data-route="highlights"><span>Highlights</span></a>
-      <a href="#/layouts" data-route="layouts"><span>Layouts</span></a>
-      <a href="#/stats" data-route="stats"><span>Stats</span></a>
-      <a href="#/community" data-route="community"><span>Community</span></a>
+      <a href="#/" data-route="tonight"><span data-ico="moon">Tonight</span></a>
+      <a href="#/matches" data-route="matches"><span data-ico="swords">Matches</span></a>
+      <a href="#/highlights" data-route="highlights"><span data-ico="sparkles">Highlights</span></a>
+      <a href="#/videos" data-route="videos"><span data-ico="clapperboard">Videos</span></a>
+      <a href="#/stats" data-route="stats"><span data-ico="chart-column">Stats</span></a>
+      <a href="#/community" data-route="community"><span data-ico="users">Community</span></a>
     </nav>
     <div class="topside">
-      <button id="yt-btn" class="update-btn" hidden><span></span></button>
-      <button id="update-btn" class="update-btn" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span></span></button>
+      <button id="yt-btn" class="update-btn" data-ico="upload" hidden><span></span></button>
+      <button id="update-btn" class="update-btn" data-ico="arrow-up" hidden><span></span></button>
       <div id="status-pill" class="pill pill-idle"><span class="dot"></span><span class="label">Starting…</span></div>
-      <a class="gear" href="#/settings" data-route="settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="16" cy="7" r="2.6" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="8" cy="17" r="2.6" fill="none" stroke="currentColor" stroke-width="2"/></svg></a>
+      <a class="gear" data-ico="settings" href="#/settings" data-route="settings" title="Settings" aria-label="Settings"></a>
     </div>
     <div class="winctl">
       <button id="w-min" title="Minimise" aria-label="Minimise"><svg viewBox="0 0 10 10"><path d="M0 5h10" /></svg></button>
@@ -36,9 +36,11 @@
   <div class="stripe" aria-hidden="true"></div>
   <main id="app"></main>
   <div id="toast" class="toast" hidden></div>
+  <script src="icons.js"></script>
   <script src="colour.js"></script>
   <script src="layouts.js"></script>
   <script src="reel.js"></script>
+  <script src="videos.js"></script>
   <script src="stats.js"></script>
   <script src="review.js"></script>
   <script src="confirm.js"></script>

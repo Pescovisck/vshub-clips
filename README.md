@@ -27,6 +27,8 @@ The app is in early development. Version 1.0.0 will be the first full release.
 - **Layouts.** Make videos vertical, wide, square, portrait 4:5 or a size of your
   own. The kill feed, health and other parts of the game's display can be moved
   around the action, along with your own title, banner and images.
+- **Videos.** Everything you've made in one place. Filter by shape, weapon or map,
+  open a reel again to change it, and keep track of what you've posted.
 - **Clips by hand.** Watching a replay, press C to start a clip, and I and O to
   set where it starts and ends. Clips are saved in the original quality.
 
@@ -205,6 +207,8 @@ That license doesn't cover:
 - The Versus Hub and VSHUB names and logos.
 - The Gasoek One, Geist and Saira fonts, which are under the SIL Open Font License
   (`ui/fonts/OFL.txt`).
+- The icons, which are [Lucide](https://lucide.dev), under the ISC License
+  (`ui/icons-license.txt`).
 - The voice model, which is under the Apache License 2.0
   (`app/assets/voice-license.txt`).
 - The map pictures (`ui/img/maps`), rank icons (`ui/img/ranks`) and other artwork from

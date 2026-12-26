@@ -29,13 +29,13 @@ function ytBoot() {
   listen("youtube", (e) => {
     const ev = e.payload, n = state.ytNow; if (!n || n.path !== ev.path) return;
     Object.assign(n, { p: ev.progress, waiting: ev.waiting, video: ev.video, error: ev.error });
-    if (ev.video) ytVideos.set(ev.path, ev.video);
+    if (ev.video) { ytVideos.set(ev.path, ev.video); setPosted(ev.path, true); }
     ytChip();
     const here = $("#yt-dlg")?.dataset.path === ev.path;
     if (ev.video || ev.error) {
       if (ev.error) ytRefresh().then(() => here && ytPaint());
       if (!here) {
-        if (ev.video) { toast(`${esc(n.name)} is on YouTube. <button class="btn small primary" id="yt-see">Watch it there</button>`, 15000); $("#yt-see").onclick = () => ytOpen("video", ev.video.id); }
+        if (ev.video) { toast(`${esc(n.name)} is on YouTube. <button class="btn small primary" id="yt-see">${ico("external-link")}Watch it there</button>`, 15000); $("#yt-see").onclick = () => ytOpen("video", ev.video.id); }
         else if (ev.error === "cancelled") toast("Stopped. Nothing was published.");
         else toast(`Couldn't publish ${esc(n.name)}: ${esc(ev.error)}`, 15000);
       }
@@ -70,7 +70,7 @@ async function showPublish(clip) {
       <p>You can disconnect at any time in Settings.</p>
       ${problem ? `<p class="yt-bad" role="alert">${esc(problem)}</p>` : ""}
       ${linking ? `<p role="status"><b>Finish in your browser.</b> This goes on by itself when you're done there.</p>` : ""}
-      <div class="row">${linking ? "" : `<button class="btn primary" id="yt-link">Connect YouTube</button>`}<button class="btn" id="yt-close">Cancel</button></div>
+      <div class="row">${linking ? "" : `<button class="btn primary" id="yt-link">${ico("link")}Connect YouTube</button>`}<button class="btn" id="yt-close">Cancel</button></div>
       <p class="yt-small">By connecting you agree to the ${links} and the ${own}. ${google} applies too.</p>`;
     if ($("#yt-link")) $("#yt-link").onclick = async () => {
       linking = true; problem = ""; ytPaint();
@@ -82,13 +82,13 @@ async function showPublish(clip) {
   function formView() {
     const had = ytVideos.get(clip.path);
     body.innerHTML = `<form id="yt-form"><h2 id="yt-h">Publish to YouTube</h2>${test()}
-      ${had ? `<p>You already published this clip. Publishing it again makes a second video. <button type="button" class="lnk" id="yt-had">Watch the first</button></p>` : ""}
+      ${had ? `<p>You already published this video. Publishing it again makes a second video. <button type="button" class="lnk" id="yt-had">Watch the first</button></p>` : ""}
       <label for="yt-title">Title</label><input type="text" id="yt-title" maxlength="100" value="${esc(draft.title)}">
       <label for="yt-desc">Description</label><textarea id="yt-desc" rows="4">${esc(draft.description)}</textarea>
       <h3 id="yt-vl">Who can watch it</h3><div class="ed-seg" role="group" aria-labelledby="yt-vl">${YT_SEE.map(([k, l]) => `<button type="button" data-see="${k}">${l}</button>`).join("")}</div><p id="yt-see-t"></p>
       <label class="switch"><input type="checkbox" id="yt-kids" ${draft.kids ? "checked" : ""}><span>This video is made for kids</span></label>
       <p class="yt-bad" id="yt-no" role="alert" hidden></p>
-      <div class="row"><button class="btn primary" id="yt-go">Publish</button><button type="button" class="btn" id="yt-close">Cancel</button></div>
+      <div class="row"><button class="btn primary" id="yt-go">${ico("upload")}Publish</button><button type="button" class="btn" id="yt-close">Cancel</button></div>
       <p class="yt-small">Publishing means the video follows the ${links}. Only post what you have the rights to, music too.</p></form>`;
     const title = $("#yt-title"), desc = $("#yt-desc"), no = $("#yt-no"), go = $("#yt-go");
     const wrong = () => (!title.value.trim() ? "Give the video a title." : /[<>]/.test(title.value + desc.value) ? "YouTube doesn't allow < and > in the title or description." : ytBytes(desc.value) > 5000 ? "The description is too long for YouTube." : "");
@@ -117,7 +117,7 @@ async function showPublish(clip) {
     if (shown !== "going") {
       body.innerHTML = `<h2 id="yt-h">Publishing to YouTube</h2>${test()}<p id="yt-name">${esc(n.name)}</p>
         <progress id="yt-bar" max="1" aria-labelledby="yt-h"></progress><p id="yt-how" role="status"></p>
-        <div class="row"><button class="btn" id="yt-close">Close</button><button class="btn" id="yt-stop">Stop</button></div>
+        <div class="row"><button class="btn" id="yt-close">Close</button><button class="btn" id="yt-stop">${ico("square", "solid")}Stop</button></div>
         <p class="yt-small">It goes on when you close this. Quitting VSHUB Clips stops it, and then nothing is published.</p>`;
       $("#yt-stop").onclick = () => { n.stopping = true; ytPaint(); invoke("youtube_stop").catch(() => {}); };
     }
@@ -131,7 +131,7 @@ async function showPublish(clip) {
     const see = n.video.visibility, name = YT_SEE.find(([k]) => k === see)?.[1].toLowerCase(), other = name && see !== draft.visibility;
     body.innerHTML = `<h2 id="yt-h">It's on YouTube</h2>${test()}<p>${esc(n.name)} is up${n.video.channel ? ` on ${esc(n.video.channel)}` : ""}${name ? `, ${name}` : ""}. YouTube may need a few minutes before it plays in full quality.</p>
       ${other ? `<p class="yt-bad">You asked for ${draft.visibility}, but your channel's settings made it ${name}.</p>` : ""}
-      <div class="row">${n.video.id ? `<button class="btn primary" id="yt-watch">Watch it on YouTube</button>` : ""}<button class="btn" id="yt-close">Close</button></div>`;
+      <div class="row">${n.video.id ? `<button class="btn primary" id="yt-watch">${ico("external-link")}Watch it on YouTube</button>` : ""}<button class="btn" id="yt-close">Close</button></div>`;
     if ($("#yt-watch")) $("#yt-watch").onclick = () => ytOpen("video", n.video.id);
   }
 
@@ -152,7 +152,7 @@ async function showPublish(clip) {
 // changed afterwards has to be made into a video first.
 function publishClip(c) {
   if (cutsNow()[c.path]) {
-    toast(`You changed where this clip starts and ends. Add it to the reel and press Create video, then publish that one.`, 10000);
+    toast(`You changed where this video starts and ends. Add it to the reel and press Create video, then publish that one.`, 10000);
     return;
   }
   showPublish({ path: c.path, title: c.title, map: c.map });
@@ -161,8 +161,8 @@ function publishClip(c) {
 // ------------------------------------------------------------- settings
 function ytRow(row, key) {
   if (!state.yt) return "";
-  return row(key("YouTube", state.yt.connected ? "Connected. Nothing goes up until you press Publish on a clip." : "Not connected. Press Publish on a clip to connect your channel."),
-    state.yt.connected ? `<button class="btn small ghost" id="yt-access">See it at Google</button><button class="btn small ghost" id="yt-off">Disconnect</button>` : `<button class="btn small ghost" id="yt-priv">Privacy policy</button>`);
+  return row(key("YouTube", state.yt.connected ? "Connected. Nothing goes up until you press Publish on a video." : "Not connected. Press Publish on a video to connect your channel."),
+    state.yt.connected ? `<button class="btn small ghost" id="yt-access">${ico("external-link")}See it at Google</button><button class="btn small ghost" id="yt-off">${ico("unlink")}Disconnect</button>` : `<button class="btn small ghost" id="yt-priv">Privacy policy</button>`);
 }
 function wireYtRow() {
   if ($("#yt-access")) $("#yt-access").onclick = () => ytOpen("access");
