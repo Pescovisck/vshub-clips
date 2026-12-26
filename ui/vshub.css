@@ -40,7 +40,7 @@
 /* ---------- shared ---------- */
 h1, h2 { font-family: var(--font-title); font-weight: 400; }
 .st-title, .rankw .rl, .who-pop .wp-head { font-family: var(--font-title); font-weight: 400; }
-.ssec-h .no { color: var(--pick); }
+.ssec-h .lu { color: var(--pick); }
 #dash-live:not(:empty) { margin-bottom: 18px; }
 .page.wide { max-width: 1360px; }
 .page h1 { font-size: 34px; line-height: 1.1; margin: 0; }
@@ -67,7 +67,7 @@ h1, h2 { font-family: var(--font-title); font-weight: 400; }
 .hero.plain .btn.primary { background: #0D0D0D; border-color: #0D0D0D; color: #fff; }
 .rankcard { flex: 1 1 290px; display: flex; flex-direction: column; gap: 16px; padding: 22px 24px; background: var(--card); color: var(--card-ink); font-size: 15px; }
 .page .rankcard h1 { font-size: 40px; }
-.rankcard svg { width: 100%; height: auto; display: block; }
+.rankcard > svg { width: 100%; height: auto; display: block; }
 .rc-n { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .rc-n b { display: block; font-size: 22px; }
 .rankcard .btn { margin-top: auto; background: none; border-color: var(--card-ink); color: var(--card-ink); }
@@ -91,7 +91,7 @@ h1, h2 { font-family: var(--font-title); font-weight: 400; }
 
 /* ---------- clips ---------- */
 .clips-h { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px 24px; margin-bottom: 18px; }
-#mo-arm, #st-mode { min-height: 36px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 2px; background: var(--panel-2); color: var(--text); font: inherit; font-size: 14px; }
+#mo-arm, #st-mode, .vd-f select { min-height: 36px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 2px; background: var(--panel-2); color: var(--text); font: inherit; font-size: 14px; }
 .clips-h p { margin: 6px 0 0; color: var(--muted); }
 .clip-now { width: min(1180px, calc(100vw - 48px)); max-height: calc(100vh - 48px); margin: auto; padding: 0; overflow: auto; border: 0; border-radius: 2px; background: var(--panel); color: var(--text); }
 .clip-now[open] { display: flex; flex-wrap: wrap; }
@@ -232,6 +232,7 @@ h1, h2 { font-family: var(--font-title); font-weight: 400; }
 /* ---------- layouts ---------- */
 .ed-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; }
 .ed-h > div { flex: 1 1 260px; }
+#lay-exit { margin-right: 12px; }
 .ed-h p { margin: 4px 0 0; color: var(--muted); }
 .ed-main { min-width: 0; position: sticky; top: 0; padding: 16px; background: var(--panel); }
 /* As big as fits the width and what the window leaves in height. */
@@ -387,7 +388,7 @@ h1, h2 { font-family: var(--font-title); font-weight: 400; }
 .rl-x { flex: none; width: 32px; height: 40px; border: 0; background: none; color: var(--muted); cursor: pointer; }
 .rl-x:hover { color: var(--text); }
 .rl-f { flex: 0 1 auto; min-height: 120px; overflow-y: auto; padding: 10px 16px 4px; }
-.rl-lh { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
+.rl-lh { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .rl-lh h3, .rl-f label { display: block; margin: 0; font-size: 14px; font-weight: 700; }
 .rl-f label { margin: 12px 0 6px; }
 .rl-f input[type=text] { width: 100%; max-width: none; }
@@ -412,8 +413,7 @@ h1, h2 { font-family: var(--font-title); font-weight: 400; }
 .sg-pick { scroll-margin: 32px 0 60px; flex: 1; min-width: 0; padding: 0 10px; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .sg .sg-pick[aria-pressed=true] { box-shadow: inset 0 0 0 2px var(--pick); font-weight: 700; }
 .sg-play { flex: none; width: 36px; padding: 0; }
-.sg-play::before { content: ""; display: block; width: 11px; height: 13px; margin: auto; background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); }
-.sg-play.on { color: var(--pick); } .sg-play.on::before { height: 11px; clip-path: none; }
+.sg-play.on { color: var(--pick); }
 .sg-do { display: flex; flex-wrap: wrap; gap: 6px; position: sticky; bottom: -6px; margin: 8px -6px -6px; padding: 8px; border-top: 1px solid var(--line-2); background: var(--panel-2); }
 .rl-mix { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px 10px; margin-top: 10px; font-size: 13.5px; }
 .rl-mix[hidden] { display: none; }
@@ -423,6 +423,18 @@ h1, h2 { font-family: var(--font-title); font-weight: 400; }
 /* Messages stay clear of the reel. */
 body:has(#clips-page) #toast { right: auto; left: 24px; }
 @media (max-width: 1100px) { .hl { grid-template-columns: minmax(0, 1fr) 290px; gap: 18px; } .rl-row .cc-v { display: none; } }
+
+/* ---------- videos ---------- */
+.vd-f { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 18px; }
+.vd-f:empty { display: none; }
+.vd-f .ed-seg { margin: 0 8px 0 0; }
+.vd-f .ed-seg button { flex: none; min-height: 36px; }
+.vd .cc-v video { object-fit: contain; }
+.vd.wide .cc-v video { object-fit: cover; }
+.clip-grid.tall { grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); }
+.clip-grid.tall .cc-v { aspect-ratio: 9 / 16; }
+.vd-p { position: absolute; left: 8px; top: 8px; padding: 3px 9px; border-radius: 2px; background: #22FF98; color: #0D0D0D; font-size: 13px; font-weight: 700; }
+.cn-b .switch { display: flex; margin: 18px 0; padding: 0; } .cn-b .switch input:checked { background: var(--pick); }
 
 /* ---------- publishing to YouTube ---------- */
 .yt .cn-b { flex-basis: 360px; }
@@ -451,3 +463,26 @@ body:has(#clips-page) #toast { right: auto; left: 24px; }
 /* ---------- settings ---------- */
 .sc-head { display: flex; align-items: baseline; gap: 14px; }
 .sc-head .ver { color: var(--muted); }
+
+/* Icons (icons.js). They follow the size and color of the text they sit next to. */
+.lu { flex: none; width: 1.2em; height: 1.2em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vertical-align: -.22em; }
+.lu.solid { fill: currentColor; }
+.lu.big { display: block; width: 40px; height: 40px; margin-bottom: 14px; stroke-width: 1.75; color: var(--pick); }
+.empty .lu.big { margin: 0 auto 12px; }
+.btn, .tab, .cuts a, .seg button:has(.lu), .ask-x, .ask-f button, .ask-bar span { gap: 8px; }
+.btn.small, .ask-x, .ask-f button, .ask-bar span, .seg button:has(.lu) { gap: 6px; }
+.tab, .seg button:has(.lu), .ask-x, .ask-f button, .ask-bar span { display: inline-flex; align-items: center; justify-content: center; }
+.ask-bar > .lu { width: 20px; height: 20px; color: var(--pick); }
+.ask-bar b { margin-right: auto; }
+.banner > .lu { width: 22px; height: 22px; color: var(--pick); }
+.banner.err > .lu { color: var(--bad, #ff7a66); }
+.icon-btn { font-size: 14px; }
+.st-more .lu { width: 18px; height: 18px; }
+.fb-seg button:has(.lu) { flex: 1 1 auto; padding-inline: 8px; white-space: nowrap; }
+.nav a span { display: flex; align-items: center; gap: 8px; }
+.pk-do button, .vd-p { display: inline-flex; align-items: center; gap: 6px; }
+.vd-f .ed-seg button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.rl-song .lu { margin-right: 8px; color: var(--muted); }
+/* Room for the menu: in a narrow window, or beside an update or upload button, it's text only. */
+@media (max-width: 1350px) { .nav .lu { display: none; } }
+@media (max-width: 1520px) { .topbar:has(.update-btn:not([hidden])) .nav .lu { display: none; } }

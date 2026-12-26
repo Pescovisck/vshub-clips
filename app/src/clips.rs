@@ -27,6 +27,11 @@ pub struct SavedClip {
     pub dated: bool,
     /// None when the file isn't a finished video.
     pub length_ms: Option<i64>,
+    /// How big the picture is, when the file says.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// When the file was written: when the clip was made.
+    pub made_ms: i64,
     pub bytes: u64,
 }
 
@@ -72,13 +77,17 @@ pub fn list(root: &Path) -> Vec<SavedClip> {
             let name = parse(&path.file_stem()?.to_string_lossy());
             // An hour skipped or repeated by a clock change: the earliest reading.
             let started = name.at.and_then(|(_, t)| Local.from_local_datetime(&t).earliest()).map(|t| t.timestamp_millis());
-            let written = || meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as i64);
+            let made_ms = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
+            let (length_ms, size) = crate::store::mp4_length_and_size(&path).map_or((None, None), |(ms, size)| (Some(ms), size));
             Some(SavedClip {
                 title: name.title,
                 map: name.map,
-                at_ms: started.or_else(written).unwrap_or(0),
+                at_ms: started.unwrap_or(made_ms),
                 dated: started.is_some(),
-                length_ms: crate::store::mp4_duration_ms(&path),
+                length_ms,
+                width: size.map(|s| s.0),
+                height: size.map(|s| s.1),
+                made_ms,
                 bytes: meta.len(),
                 path,
             })
@@ -185,7 +194,7 @@ mod tests {
         let root = folder("list", &["A - Seoul - 2026-12-20 10-00-00.mp4", "B - Seoul - 2026-12-21 10-00-00.mp4", "C.mp4.part", "notes.txt"]);
         let l = list(&root);
         assert_eq!(l.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["B", "A"]);
-        assert!(l[0].dated && l[0].length_ms.is_none());
+        assert!(l[0].dated && l[0].length_ms.is_none() && l[0].width.is_none() && l[0].made_ms > 0);
         assert!(list(&root.join("nowhere")).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }

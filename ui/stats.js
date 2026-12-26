@@ -1,7 +1,7 @@
 // The Stats pages: how you're doing over time, and your record by map, mode,
 // build, weapon, teammate and opponent. Every number opens the matches behind it.
-const STAT_CUTS = [["", "Overview"], ["rank", "Rank"], ["maps", "Maps"], ["modes", "Modes"], ["builds", "Builds"], ["weapons", "Weapons"], ["teammates", "Teammates"], ["opponents", "Opponents"]];
-const statCuts = (on) => `<nav class="cuts" aria-label="Stats">${STAT_CUTS.map(([k, l]) => `<a href="#/stats${k ? "/" + k : ""}" class="${k === on ? "active" : ""}" ${k === on ? 'aria-current="page"' : ""}>${l}</a>`).join("")}</nav>`;
+const STAT_CUTS = [["", "Overview", "chart-column"], ["rank", "Rank", "medal"], ["maps", "Maps", "map"], ["modes", "Modes", "gamepad-2"], ["builds", "Builds", "wrench"], ["weapons", "Weapons", "crosshair"], ["teammates", "Teammates", "users"], ["opponents", "Opponents", "swords"]];
+const statCuts = (on) => `<nav class="cuts" aria-label="Stats">${STAT_CUTS.map(([k, l, i]) => `<a href="#/stats${k ? "/" + k : ""}" class="${k === on ? "active" : ""}" ${k === on ? 'aria-current="page"' : ""}>${ico(i)}${l}</a>`).join("")}</nav>`;
 const FEW = 5; // fewer matches than this say little about a win rate
 const DAY_MS = 24 * 3600e3;
 const BUILDS = { L: "Light", M: "Medium", H: "Heavy" };
