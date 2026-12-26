@@ -5,6 +5,12 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## Unreleased
+
+- Once a video is on YouTube, its button becomes "View on YouTube" and opens it there. Publishing
+  it again is in the "..." menu and asks first. While a video goes up, the button shows how far
+  it is.
+
 ## 0.12.1 (2026-12-26)
 
 - Publish your clips and reels to YouTube from the app. Press Publish on a video, connect your

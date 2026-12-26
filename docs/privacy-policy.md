@@ -37,14 +37,15 @@ video, its title, its description and the options you picked go from your comput
 to YouTube. Nothing is uploaded without that press.
 
 **Where it's kept.** The key is stored on your computer, protected by Windows Credential
-Manager. The video's address and your channel's name are shown and forgotten when the app
-closes. The app only remembers, on your computer, that you posted that video.
+Manager. The video's address is kept on your computer for up to 30 days, so the app can open
+the video for you. Your channel's name is shown and forgotten when the app closes. The app
+also remembers, on your computer, that you posted that video.
 
 **Who it's shared with.** No one. The key and the data from YouTube aren't sent to Versus Hub
 or anyone else, and aren't used for ads or to train AI models.
 
-**Taking it back.** Press Disconnect in the app's Settings. That deletes the key from your
-computer and cancels it at Google. You can also remove the access on
+**Taking it back.** Press Disconnect in the app's Settings. That deletes the key and the
+videos' addresses from your computer and cancels the key at Google. You can also remove the access on
 [Google's security page](https://security.google.com/settings/security/permissions). Do one of
 these before you uninstall the app, because uninstalling doesn't delete the key. Videos you
 published stay on YouTube until you delete them there.
