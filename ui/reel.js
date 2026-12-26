@@ -15,12 +15,14 @@ function momentName(m) {
     case "revives": return m.count === 2 ? "Double revive" : `${m.count} revives`;
     case "laugh": return "You laughed";
     case "shout": return "You got loud";
+    case "elim": return "One elim";
+    case "clip": return "Clip";
     default: return "Your bookmark";
   }
 }
 function momentWhy(m) {
   const secs = Math.max(1, Math.round(m.span_ms / 1000)), took = `in ${plural(secs, "second")}`;
-  const why = { team_wipe: `${m.count} elims by you ${took}`, elims: `${m.count} elims ${took}${m.wipes ? `, finishing ${m.wipes > 1 ? `${m.wipes} teams` : "a team"}` : ""}`, winner: "Last elim before you won", payback: `Back at ${m.who} ${took}`, revives: `${m.count} teammates up ${took}`, laugh: `Heard you laugh for ${plural(secs, "second")}`, shout: `Heard you shout for ${plural(secs, "second")}`, marked: "You marked it" }[m.kind];
+  const why = { team_wipe: `${m.count} elims by you ${took}`, elims: `${m.count} elims ${took}${m.wipes ? `, finishing ${m.wipes > 1 ? `${m.wipes} teams` : "a team"}` : ""}`, winner: "Last elim before you won", payback: `Back at ${m.who} ${took}`, revives: `${m.count} teammates up ${took}`, laugh: `Heard you laugh for ${plural(secs, "second")}`, shout: `Heard you shout for ${plural(secs, "second")}`, marked: "You marked it", elim: "1 elim", clip: m.s?.file }[m.kind];
   const also = m.also.map((k) => MOMENT_ALSO[k]).filter(Boolean);
   const by = momentWeapon(m) ? `${why} with ${momentWeapon(m)}` : why;
   return also.length ? `${by}, ${momentWeapon(m) ? "plus" : "with"} ${also.join(" and ")}` : by;
@@ -55,7 +57,7 @@ function pickCard(item, still, ms, name, small) {
       <span class="cc-b"><b>${esc(name)}</b>${small.map((t) => `<small>${esc(t)}</small>`).join("")}</span></button>
       <span class="pk-do"><button class="pk-play" aria-label="Watch ${esc(name)}">${ico("play")}Watch</button>${item ? `<button class="pk-edit" aria-label="Edit ${esc(name)}" title="Change where it starts and ends">${ico("pencil")}Edit</button>` : ""}</span></div>`;
 }
-const momentCard = (m) => pickCard(momentItem(m), stillTag(m.path, m.still_ms), itemMs(momentItem(m)), momentName(m), [momentWhy(m), `${m.s.map ? mapLook(m.s.map).title + ", " : ""}${when(m.from_ms).day} ${when(m.from_ms).time}`]);
+const momentCard = (m) => pickCard(momentItem(m), stillTag(m.path, m.still_ms), itemMs(momentItem(m)), momentName(m), [momentWhy(m), `${m.s.map ? mapLook(m.s.map).title + ", " : ""}${m.s.old ? new Date(m.from_ms).toLocaleDateString(undefined, { dateStyle: "medium" }) : `${when(m.from_ms).day} ${when(m.from_ms).time}`}`]);
 function wirePicks(el, items, watch) {
   $$(".pick", el).forEach((c, i) => {
     if (items[i]) $(".pk", c).onclick = () => toggleReel(items[i]);
@@ -108,11 +110,11 @@ async function watchMoment(m) {
   const where = m.s.map ? mapLook(m.s.map).title : "";
   box.innerHTML = `<div class="cn-v"></div>
     <div class="cn-b"><h2>${esc(momentName(m))}</h2><p>${esc(momentWhy(m))}.<br>${where ? esc(where) + ", " : ""}${when(m.from_ms).day} ${when(m.from_ms).time}.</p>
-      <div class="row"><button class="btn" id="cn-reel" data-key="${esc(item.key)}"></button><button class="btn" id="cn-edit">${ico("pencil")}Edit</button><button class="btn" id="cn-match">${ico("swords")}Open the match</button><button class="btn" id="cn-close">${ico("x")}Close</button></div></div>`;
+      <div class="row"><button class="btn" id="cn-reel" data-key="${esc(item.key)}"></button><button class="btn" id="cn-edit">${ico("pencil")}Edit</button>${m.s.old ? "" : `<button class="btn" id="cn-match">${ico("swords")}Open the match</button>`}<button class="btn" id="cn-close">${ico("x")}Close</button></div></div>`;
   const seek = clipPlayer($(".cn-v", box), chunks, item.from, item.to);
   $("#cn-reel").onclick = () => toggleReel(item);
   $("#cn-close").onclick = closeClip;
-  $("#cn-match").onclick = () => { closeClip(); openMoment(m); };
+  if ($("#cn-match")) $("#cn-match").onclick = () => { closeClip(); openMoment(m); };
   $("#cn-edit").onclick = () => editClip(item);
   markPicks(); box.showModal(); seek(item.from, true);
 }
@@ -266,10 +268,11 @@ function reelClip(path, to) {
 function itemsMoved(items, path, to) {
   return items.flatMap((i) => (i.key !== path ? [i] : to ? [{ ...i, key: to.path, path: i.path && to.path, still: to.path, name: to.title, base: { ...(i.base || baseOf(i)), path: to.path } }] : []));
 }
-// The best moments of a play session, in the order they happened.
-function bestOf(list) {
+// The best moments of a play session, in the order they happened: those that
+// score at least this.
+function bestOf(list, least = 0) {
   let ms = 0;
-  return momentsOf(list).sort((a, b) => b.score - a.score).filter((m, i) => i < 3 * REEL_MOST && ms + momentMs(m) <= REEL_MS && (ms += momentMs(m))).slice(0, REEL_MOST).sort((a, b) => a.from_ms - b.from_ms);
+  return momentsOf(list).filter((m) => m.score >= least).sort((a, b) => b.score - a.score).filter((m, i) => i < 3 * REEL_MOST && ms + momentMs(m) <= REEL_MS && (ms += momentMs(m))).slice(0, REEL_MOST).sort((a, b) => a.from_ms - b.from_ms);
 }
 function openReelOf(list, name) {
   const items = bestOf(list).map(momentItem), was = getReel().items, same = was.length === items.length && items.every((i) => inReel(i));
@@ -277,7 +280,7 @@ function openReelOf(list, name) {
   if (!$("#clips-page")) location.hash = "#/highlights";
 }
 
-function reelLabel() { const x = state.exporting; return x?.reel ? `Creating ${Math.round(x.p * 100)}%` : "Create video"; }
+function reelLabel() { const x = state.exporting; return x?.night ? `Reel of the night ${Math.round(x.p * 100)}%` : x?.reel ? `Creating ${Math.round(x.p * 100)}%` : "Create video"; }
 function reelSaving() {
   const b = $("#rl-save"); if (!b) return;
   b.innerHTML = `${ico("clapperboard")}${reelLabel()}`; b.disabled = !!state.exporting || !getReel().items.length;
@@ -380,7 +383,7 @@ function dragRow(el, row, n, moved, click) {
 // getReel().music: { path, from, balance } or null. The songs come with the app
 // or are the files in the music folder; "Add a file" copies one there.
 const SONG_KINDS = ".mp3,.m4a,.aac,.wav,.flac,.ogg", SONG_TRY = 15;
-const reelMusic = () => { const m = getReel().music; return m && { path: m.path, from_ms: Math.round(m.from * 1000), balance: m.balance }; };
+const reelMusic = (r) => { const m = r.music; return m && { path: m.path, from_ms: Math.round(m.from * 1000), balance: m.balance }; };
 const musicPicker = () => `<span class="rl-l" id="rl-ml">Music</span><div class="rl-mu"><button class="rl-song" id="rl-song" popovertarget="rl-songs" aria-labelledby="rl-ml rl-song"></button><button class="btn small" id="rl-hear" hidden>${ico("play")}Listen</button></div>
       <div class="rl-songs" id="rl-songs" popover aria-label="Songs"></div>
       <div class="rl-mix" id="rl-mix" hidden><label for="rl-at">Starts at</label><input type="range" id="rl-at" min="0" max="0" step="0.1"><output id="rl-at-t" for="rl-at"></output>
@@ -476,17 +479,21 @@ async function saveReel() {
   try {
     // The layout is worked out for the shape of the footage: the first still that loaded knows it.
     const v = $$("#rl-list video").find((x) => x.videoWidth), [vw, vh] = v ? [v.videoWidth, v.videoHeight] : [1920, 1080];
-    const { look } = reelLayout(), title = reelName();
-    await document.fonts?.load('400 40px "Gasoek One"').catch(() => {});
-    // Modes lay the game's display out differently, so each kind gets its own drawing.
-    const huds = [...new Set(on.map((i) => hudOf(i.mode)))], scenes = [], pictures = [];
-    for (const h of huds) {
-      const ed = { title, look, mode: on.find((i) => hudOf(i.mode) === h).mode }, s = await edScene(ed, edFrame(ed, vw, vh));
-      for (const l of s.scene.layers) if (l.kind === "picture") l.index += pictures.length;
-      scenes.push(s.scene); pictures.push(...s.pictures);
-    }
-    // One clip keeps its map and time in the name of the file.
-    if (on.length === 1) { const [i] = on; await invoke("render_clip", { id: i.id || null, path: i.path || null, fromMs: Math.round(i.from), toMs: Math.round(i.to), title, scene: scenes[0], pictures, music: reelMusic() }); return; }
-    await invoke("render_reel", { items: on.map((i) => ({ id: i.id || null, path: i.path || null, from_ms: Math.round(i.from), to_ms: Math.round(i.to), scene: huds.indexOf(hudOf(i.mode)) })), title: title || "Reel", scenes, pictures, transitions: r.transitions, music: reelMusic() });
+    await sendReel(r, reelLayout().look, reelName(), [vw, vh]);
   } catch (e) { state.exporting = null; reelSaving(); toast(esc(e?.message || e)); }
+}
+// Has the app make the video of a reel with this layout.
+async function sendReel(r, look, title, [vw, vh]) {
+  const on = r.items;
+  await document.fonts?.load('400 40px "Gasoek One"').catch(() => {});
+  // Modes lay the game's display out differently, so each kind gets its own drawing.
+  const huds = [...new Set(on.map((i) => hudOf(i.mode)))], scenes = [], pictures = [];
+  for (const h of huds) {
+    const ed = { title, look, mode: on.find((i) => hudOf(i.mode) === h).mode }, s = await edScene(ed, edFrame(ed, vw, vh));
+    for (const l of s.scene.layers) if (l.kind === "picture") l.index += pictures.length;
+    scenes.push(s.scene); pictures.push(...s.pictures);
+  }
+  // One clip keeps its map and time in the name of the file.
+  if (on.length === 1) { const [i] = on; await invoke("render_clip", { id: i.id || null, path: i.path || null, fromMs: Math.round(i.from), toMs: Math.round(i.to), title, scene: scenes[0], pictures, music: reelMusic(r) }); return; }
+  await invoke("render_reel", { items: on.map((i) => ({ id: i.id || null, path: i.path || null, from_ms: Math.round(i.from), to_ms: Math.round(i.to), scene: huds.indexOf(hudOf(i.mode)) })), title: title || "Reel", scenes, pictures, transitions: r.transitions, music: reelMusic(r) });
 }

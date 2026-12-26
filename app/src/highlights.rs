@@ -28,6 +28,10 @@ pub enum MomentKind {
     Shout,
     /// Marked by the player.
     Marked,
+    /// One elim on its own, from an old recording.
+    Elim,
+    /// A clip nothing was read from.
+    Clip,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -96,6 +100,46 @@ pub fn moments(s: &Session, footage: &[(i64, i64)]) -> Vec<Moment> {
     let mut out: Vec<Moment> = s.matches.iter().flat_map(|m| of_match(m, &s.reactions)).filter(|m| shown(m, footage)).collect();
     out.sort_by_key(|m| (std::cmp::Reverse(m.score), m.from_ms));
     out
+}
+
+/// Your elims with a known weapon that are in none of the moments `found`, each
+/// on its own: for a video about one weapon.
+pub fn singles(s: &Session, footage: &[(i64, i64)], found: &[Moment]) -> Vec<Moment> {
+    let mut out: Vec<Moment> = Vec::new();
+    let mut shown_to = i64::MIN;
+    for e in own_elims(s) {
+        if e.weapon.is_none() || found.iter().any(|m| (m.from_ms..=m.to_ms).contains(&e.t_ms)) {
+            continue;
+        }
+        let mut x = moment(MomentKind::Elim, 1, vec![e.t_ms], 5);
+        if !shown(&x, footage) {
+            continue;
+        }
+        x.weapons = vec![e.weapon.clone()];
+        // Nothing is shown twice.
+        x.from_ms = x.from_ms.max(shown_to);
+        shown_to = x.to_ms;
+        out.push(x);
+    }
+    out
+}
+
+/// A clip someone cut already: all of it, named after the best thing in it.
+pub fn whole(s: &Session, (from_ms, to_ms): (i64, i64)) -> Moment {
+    let footage = [(from_ms, to_ms)];
+    let elims: Vec<&Event> = own_elims(s).into_iter().filter(|e| (from_ms..=to_ms).contains(&e.t_ms)).collect();
+    let best = moments(s, &footage).into_iter().next().unwrap_or_else(|| match elims.last() {
+        Some(e) => moment(MomentKind::Elim, 1, vec![e.t_ms], 25),
+        None => moment(MomentKind::Clip, 1, vec![(from_ms + to_ms) / 2], 20),
+    });
+    Moment { from_ms, to_ms, weapons: elims.iter().map(|e| e.weapon.clone()).collect(), ..best }
+}
+
+/// In order.
+fn own_elims(s: &Session) -> Vec<&Event> {
+    let mut v: Vec<&Event> = s.matches.iter().flat_map(|m| &m.events).filter(|e| e.kind == EventKind::Elim).filter(counts).collect();
+    v.sort_by_key(|e| e.t_ms);
+    v
 }
 
 /// Whether everything that counts in the moment was recorded.
@@ -445,6 +489,26 @@ mod tests {
         let mut s = game(vec![], &[], None);
         s.reactions = (0..8).map(|i| react(ReactionKind::Laugh, 100_000 + i * 60_000, 102_000 + i * 60_000, i as f32 / 10.0)).collect();
         assert_eq!(find(&s).iter().map(|m| m.from_ms).collect::<Vec<_>>(), [510_000, 450_000, 390_000]);
+    }
+
+    #[test]
+    fn elims_on_their_own_are_kept_for_weapon_videos() {
+        let with = |t, who: &str, weapon: Option<&str>| Event { weapon: weapon.map(String::from), ..elim(t, who, "pink") };
+        let s = game(vec![with(100_000, "A", Some("AKM")), with(106_000, "B", Some("AKM")), with(300_000, "C", Some("Sword")), with(311_000, "D", Some("Sword")), with(500_000, "E", None)], &[], None);
+        let all = find(&s);
+        let one = singles(&s, &[(0, 2_000_000)], &all);
+        assert_eq!(one.iter().map(|m| (m.kind, m.from_ms, m.to_ms)).collect::<Vec<_>>(), [(MomentKind::Elim, 292_000, 304_000), (MomentKind::Elim, 304_000, 315_000)]);
+        assert!(singles(&s, &[(0, 200_000)], &all).is_empty());
+    }
+
+    #[test]
+    fn a_whole_clip_is_named_after_the_best_in_it() {
+        let s = |events| game(events, &[], None);
+        let two = whole(&s(vec![elim(10_000, "A", "pink"), elim(14_000, "B", "pink")]), (0, 30_000));
+        assert_eq!((two.kind, two.count, two.from_ms, two.to_ms), (MomentKind::Elims, 2, 0, 30_000));
+        assert_eq!(whole(&s(vec![elim(10_000, "A", "pink")]), (0, 30_000)).kind, MomentKind::Elim);
+        let none = whole(&s(vec![]), (0, 30_000));
+        assert_eq!((none.kind, none.peak_ms(), none.weapons.len()), (MomentKind::Clip, 15_000, 0));
     }
 
     #[test]

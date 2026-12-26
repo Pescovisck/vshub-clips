@@ -7,8 +7,16 @@
 
 const YT_SEE = [["private", "Private", "Only you can watch it. You can change this on YouTube later."], ["unlisted", "Unlisted", "Anyone with the link can watch it."], ["public", "Public", "Everyone can find and watch it."]];
 const ytBytes = (s) => new TextEncoder().encode(s).length;
-// What was published since the app opened, by the clip's path.
-const ytVideos = new Map(), ytDrafts = new Map();
+const ytDrafts = new Map();
+// What the app published, remembered with the video (videos.js): { at, id }. YouTube
+// lets apps keep a video's id for 30 days, and not after the channel is
+// disconnected. Without it the video still counts as published.
+const YT_KEEP = 30 * 86400e3;
+const ytOf = (path) => { const v = videoNotes()[clipName(path)]; return (v?.posted && v.yt) || null; };
+function ytForget(all = false) {
+  const old = Object.values(videoNotes()).filter((v) => v.yt?.id && (all || Date.now() - v.yt.at > YT_KEEP));
+  if (old.length) { old.forEach((v) => delete v.yt.id); keepVideos(); }
+}
 const ytOpen = (page, id = null) => invoke("youtube_open", { page, id }).catch((e) => toast(esc(e)));
 
 async function ytRefresh() {
@@ -19,17 +27,41 @@ const ytGoing = () => state.ytNow && !state.ytNow.video && !state.ytNow.error;
 
 // The small button in the header while something goes up.
 function ytChip() {
+  ytButton();
   const b = $("#yt-btn"), n = state.ytNow; if (!b) return;
   b.hidden = !ytGoing(); if (b.hidden) return;
   $("span", b).textContent = n.waiting ? "YouTube: waiting for the connection" : `YouTube ${Math.floor(n.p * 100)}%`;
 }
+// The button in a video's box: Publish, how the upload goes, or the way to the
+// video on YouTube. Then publishing it again is in the "..." menu.
+let ytButton = () => {};
+const ytButtonFor = (c, at) => {
+  let shown = null;
+  return () => {
+    const going = ytGoing() && state.ytNow.path === c.path, had = ytOf(c.path), now = !state.yt ? "" : going ? "going" : had?.id ? "see" : had ? "studio" : "publish";
+    if (now !== shown) {
+      const main = (icon, text) => `<button class="btn primary" id="cn-yt-go">${ico(icon)}<span>${text}</span></button>`;
+      at.innerHTML = { "": "", going: main("upload", ""), publish: main("upload", "Publish to YouTube"), see: main("external-link", "View on YouTube"), studio: main("external-link", "Open YouTube Studio") }[now]
+        + (now === "see" || now === "studio" ? `<button class="btn" id="cn-yt-more" title="More options" aria-label="More options" popovertarget="cn-yt-menu">${ico("ellipsis")}</button><div class="cn-menu" id="cn-yt-menu" popover><button class="btn small ghost" id="cn-yt-again">${ico("upload")}Publish again</button></div>` : "");
+      at.hidden = !now; shown = now;
+      const go = $("#cn-yt-go", at), more = $("#cn-yt-menu", at);
+      if (go) go.onclick = () => { if (now === "see") ytOpen("video", ytOf(c.path).id); else if (now === "studio") ytOpen("studio"); else publishClip(c); };
+      if (more) {
+        more.ontoggle = (e) => { if (e.newState !== "open") return; const r = $("#cn-yt-more", at).getBoundingClientRect(); more.style.left = `${Math.max(8, Math.min(r.left, innerWidth - more.offsetWidth - 8))}px`; more.style.top = `${r.bottom + 4}px`; };
+        $("#cn-yt-again", at).onclick = () => publishClip(c);
+      }
+    }
+    if (now === "going") $("#cn-yt-go span", at).textContent = `Uploading ${Math.floor(state.ytNow.p * 100)}%`;
+    const posted = $("#cn-posted"); if (posted) posted.checked = !!videoFacts(c).posted;
+  };
+};
 function ytBoot() {
-  ytRefresh();
+  ytForget(); ytRefresh();
   $("#yt-btn").onclick = () => { if (state.ytNow) showPublish(state.ytNow.clip); };
   listen("youtube", (e) => {
     const ev = e.payload, n = state.ytNow; if (!n || n.path !== ev.path) return;
     Object.assign(n, { p: ev.progress, waiting: ev.waiting, video: ev.video, error: ev.error });
-    if (ev.video) { ytVideos.set(ev.path, ev.video); setPosted(ev.path, true); }
+    if (ev.video) setPosted(ev.path, true, { at: Date.now(), id: ev.video.id }); else if (ev.error) paintVideos();
     ytChip();
     const here = $("#yt-dlg")?.dataset.path === ev.path;
     if (ev.video || ev.error) {
@@ -40,7 +72,7 @@ function ytBoot() {
         else toast(`Couldn't publish ${esc(n.name)}: ${esc(ev.error)}`, 15000);
       }
     }
-    if (here) ytPaint();
+    if (here) ytPaint(); else if (ev.video) state.ytNow = null;
   });
 }
 
@@ -80,15 +112,15 @@ async function showPublish(clip) {
   }
 
   function formView() {
-    const had = ytVideos.get(clip.path);
+    const had = ytOf(clip.path);
     body.innerHTML = `<form id="yt-form"><h2 id="yt-h">Publish to YouTube</h2>${test()}
-      ${had ? `<p>You already published this video. Publishing it again makes a second video. <button type="button" class="lnk" id="yt-had">Watch the first</button></p>` : ""}
+      ${had ? `<p class="yt-bad">This video is already on your channel. Publish it again? That makes a second one.</p>` : ""}
       <label for="yt-title">Title</label><input type="text" id="yt-title" maxlength="100" value="${esc(draft.title)}">
       <label for="yt-desc">Description</label><textarea id="yt-desc" rows="4">${esc(draft.description)}</textarea>
       <h3 id="yt-vl">Who can watch it</h3><div class="ed-seg" role="group" aria-labelledby="yt-vl">${YT_SEE.map(([k, l]) => `<button type="button" data-see="${k}">${l}</button>`).join("")}</div><p id="yt-see-t"></p>
       <label class="switch"><input type="checkbox" id="yt-kids" ${draft.kids ? "checked" : ""}><span>This video is made for kids</span></label>
       <p class="yt-bad" id="yt-no" role="alert" hidden></p>
-      <div class="row"><button class="btn primary" id="yt-go">${ico("upload")}Publish</button><button type="button" class="btn" id="yt-close">Cancel</button></div>
+      <div class="row"><button class="btn primary" id="yt-go">${ico("upload")}${had ? "Publish again" : "Publish"}</button><button type="button" class="btn" id="yt-close">Cancel</button></div>
       <p class="yt-small">Publishing means the video follows the ${links}. Only post what you have the rights to, music too.</p></form>`;
     const title = $("#yt-title"), desc = $("#yt-desc"), no = $("#yt-no"), go = $("#yt-go");
     const wrong = () => (!title.value.trim() ? "Give the video a title." : /[<>]/.test(title.value + desc.value) ? "YouTube doesn't allow < and > in the title or description." : ytBytes(desc.value) > 5000 ? "The description is too long for YouTube." : "");
@@ -101,14 +133,13 @@ async function showPublish(clip) {
     };
     title.oninput = desc.oninput = $("#yt-kids").onchange = () => { problem = ""; paint(); };
     $$("[data-see]", body).forEach((b) => (b.onclick = () => { draft.visibility = b.dataset.see; paint(); }));
-    if (had) $("#yt-had").onclick = () => ytOpen("video", had.id);
     $("#yt-form").onsubmit = async (e) => {
       e.preventDefault(); if (go.disabled) return;
       go.disabled = true; problem = "";
       state.ytNow = { path: clip.path, clip, name: title.value.trim(), p: 0, waiting: false, video: null, error: null };
       try { await invoke("youtube_publish", { path: clip.path, post: { title: title.value, description: desc.value, visibility: draft.visibility, made_for_kids: draft.kids } }); }
       catch (err) { state.ytNow = null; problem = String(err); }
-      ytChip(); if (box.isConnected) ytPaint();
+      ytChip(); paintVideos(); if (box.isConnected) ytPaint();
     };
     paint();
   }
@@ -170,7 +201,7 @@ function wireYtRow() {
   if ($("#yt-off")) $("#yt-off").onclick = async (e) => {
     e.target.disabled = true;
     try {
-      const told = await invoke("youtube_disconnect"); ytVideos.clear();
+      const told = await invoke("youtube_disconnect"); ytForget(true);
       if (told) toast("YouTube is disconnected."); else { toast(`VSHUB Clips forgot your channel, but Google couldn't be reached. Remove the access there too. <button class="btn small primary" id="yt-there">Open Google</button>`, 20000); $("#yt-there").onclick = () => ytOpen("access"); }
     } catch (err) { toast(esc(err)); }
     await ytRefresh(); if (location.hash.startsWith("#/settings")) renderSettings();

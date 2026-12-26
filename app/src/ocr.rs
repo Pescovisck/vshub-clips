@@ -410,8 +410,16 @@ pub fn recognize_region(ocr: &Ocr, prof: &crate::hud::HudProfile, name: &str, r:
 /// feed's rows.
 pub fn observe(ocr: &Ocr, prof: &crate::hud::HudProfile, name: &str, r: &crate::hud::RegionDef, img: &Image, t_ms: i64) -> Result<crate::types::Observation> {
     let lines = recognize_region(ocr, prof, name, r, img)?;
-    let icons = if name == "killfeed" { crate::weapon::read_icons(img, r.rect, r.scale, &lines) } else { Vec::new() };
+    let icons = if name == "killfeed" { crate::weapon::read_icons(img, r.rect, crate::weapon::ICON_LEFT, &lines) } else { Vec::new() };
     Ok(crate::types::Observation { t_ms, region: name.to_string(), lines, icons })
+}
+
+/// The kill feed of a video as an observation; `img` has it straightened
+/// where it was drawn at an angle.
+pub fn observe_feed(ocr: &Ocr, prof: &crate::hud::HudProfile, r: &crate::hud::RegionDef, img: &Image, t_ms: i64, feed: crate::oldfeed::Feed) -> Result<crate::types::Observation> {
+    let lines = recognize_region(ocr, prof, "killfeed", r, img)?;
+    let icons = crate::weapon::read_icons(img, r.rect, feed.icon_left(), &lines);
+    Ok(crate::types::Observation { t_ms, region: "killfeed".into(), lines, icons })
 }
 
 /// Regions in OCR order: the scoreboard helper crops first, so a frame's
@@ -493,6 +501,12 @@ impl Ocr {
             .or_else(|_| OcrEngine::TryCreateFromUserProfileLanguages())
             .context("No Windows OCR language available. Install the English language pack (Settings > Time & language).")?;
         Ok(Self { engine })
+    }
+
+    /// Windows can read English, which is what the game's screens are read in.
+    /// Without it, `new` falls back to a language it does have.
+    pub fn has_english() -> bool {
+        Language::CreateLanguage(&HSTRING::from("en-US")).and_then(|l| OcrEngine::IsLanguageSupported(&l)).unwrap_or(false)
     }
 
     /// OCR `img`, which is a crop of the full frame at `rect` scaled by `scale`.
