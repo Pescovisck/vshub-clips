@@ -130,10 +130,15 @@ pub fn singles(s: &Session, footage: &[(i64, i64)], found: &[Moment]) -> Vec<Mom
 pub fn whole(s: &Session, (from_ms, to_ms): (i64, i64)) -> Moment {
     let footage = [(from_ms, to_ms)];
     let elims: Vec<Event> = own_elims(s).into_iter().filter(|e| (from_ms..=to_ms).contains(&e.t_ms)).collect();
-    let best = moments(s, &footage).into_iter().next().unwrap_or_else(|| match elims.last() {
+    let mut best = moments(s, &footage).into_iter().next().unwrap_or_else(|| match elims.last() {
         Some(e) => moment(MomentKind::Elim, 1, vec![e.t_ms], 25),
         None => moment(MomentKind::Clip, 1, vec![(from_ms + to_ms) / 2], 20),
     });
+    // Every elim in it counts, also the ones too far apart for one moment.
+    if elims.len() > 1 && matches!(best.kind, MomentKind::Elim | MomentKind::Elims) {
+        (best.kind, best.count, best.at) = (MomentKind::Elims, elims.len() as u32, elims.iter().map(|e| e.t_ms).collect());
+        best.span_ms = best.at[best.at.len() - 1] - best.at[0];
+    }
     Moment { from_ms, to_ms, weapons: elims.iter().map(|e| e.weapon.clone()).collect(), ..best }
 }
 
@@ -588,6 +593,8 @@ mod tests {
         let two = whole(&s(vec![elim(10_000, "A", "pink"), elim(14_000, "B", "pink")]), (0, 30_000));
         assert_eq!((two.kind, two.count, two.from_ms, two.to_ms), (MomentKind::Elims, 2, 0, 30_000));
         assert_eq!(whole(&s(vec![elim(10_000, "A", "pink")]), (0, 30_000)).kind, MomentKind::Elim);
+        let apart = whole(&s(vec![elim(2_000, "A", "pink"), elim(4_000, "B", "pink"), elim(25_000, "C", "pink")]), (0, 30_000));
+        assert_eq!((apart.kind, apart.count, apart.span_ms), (MomentKind::Elims, 3, 23_000));
         let none = whole(&s(vec![]), (0, 30_000));
         assert_eq!((none.kind, none.peak_ms(), none.weapons.len()), (MomentKind::Clip, 15_000, 0));
     }
