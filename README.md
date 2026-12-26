@@ -1,239 +1,211 @@
 # VSHUB Clips
 
-Clips, replays and stats for THE FINALS, from [Versus Hub](https://vshub.io).
+VSHUB Clips records your matches of THE FINALS, finds the best moments and turns
+them into videos ready to post. It also keeps your stats and shows what went
+wrong in the matches you lost. It's a free, open source Windows app from
+[Versus Hub](https://vshub.io).
 
-**Early development.** VSHUB Clips opens the recordings
-[Finals Replay](https://github.com/QuentinSoftpaw/finals-replay) made and keeps
-adding to them. If Finals Replay is running, it stays the recorder and VSHUB
-Clips only shows its games; otherwise VSHUB Clips records. It has its own
-settings, first copied from Finals Replay's.
+It runs in the tray and needs nothing from you while you play. It never touches
+the game: everything it knows, it reads off the screen.
 
-VSHUB Clips grew out of Finals Replay by QuentinSoftpaw and keeps its history
-and its license, GPL-3.0-or-later. The Versus Hub and VSHUB names and logos
-aren't covered by that license.
+**[Download the latest version](../../releases/latest)** · [What's new](CHANGELOG.md) · [What's planned](../../issues)
 
-What's planned is in the [issues](../../issues), and what changed is in the
-[changelog](CHANGELOG.md). Everything below describes the parts carried over from
-Finals Replay.
+The app is in early development. Version 1.0.0 will be the first full release.
 
----
+![The Stats page, with K/D over time](docs/screenshots/stats.png)
 
-## Finals Replay
+## What it does
 
-A lightweight auto-recorder and match reporter for THE FINALS. It stands in for a
-replay system from your own point of view: every game you play is recorded, read
-and turned into a report with the full footage, your elims, deaths, assists and
-revives on a timeline, the whole lobby's scoreboard, and your ranked progress.
+### Clips and reels
 
-It runs in the tray and needs nothing from you during a game. If you'd like, it 
-starts at Windows startup directly to the tray, and pops up into view after you've
-played a match, ready to review. The detection doesn't care what quality you record
-at, since it happens with the pre-processed frames while you're playing. The app 
-records first and works out what happened as it goes.
+- **Highlights, found for you.** Elims close together, team wipes, paybacks,
+  double revives and the elim that won the match. With your microphone in the
+  recording, moments that made you laugh or shout count too.
+- **Reels.** Click the moments you want, drag them into order and create one
+  video, or let the app pick the best. Transitions are added for you, and you can
+  put your own music under it.
+- **Layouts.** Make videos vertical, wide, square, portrait 4:5 or a size of your
+  own. The kill feed, health and other parts of the game's display can be moved
+  around the action, along with your own title, banner and images.
+- **Clips by hand.** Watching a replay, press C to start a clip, and I and O to
+  set where it starts and ends. Clips are saved in the original quality.
 
-Written in Rust on native Windows APIs. No Python, Node, ffmpeg or OCR models are bundled.
-The one model in it is small (3 MB): Google's [YAMNet](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet)
-(Apache 2.0), cut down to the sounds a voice makes, which hears when you laugh or shout.
+![The Layouts page, with a vertical layout open](docs/screenshots/layouts.png)
 
-![Games list](docs/screenshots/dashboard.png)
+### Replays and match review
 
-## Features
+- **Every match on a timeline.** Click any elim, death, assist or revive to watch
+  it. All the rounds of a tournament are kept together.
+- **What cost you the match.** The moments that hurt most, worst first: team
+  wipes, lost fights, going down in the last minute, or the same player getting
+  you again and again.
+- **The whole lobby.** A scoreboard like the game's own, with everyone who
+  played, including people who left early.
 
-- **Automatic recording.** Recording starts when THE FINALS is running and you 
-  leave the main menu, it pauses in the menu, and it groups footage into one 
-  report per game (all rounds of a tournament together).
-- **Replay.** One timeline per round or for the whole game. Click any elim, death,
-  assist or revive to jump just before it. "You" and "Team" views, a live feed,
-  bookmarks, fullscreen with an overlay timeline, keyboard controls. Export a
-  game as a single video file.
-- **Stats.** Your numbers per round, combat/support/objective scores, team cash,
-  and the full lobby: every team's players with E/A/D/R and scores, including
-  leavers and backfillers with their join and leave times.
-- **Accuracy checks.** Killfeed, popups and the death screen are read separately
-  and merged. Each time you open the scoreboard, the app checks its own count
-  against it and marks readings as confirmed, doubtful or missed. You can fix
-  anything by hand, and saved games are rebuilt when the detection logic improves.
-- **Ranked.** Placement, RS change (base plus performance bonus) and your rank
-  score over time, read from the pre-game and results screens. From Diamond 1 up
-  it shows where your RS places you on the public leaderboard, and Ruby when
-  you're in the Top 500.
-- **Any setup.** Works at any resolution, aspect ratio (16:9, 16:10, 21:9, 32:9,
-  4:3) and HUD scale. The app reads the game's own display settings from the save
-  file.
-- **Light on the game.** Measured on my PC (RTX 3070 Ti, CPU-bound in
-  game) it costs about 1 ms per frame in total, with no change to 1% lows. Settings 
-  has a built-in overhead test if you want - I used it in testing and thought I'd 
-  leave it in :)
-- **Storage limit.** When footage goes over the limit, the oldest games lose their
-  video first. Their reports and stats are kept.
+### Stats
 
-![Replay of a ranked game](docs/screenshots/replay.png)
+- K/D, win rate, elims and revives over time.
+- Your record by map, mode, build, weapon, teammate and opponent. Every number
+  opens the matches behind it.
+- Your rank and rank score after each ranked match.
 
-| Scoreboard under the replay | Stats |
-|---|---|
-| ![Replay with the scoreboard](docs/screenshots/replay-scoreboard.png) | ![Stats](docs/screenshots/stats.png) |
+The pictures on this page show sample data.
 
 ## Getting started
 
-1. Download `Finals Replay_<version>_x64-setup.exe` from
-   [Releases](../../releases) and run it. It installs for your user only (no
-   admin prompt) and adds Finals Replay to the Start menu.
-2. The first launch shows a short setup: your in-game name, recording quality,
-   which games to record, the storage limit and whether to start with Windows.
-   Every choice has a sensible default, so it can be skipped. Your name is how
-   the app tells your elims and deaths apart from everyone else's; it can also
-   be set later in **Settings**.
-3. Play. The app waits in the tray, and reports show up under **Games** when
-   each game ends.
+You need Windows 11 with the English language pack, which Windows uses to read
+the text on the screen. Windows 10 is untested.
 
-With **Start with Windows** on (the default), the app launches hidden in the
-tray at sign-in, so nothing needs opening before a game. It can be turned off in
-Settings, or in Windows' Startup apps. Uninstall from Settings → Apps.
+1. Download the `setup.exe` from the [latest release](../../releases/latest) and
+   run it. It installs for your user only and doesn't ask for an administrator.
+   Windows may warn you about an unknown publisher, because the installer doesn't
+   have a Windows code signing certificate.
+2. Fill in your in-game name when the app opens. That's how it tells your elims
+   and deaths from everyone else's. The other choices can stay as they are.
+3. Play. Your match is under **Matches** when it ends, and its best moments are
+   under **Highlights**.
 
-New versions show as an **Update** button in the top bar. One click downloads
-the signed installer, closes the app cleanly and starts the new version. It
-waits until THE FINALS is closed and no video is being saved, and checking can be
-turned off in Settings.
+From 0.9.2 on, new versions show as an **Update** button at the top of the app. Updating keeps
+your recordings, clips, layouts and settings, and waits until THE FINALS is closed
+and no video is being saved.
 
-Requires Windows 11 (Windows 10 is untested) with the English language pack (for Windows' built-in
-text recognition) and WebView2 (included with Windows 11).
+**Coming from Finals Replay?** VSHUB Clips opens the same recordings and copies
+your settings the first time. Only one app records at a time: while Finals Replay
+is running, VSHUB Clips just shows its matches.
 
-## Settings
+## Settings worth knowing
 
 | Setting | Default | |
 |---|---|---|
-| Recording quality | Low | Low 720p30 (~1.2 GB/h), Medium 900p30 (~2.3 GB/h), High 1080p60 (~4.5 GB/h), Max up to 1440p120 (~18 GB/h; not recommended) |
-| Games to record | All | All, ranked only, or a custom set of modes |
-| Storage limit | 40 GB | |
-| Recordings folder | `%USERPROFILE%\Videos\Finals Replay` | |
-| Game audio | On | System audio |
-| Microphone | Off | Mixed into the recording |
-| Find when you laugh or shout | On | Only with the microphone on. Listens on your PC and keeps only the times |
-| Check for new versions | On | Asks GitHub for the latest release at launch and every 6 hours |
-| Capture engine | Hardware | Standard is the fallback, and is used automatically if Hardware fails or its footage doesn't play back on your graphics card |
+| Quality | Low | Low 720p30 (about 1.2 GB an hour), Medium 900p30 (2.3 GB), High 1080p60 (4.5 GB) or Max, up to 1440p120 (18 GB). Clips can't be sharper than the recording. |
+| Games to record | All | All, ranked only, or the modes you choose |
+| Microphone | Off | Records your voice with the game |
+| Find when you laugh or shout | On | Only works with the microphone on |
+| Storage limit | 40 GB | Over the limit, the oldest matches lose their video first. Their stats stay. |
+| Start with Windows | On | Opens hidden in the tray |
 
-## How it works
+## Your privacy
 
-```
- game window ──► capture (WGC) ──► GPU ──► H.264 encoder ──► 2-minute MP4 chunks
-                     │
-                     └─► ~3 fps frames ──► text recognition (HUD regions) ──► detector ──► game state ──► report
- WASAPI loopback ───────────────────────────────────────► encoder (audio)
-```
+Recordings, stats and clips stay on your PC, and there's no account. Listening for
+laughs and shouts happens on your PC too, and only the times are kept.
 
-| Piece | How |
+The app goes online to look for new versions on GitHub, which you can turn off,
+and to download the public leaderboard when it compares your rank score with the
+Top 500. Neither sends anything about you or your matches.
+
+## Where your files are
+
+| | |
 |---|---|
-| Game detection | Watches for `Discovery*.exe` and its window. Read-only: nothing touches the game process |
-| Capture | Windows Graphics Capture of the game window (no yellow border, no cursor) |
-| Encoding | Media Foundation hardware H.264 (your GPU's encoder) and AAC, in MP4 chunks |
-| Audio | WASAPI loopback of the default output device, gap-filled to stay in sync |
-| Screen reading | Windows' built-in OCR (`Windows.Media.Ocr`) on HUD and menu regions |
-| Layout | Reads UI aspect ratio, HUD aspect ratio and HUD scale from the game's saved options and maps every frame onto a 1920×1080 reference |
-| UI | Tauri 2 (WebView2) with a plain HTML/JS front end |
+| Recordings, clips and music | `%USERPROFILE%\Videos\Finals Replay`, unless you chose another folder |
+| Settings and logs | `%APPDATA%\VSHUB Clips` |
+| Layouts and your current reel | `%LOCALAPPDATA%\io.vshub.clips` |
 
-Detection is built in layers, with text recognition as raw input only: where text
-can appear, repeated reads, game state (including the match clock), cross-checks
-between sources, and healing from later evidence. The layers are described at the
-top of [`app/src/lib.rs`](app/src/lib.rs).
+## Questions and problems
 
-- **A crash loses at most one chunk.** Unfinished games are autosaved every 20
-  seconds and recovered on the next launch.
-- **Footage outside games** is kept for 4 minutes as a pre-roll buffer, then deleted.
-- **Ranked RS** is reconciled from every reading available: the pre-game screen,
-  the in-match scoreboard, the results screen, and the next game's starting RS.
-
-## Building from source
-
-```powershell
-cd app
-cargo build --release
-```
-
-Publishing to YouTube stays hidden in a build without a Google client id: see
-[docs/youtube.md](docs/youtube.md).
-
-This produces `app\target\release\finals-replay.exe` (runs portable) and the
-`hud-replay` developer tool. `app\ship.ps1 -Notes "..."` builds and drops a
-side-by-side build in `dist\builds\<time>\`; add `-Installer` to build the
-installer too (needs the Tauri CLI: `cargo install tauri-cli --version "^2"`).
-
-Versions: every build that's handed out has its own number. The middle number
-goes up for new features (0.2.0 to 0.3.0), the last one for fixes and small
-changes (0.2.0 to 0.2.1), and 1.0.0 is the first public release. For a new
-version, change it in `app/Cargo.toml`, `app/Cargo.lock` and
-`app/tauri.conf.json`, add its section to `CHANGELOG.md`, and once the build is
-handed out tag its commit (`git tag v0.2.0`).
-
-Tests: run `cargo test --lib` in `app` on a Windows PC before handing out a
-version and before merging. GitHub Actions is for release builds; the Test and
-Installer workflows are only started by hand.
-
-### Releases
-
-When a new version reaches `main`, GitHub builds its installer and publishes it
-under Releases with its changes from `CHANGELOG.md`. That happens once per
-version; a version that already has a release isn't built again. If a build
-fails, run the Release workflow by hand on `main`.
-
-In-app updates are on because `app/tauri.conf.json` has the public half of a
-signing key. `app/tools/new-update-key.ps1` makes the key, once, on the owner's
-PC. The private half goes into the repository secret `TAURI_SIGNING_PRIVATE_KEY`
-and nowhere else, except a safe backup: installed apps only accept updates
-signed with it. From then on every release is signed and checked before it's
-published, and publishing it offers it to installed apps. They read it without
-an account, so the repository in `plugins.updater.endpoints` has to be public.
-
-## Developer tools
-
-All HUD regions and text patterns live in [`app/assets/hud_profile.json`](app/assets/hud_profile.json).
-A copy at `%APPDATA%\FinalsReplay\hud_profile.json` overrides it without rebuilding.
-
-With **Diagnostics captures** on, each game saves frames, every text-recognition
-result and the game's layout to `<recordings>\diagnostics\<date>\`. `hud-replay`
-re-runs detection over them offline:
-
-```
-hud-replay replay <diagnostics folder> --player NAME [--reocr]   re-run detection (optionally re-read saved frames)
-hud-replay ocr <screenshot> --player NAME                         dump every region's text and signals
-hud-replay rebuild <session.json> [out.json]                      re-process a saved report
-hud-replay layouts <frame folders> [--hud-sized]                  check reading at other resolutions and aspect ratios
-hud-replay capture-test <process.exe> <secs> <out dir>            exercise capture, encoding and audio on any window
-```
-
-`app/tools/score_reports.py` scores saved reports against the scoreboards they
-read, and `app/tools/diff_reports.py` compares two sets of reports.
-
-The UI can be developed in a browser with a mock backend: serve the repository
-root (`python devtest/range_server.py 8765 .`) and open `http://localhost:8765/ui/index.html`.
-
-## Files
-
-- Settings and logs: `%APPDATA%\FinalsReplay\` (`settings.json`, `logs\app.log`)
-- Recordings: `%USERPROFILE%\Videos\Finals Replay\` (`chunks\`, `sessions\`,
-  `diagnostics\`, `ranked_history.json`)
-
-## Support
-
-If Finals Replay is useful to you, you can [support me on Ko-fi](https://ko-fi.com/quentinsoftpaw).
-
-## License
-
-Copyright (C) 2026 QuentinSoftpaw
-
-Finals Replay is free software: you can redistribute it and/or modify it under
-the terms of the GNU General Public License as published by the Free Software
-Foundation, either version 3 of the License, or (at your option) any later
-version. It is distributed in the hope that it will be useful, but WITHOUT ANY
-WARRANTY; see [LICENSE](LICENSE) for the full terms.
-
-Not covered by that license:
-
-- The Gasoek One, Geist and Saira fonts in `ui/fonts` are under the SIL Open Font License (see
-  `ui/fonts/OFL.txt`).
-- The rank icons in `ui/img/ranks` and other THE FINALS artwork belong to Embark
-  Studios and are included only to match the game's look.
+[Open an issue](../../issues/new) and say which version you have, which is at the
+top of Settings. If the app misread a match, a screenshot of the scoreboard helps.
 
 ---
 
-Finals Replay is a fan project and isn't affiliated with or endorsed by Embark Studios.
+## For developers
+
+### How it works
+
+```
+game window ─► capture ─► GPU H.264 encoder ─► 2-minute MP4 files
+                  └─► about 3 frames a second ─► text recognition ─► detection ─► match report
+```
+
+The app is written in Rust on Windows' own APIs, with a [Tauri 2](https://tauri.app)
+window and plain HTML and JavaScript in `ui`. It doesn't use Python, Node or ffmpeg.
+
+- **Recording** uses Windows Graphics Capture and your graphics card's encoder. A
+  crash loses at most one 2-minute file.
+- **Reading the screen** uses the text recognition built into Windows. It works
+  from the game's own display settings, so other resolutions, screen shapes and
+  HUD sizes are supported.
+- **Detection** treats everything it reads as a claim and checks it against the
+  match clock, the kill feed and the scoreboard. The top of
+  [`app/src/lib.rs`](app/src/lib.rs) explains the layers.
+- **Weapons** are recognized by comparing kill feed icons with the numbers in
+  `app/assets/weapons.json`.
+- **Laughs and shouts** are heard by a 3 MB cut-down version of Google's
+  [YAMNet](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet).
+
+### Building
+
+You need Rust and the Visual Studio C++ Build Tools, on Windows.
+
+```powershell
+cd app
+cargo build --release          # target\release\vshub-clips.exe
+cargo test --lib
+npx "@tauri-apps/cli@^2" build # the installer, in target\release\bundle\nsis (needs Node)
+```
+
+Publishing to YouTube is built but hidden until a build has a Google client id.
+See [docs/youtube.md](docs/youtube.md).
+
+To work on the interface without Windows or the game, run
+`python devtest/range_server.py 8765 .` in the repository's folder and open
+`http://localhost:8765/ui/index.html`. It runs on sample data.
+
+### Tools
+
+`hud-replay` is built along with the app and runs detection over saved material:
+
+```
+hud-replay replay <diagnostics folder> --player NAME [--reocr]   run detection again
+hud-replay ocr <screenshot> --player NAME                        show everything read from a picture
+hud-replay rebuild <session.json> [out.json]                     work a saved match out again
+hud-replay vod <video.mp4> --player NAME                         read a match from a video file
+```
+
+With **Diagnostics captures** on in Settings, each match saves what these need in
+the `diagnostics` folder of your recordings. The screen areas and text patterns are
+in [`app/assets/hud_profile.json`](app/assets/hud_profile.json); a copy in
+`%APPDATA%\VSHUB Clips` is used instead, without rebuilding.
+
+### Versions and releases
+
+New features raise the middle number, and fixes raise the last one.
+
+1. Change the version in `app/Cargo.toml`, `app/Cargo.lock` and
+   `app/tauri.conf.json`, and add its section to `CHANGELOG.md`.
+2. Run `cargo test --lib` on a Windows PC. GitHub Actions only builds releases.
+3. Merge to `main`. GitHub builds the installer and publishes it under Releases
+   with that section of the changelog, once per version. If a build fails, run the
+   Release workflow by hand on `main`.
+
+Publishing a release offers it to installed apps, which only accept updates signed
+with the project's key. The public half is in `app/tauri.conf.json`. The private half
+is the repository secret `TAURI_SIGNING_PRIVATE_KEY` and is kept nowhere else, except
+a safe backup. Each release is signed and checked before it's published. Apps look for
+updates without an account, so the repository in `plugins.updater.endpoints` has to be
+public.
+
+A fork needs its own address there and a key of its own, made once with
+`app/tools/new-update-key.ps1`.
+
+## Credits and license
+
+VSHUB Clips grew out of [Finals Replay](https://github.com/QuentinSoftpaw/finals-replay)
+by QuentinSoftpaw, which built the recording and match reading it stands on. You can
+[support its author on Ko-fi](https://ko-fi.com/quentinsoftpaw).
+
+Copyright (C) 2026 QuentinSoftpaw and Versus Hub. VSHUB Clips is free software under
+the [GNU General Public License](LICENSE), version 3 or later, and comes without any
+warranty.
+
+That license doesn't cover:
+
+- The Versus Hub and VSHUB names and logos.
+- The Gasoek One, Geist and Saira fonts, which are under the SIL Open Font License
+  (`ui/fonts/OFL.txt`).
+- The voice model, which is under the Apache License 2.0
+  (`app/assets/voice-license.txt`).
+- The rank icons and other artwork from THE FINALS, which belong to Embark Studios.
+
+VSHUB Clips is a fan project. It isn't affiliated with or endorsed by Embark Studios.
 THE FINALS is a trademark of Embark Studios AB.
