@@ -103,6 +103,11 @@ impl Config {
         )
     }
 
+    /// For `hud-replay youtube`, which gets the id and secret when it's run.
+    pub fn for_trial(client_id: &str, client_secret: &str) -> Self {
+        Self::new(client_id.trim(), Some(client_secret.trim()).filter(|s| !s.is_empty()), "")
+    }
+
     fn from_build(id: Option<&str>, secret: Option<&str>, privacy: Option<&str>, test: Option<&str>) -> Option<Self> {
         let set = |v: Option<&'_ str>| v.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
         let (id, privacy) = (set(id)?, set(privacy)?);

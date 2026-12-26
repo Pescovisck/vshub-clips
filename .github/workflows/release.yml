@@ -9,6 +9,10 @@
 # apps. That needs the repository secret TAURI_SIGNING_PRIVATE_KEY (and
 # TAURI_SIGNING_PRIVATE_KEY_PASSWORD if the key has one). See "Releases" in the
 # README.
+#
+# Publishing to YouTube shows in the app once the repository variable
+# VSHUB_PRIVACY_URL is set, next to the two VSHUB_YOUTUBE_ secrets. See
+# docs/youtube.md.
 name: Release
 
 on:
@@ -39,6 +43,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          HAS_YOUTUBE: ${{ secrets.VSHUB_YOUTUBE_CLIENT_ID != '' && secrets.VSHUB_YOUTUBE_CLIENT_SECRET != '' }}
+          PRIVACY_URL: ${{ vars.VSHUB_PRIVACY_URL }}
         run: |
           version=$(node app/tools/release.mjs check)
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -50,6 +56,11 @@ jobs:
           sign=$(jq -r '.plugins.updater.pubkey != ""' app/tauri.conf.json)
           if [ "$sign" = true ] && [ "$HAS_KEY" != true ]; then
             echo "::error::updates are on, but the secret TAURI_SIGNING_PRIVATE_KEY is missing"
+            exit 1
+          fi
+          echo "::notice::YouTube secrets: $HAS_YOUTUBE, privacy policy: ${PRIVACY_URL:-not set, so publishing stays hidden}"
+          if [ -n "$PRIVACY_URL" ] && [ "$HAS_YOUTUBE" != true ]; then
+            echo "::error::publishing to YouTube is on, but its secrets are missing"
             exit 1
           fi
           echo "build=true" >> "$GITHUB_OUTPUT"
@@ -77,6 +88,10 @@ jobs:
       - name: Build installer
         if: needs.check.outputs.sign != 'true'
         working-directory: app
+        env:
+          VSHUB_YOUTUBE_CLIENT_ID: ${{ secrets.VSHUB_YOUTUBE_CLIENT_ID }}
+          VSHUB_YOUTUBE_CLIENT_SECRET: ${{ secrets.VSHUB_YOUTUBE_CLIENT_SECRET }}
+          VSHUB_PRIVACY_URL: ${{ vars.VSHUB_PRIVACY_URL }}
         run: npx --yes "@tauri-apps/cli@^2" build
 
       - name: Build signed installer
@@ -85,6 +100,9 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VSHUB_YOUTUBE_CLIENT_ID: ${{ secrets.VSHUB_YOUTUBE_CLIENT_ID }}
+          VSHUB_YOUTUBE_CLIENT_SECRET: ${{ secrets.VSHUB_YOUTUBE_CLIENT_SECRET }}
+          VSHUB_PRIVACY_URL: ${{ vars.VSHUB_PRIVACY_URL }}
         run: npx --yes "@tauri-apps/cli@^2" build --config signed.conf.json
 
       # The release only shows once its files are uploaded, so an installed app

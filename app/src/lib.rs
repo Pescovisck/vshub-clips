@@ -37,6 +37,7 @@ pub mod align;
 pub mod audio;
 pub mod audio_mix;
 pub mod autostart;
+pub mod browser;
 pub mod calibrate;
 pub mod capture;
 pub mod clip;
