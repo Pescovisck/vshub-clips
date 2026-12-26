@@ -69,6 +69,8 @@ impl Moment {
 /// Elims this close together belong to one moment.
 const ELIM_GAP: i64 = 10_000;
 const REVIVE_GAP: i64 = 12_000;
+/// A kill feed row stays up this long, and can be read again until then.
+const REREAD: i64 = 8_000;
 /// Your elims this long before a wipe were part of it: a little longer than a
 /// player stays down.
 const WIPE_BEFORE: i64 = DEAD_MS + 15_000;
@@ -127,7 +129,7 @@ pub fn singles(s: &Session, footage: &[(i64, i64)], found: &[Moment]) -> Vec<Mom
 /// A clip someone cut already: all of it, named after the best thing in it.
 pub fn whole(s: &Session, (from_ms, to_ms): (i64, i64)) -> Moment {
     let footage = [(from_ms, to_ms)];
-    let elims: Vec<&Event> = own_elims(s).into_iter().filter(|e| (from_ms..=to_ms).contains(&e.t_ms)).collect();
+    let elims: Vec<Event> = own_elims(s).into_iter().filter(|e| (from_ms..=to_ms).contains(&e.t_ms)).collect();
     let best = moments(s, &footage).into_iter().next().unwrap_or_else(|| match elims.last() {
         Some(e) => moment(MomentKind::Elim, 1, vec![e.t_ms], 25),
         None => moment(MomentKind::Clip, 1, vec![(from_ms + to_ms) / 2], 20),
@@ -138,15 +140,57 @@ pub fn whole(s: &Session, (from_ms, to_ms): (i64, i64)) -> Moment {
 /// Whether most of your elims have a weapon: then your name was found in the
 /// kill feed.
 pub fn mostly_known(found: &[Session]) -> bool {
-    let all: Vec<&Event> = found.iter().flat_map(own_elims).collect();
+    let all: Vec<Event> = found.iter().flat_map(own_elims).collect();
     all.iter().filter(|e| e.weapon.is_some()).count() * 2 > all.len()
 }
 
 /// In order.
-fn own_elims(s: &Session) -> Vec<&Event> {
-    let mut v: Vec<&Event> = s.matches.iter().flat_map(|m| &m.events).filter(|e| e.kind == EventKind::Elim).filter(counts).collect();
+fn own_elims(s: &Session) -> Vec<Event> {
+    let mut v: Vec<Event> = s.matches.iter().flat_map(elims_of).collect();
     v.sort_by_key(|e| e.t_ms);
     v
+}
+
+/// Your elims in a match, in order, each once. One read twice stays in the
+/// match when the scoreboard's count leaves room for it (another was missed
+/// then), but it's no second elim to show. Two in a row on the same player
+/// have two rows in the kill feed.
+fn elims_of(m: &Match) -> Vec<Event> {
+    let mut all: Vec<&Event> = m.events.iter().filter(|e| e.kind == EventKind::Elim).filter(counts).collect();
+    all.sort_by_key(|e| e.t_ms);
+    let mut same: Vec<Vec<&Event>> = Vec::new();
+    for e in all {
+        let last = |g: &Vec<&Event>| e.detail.is_some() && g[0].detail == e.detail && e.t_ms - g[g.len() - 1].t_ms <= REREAD;
+        match same.iter_mut().rev().find(|g| last(g)) {
+            Some(g) => g.push(e),
+            None => same.push(vec![e]),
+        }
+    }
+    let me = m.lobby.players.iter().find(|p| p.is_player).map(|p| p.name.as_str());
+    let mut out: Vec<Event> = Vec::new();
+    for g in same {
+        let (first, last) = (g[0].t_ms, g[g.len() - 1].t_ms);
+        let rows = m
+            .kills
+            .iter()
+            .filter(|k| !k.duplicate && !k.revive && !k.team_wipe && !k.self_kill && k.victim == g[0].detail)
+            .filter(|k| k.player_involved || me.is_some_and(|me| crate::text::name_similarity(&k.killer_raw, me) >= 0.78))
+            .filter(|k| (first - 3_000..=last + 3_000).contains(&k.t_ms))
+            .count();
+        if g.len() == 1 || rows >= g.len() {
+            out.extend(g.into_iter().cloned());
+            continue;
+        }
+        // The first read is the closest to when it happened; the weapon may
+        // be on another. What you confirmed yourself is never left out.
+        let mut keep: Vec<Event> = g.iter().enumerate().filter(|(i, e)| *i < rows.max(1) || e.user_locked).map(|(_, e)| (*e).clone()).collect();
+        if keep.iter().all(|e| e.weapon.is_none()) {
+            keep[0].weapon = g.iter().find_map(|e| e.weapon.clone());
+        }
+        out.extend(keep);
+    }
+    out.sort_by_key(|e| e.t_ms);
+    out
 }
 
 /// Whether everything that counts in the moment was recorded.
@@ -208,7 +252,9 @@ fn of_match(m: &Match, reactions: &[Reaction]) -> Vec<Moment> {
         v.sort_by_key(|e| e.t_ms);
         v
     };
-    let (elims, deaths, revives) = (of(EventKind::Elim), of(EventKind::Death), of(EventKind::Revive));
+    let once = elims_of(m);
+    let elims: Vec<&Event> = once.iter().collect();
+    let (deaths, revives) = (of(EventKind::Death), of(EventKind::Revive));
     let mut found = Vec::new();
 
     // Your elims in each wipe, which is read from the same kill feed line as
@@ -388,6 +434,31 @@ mod tests {
         assert_eq!(m.len(), 1, "{m:?}");
         assert_eq!((m[0].kind, m[0].count, m[0].span_ms), (MomentKind::Elims, 3, 15_000));
         assert_eq!((m[0].from_ms, m[0].to_ms), (92_000, 119_000));
+    }
+
+    #[test]
+    fn an_elim_read_twice_is_shown_once() {
+        let row = |t: i64| -> crate::lobby::KillRec { serde_json::from_value(serde_json::json!({"t_ms": t, "killer_raw": "P", "victim_raw": "A", "victim": "A", "player_involved": true})).unwrap() };
+        let gun = |t| Event { weapon: Some("AKM".into()), ..elim(t, "A", "pink") };
+        let with = |events: Vec<Event>, rows: &[i64]| {
+            let mut s = game(events, &[], None);
+            s.matches[0].kills = rows.iter().map(|t| row(*t)).collect();
+            s
+        };
+        // One row, read three times: the first time, with the weapon of a later read.
+        let s = with(vec![elim(100_000, "A", "pink"), gun(105_800), elim(106_100, "A", "pink")], &[105_800]);
+        assert!(find(&s).is_empty());
+        let one = own_elims(&s);
+        assert_eq!((one.len(), one[0].t_ms, one[0].weapon.as_deref()), (1, 100_000, Some("AKM")));
+        // Back up at once and taken out again: two rows.
+        let s = with(vec![gun(100_000), gun(107_000)], &[100_000, 107_000]);
+        assert_eq!(find(&s)[0].count, 2);
+        // Later than a row stays up, or confirmed by you.
+        assert_eq!(own_elims(&with(vec![gun(100_000), gun(109_000)], &[100_000])).len(), 2);
+        assert_eq!(own_elims(&with(vec![gun(100_000), Event { user_locked: true, ..gun(103_000) }], &[100_000])).len(), 2);
+        // No name read: they may be two players.
+        let nobody = |t| Event { detail: None, ..elim(t, "", "pink") };
+        assert_eq!(own_elims(&with(vec![nobody(100_000), nobody(103_000)], &[])).len(), 2);
     }
 
     #[test]

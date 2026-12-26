@@ -5,6 +5,13 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## Unreleased
+
+- Old recordings: add other names you've played under, and your elims in videos from back then count
+  as yours, with their weapons.
+- An elim the app read twice from the kill feed is shown once in your highlights, so it no longer
+  makes a double elim out of one.
+
 ## 0.13.0 (2026-12-26)
 
 - Highlights from recordings you already have: on Highlights, open "Old recordings" and add a folder
