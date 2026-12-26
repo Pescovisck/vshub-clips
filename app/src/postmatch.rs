@@ -311,10 +311,10 @@ fn apply_results(s: &mut Session, sigs: &[Signal]) -> bool {
 static BUSY: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// Holds one report's place in `BUSY`.
-struct Claim(String);
+pub(crate) struct Claim(String);
 
 impl Claim {
-    fn take(id: &str) -> Option<Claim> {
+    pub(crate) fn take(id: &str) -> Option<Claim> {
         let mut busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
         if busy.iter().any(|b| b == id) {
             return None;

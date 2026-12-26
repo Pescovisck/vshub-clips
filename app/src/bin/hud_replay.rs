@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
+use finals_core::overhead::{Now, OverheadTest, PEEK_MS};
 use finals_core::capture::{Capture, CaptureEvent, OcrFrame, RecordConfig, Shared};
 use finals_core::detector::Detector;
 use finals_core::hud::HudProfile;
@@ -319,8 +320,33 @@ fn cmd_replay(args: &[String]) -> Result<()> {
     }
     observations.sort_by_key(|o| o.t_ms);
     let mut run = Analysis::new(prof.clone(), &player);
+    // --overhead: as if the overhead test was asked for before the game opened,
+    // again and again. The reports must come out the same as without it.
+    let mut test = args.iter().any(|a| a == "--overhead").then(OverheadTest::new);
+    let (mut peek, mut skipped, mut pauses, mut was) = (i64::MIN / 2, 0, 0, false);
     for o in &observations {
+        if let Some(t) = &mut test {
+            let now = t.tick(o.t_ms, run.mgr.idle_in_menu(o.t_ms));
+            let measuring = matches!(now, Now::Measuring(_));
+            pauses += (was && !measuring) as u32;
+            was = measuring;
+            match now {
+                // The regions of one frame share its time.
+                Now::Measuring(s) if !s.reads_screen() && o.t_ms != peek => {
+                    if o.t_ms - peek < PEEK_MS {
+                        skipped += 1;
+                        continue;
+                    }
+                    peek = o.t_ms;
+                }
+                Now::Done => *t = OverheadTest::new(),
+                _ => {}
+            }
+        }
         run.feed(o);
+    }
+    if test.is_some() {
+        eprintln!("overhead test: {skipped} of {} reads left out, paused {pauses} times", observations.len());
     }
     let t_first = run.t_first;
     let mut sessions = run.finish(observations.last().map(|o| o.t_ms).unwrap_or(0));
@@ -962,6 +988,19 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Some("rewatch") => {
+            // hud-replay rewatch <root> <session id>: fill in what older
+            // versions didn't read, from the footage of a saved report.
+            let (Some(root), Some(id)) = (args.get(2), args.get(3)) else { anyhow::bail!("usage: rewatch <root> <session id>") };
+            let store = finals_core::store::Store::new(std::path::Path::new(root))?;
+            let due = finals_core::rewatch::pending(&store, &store.load_session(id)?);
+            let t = std::time::Instant::now();
+            let r = finals_core::rewatch::run(&store, id, &|| false)?;
+            let s = store.load_session(id)?;
+            let kills = || s.matches.iter().flat_map(|m| &m.kills);
+            println!("{} in {:.1}s (due: {due}); {} of {} kill feed rows have a weapon; done {:?}", if r.is_some() { "changed" } else { "unchanged" }, t.elapsed().as_secs_f32(), kills().filter(|k| k.weapon.is_some()).count(), kills().count(), s.rewatched);
+            Ok(())
+        }
         Some("rebuild") => {
             // hud-replay rebuild <session.json> [out.json]: re-run the lobby and
             // tally passes on a saved session (after detection rule changes).
@@ -1153,7 +1192,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         _ => {
-            eprintln!("usage: hud-replay ocr <image> [--player NAME] | replay <diag_dir> [--player NAME] [--reocr] | vod <video> --player NAME [--from T] [--to T] [--hud-scale X] [--out DIR] | capture-test <exe> <secs> <out_dir> [--engine standard|hardware] | health <chunks_dir|file> | layouts <frames_dir>... [--n N] [--hud-sized] | results <root> <id> | export <root> <id> [out.mp4] | clip <root> <id> <from s> <to s> <out.mp4>");
+            eprintln!("usage: hud-replay ocr <image> [--player NAME] | replay <diag_dir> [--player NAME] [--reocr] [--overhead] | vod <video> --player NAME [--from T] [--to T] [--hud-scale X] [--out DIR] | capture-test <exe> <secs> <out_dir> [--engine standard|hardware] | health <chunks_dir|file> | layouts <frames_dir>... [--n N] [--hud-sized] | results <root> <id> | export <root> <id> [out.mp4] | clip <root> <id> <from s> <to s> <out.mp4>");
             Ok(())
         }
     }

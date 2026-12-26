@@ -166,7 +166,8 @@ pub enum Signal {
     ModeHeading { t: i64, name: String },
     Elim { t: i64, victim: Option<String>, source: Source, confidence: f32 },
     Death { t: i64, killer: Option<String>, source: Source, confidence: f32 },
-    Assist { t: i64 },
+    /// `spectating`: read while you were dead, so it may be a teammate's.
+    Assist { t: i64, spectating: bool },
     Revive { t: i64 },
     Scoreboard { t: i64, row: ScoreRow },
     MatchEnd { t: i64, kind: EndKind, text: String },
@@ -224,7 +225,7 @@ impl Signal {
             | Signal::ModeHeading { t, .. }
             | Signal::Elim { t, .. }
             | Signal::Death { t, .. }
-            | Signal::Assist { t }
+            | Signal::Assist { t, .. }
             | Signal::Revive { t }
             | Signal::Scoreboard { t, .. }
             | Signal::MatchEnd { t, .. }

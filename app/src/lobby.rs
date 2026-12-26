@@ -92,6 +92,10 @@ pub struct RosterRow {
     /// column, whatever the board.
     #[serde(default)]
     pub cells: bool,
+    /// The "1234" of their "#1234". When it's there the club tag was read
+    /// with it (`idents`), and no tag means they wear none.
+    #[serde(default)]
+    pub id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -148,6 +152,12 @@ pub struct LobbyPlayer {
     /// the tag ("FFOLK") still identifies the player.
     #[serde(default)]
     pub tags: Vec<String>,
+    /// The club tag they wear, the one read most.
+    #[serde(default)]
+    pub club: Option<String>,
+    /// The "1234" of their "#1234".
+    #[serde(default)]
+    pub id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -554,6 +564,15 @@ fn time_text(s: &str) -> bool {
     u.strip_suffix("AM").or_else(|| u.strip_suffix("PM")).is_some_and(|d| (3..=4).contains(&d.len()) && d.chars().all(|c| c.is_ascii_digit() || matches!(c, 'O' | 'I' | 'L')))
 }
 
+/// What was read most often, and how often.
+fn most<T: Ord>(reads: impl Iterator<Item = T>) -> Option<(T, usize)> {
+    let mut n: BTreeMap<T, usize> = BTreeMap::new();
+    for r in reads {
+        *n.entry(r).or_default() += 1;
+    }
+    n.into_iter().max_by_key(|x| x.1)
+}
+
 /// `name` is a piece of `whole`, give or take a misread letter ("nsioso" and
 /// "ichine" of longer names).
 fn piece_of(name: &str, whole: &str) -> bool {
@@ -563,6 +582,163 @@ fn piece_of(name: &str, whole: &str) -> bool {
     }
     let slack = if p.len() >= 5 { 1 } else { 0 };
     w.windows(p.len()).any(|x| x.iter().zip(&p).filter(|(a, b)| a != b).count() <= slack)
+}
+
+/// A name without the "#1234" left on it, garbled ("CYÄ5829" for CY#5829,
+/// "SNAKEAH1T*O"). None if there's none.
+fn without_id(name: &str, id: &str) -> Option<String> {
+    let cut = name.strip_suffix(id).and_then(|n| n.strip_suffix(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.')));
+    let star = || name.split_once('*').map(|(n, _)| n.strip_suffix(['t', 'T']).unwrap_or(n));
+    cut.or_else(star).filter(|n| n.chars().count() >= 2).map(String::from)
+}
+
+/// One player is one ID: every row that shows an ID gets the name it was read
+/// with most, and so do rows without one that spell it in a way seen with that
+/// ID. Returns the other spellings, by ID.
+fn names_by_id(reads: &mut [RosterRead]) -> BTreeMap<String, Vec<String>> {
+    // Two people can have the same four digits: those are told apart by name.
+    let shared: std::collections::BTreeSet<String> = reads
+        .iter()
+        .flat_map(|r| {
+            let ids: Vec<&String> = r.rows.iter().filter(|x| x.cells).filter_map(|x| x.id.as_ref()).collect();
+            ids.iter().enumerate().filter(|(i, id)| ids[..*i].contains(id)).map(|(_, id)| (*id).clone()).collect::<Vec<_>>()
+        })
+        .collect();
+    let mut names: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+    for row in reads.iter().flat_map(|r| &r.rows).filter(|r| !r.own) {
+        let Some(id) = row.id.as_ref().filter(|id| !shared.contains(*id)) else { continue };
+        if let Some(n) = clean_min(&row.name, 2) {
+            *names.entry(id.clone()).or_default().entry(n).or_default() += 1;
+        }
+    }
+    let mut bare: BTreeMap<String, usize> = BTreeMap::new();
+    for n in reads.iter().flat_map(|r| &r.rows).filter(|r| !r.own && r.id.is_none()).filter_map(|r| clean_min(&r.name, 2)) {
+        *bare.entry(n).or_default() += 1;
+    }
+    let mut out = BTreeMap::new();
+    for (id, spelled) in names {
+        // Spellings with the ID still on them only when there's no other.
+        let best = spelled.iter().max_by_key(|(n, c)| (!n.ends_with(&id), **c, n.chars().count())).map(|(n, _)| without_id(n, &id).unwrap_or(n.clone())).unwrap();
+        // Without its ID the name was read more often a letter or two shorter:
+        // the rest is the "#" ("LORDSMAXXtt") or a bit of the club tag.
+        let (short, reads_of) = (best.to_uppercase(), |n: &str| bare.get(n).copied().unwrap_or(0));
+        let best = bare
+            .iter()
+            .filter(|(n, c)| {
+                let (n, cut) = (n.to_uppercase(), best.chars().count().saturating_sub(n.chars().count()));
+                (1..=2).contains(&cut) && n.chars().count() >= 4 && (short.starts_with(&n) || short.ends_with(&n)) && **c >= 3 && **c > reads_of(&best) + spelled.get(&best).copied().unwrap_or(0)
+            })
+            .max_by_key(|(_, c)| **c)
+            .map_or(best.clone(), |(n, _)| n.clone());
+        // The ID behind the name, its "#" read as a letter or two ("CYU5829").
+        let with_id = |n: &str| n.strip_suffix(id.as_str()).and_then(|n| n.to_uppercase().strip_prefix(&best.to_uppercase()).map(|x| x.chars().count() <= 2)).unwrap_or(false);
+        // Another name altogether, more than once, is another person.
+        let others: Vec<String> = spelled.iter().filter(|(n, c)| **n != best && !with_id(n) && (**c == 1 || name_similarity(n, &best) >= 0.4)).map(|(n, _)| n.clone()).collect();
+        for row in reads.iter_mut().flat_map(|r| &mut r.rows).filter(|r| !r.own && r.id.as_ref().is_none_or(|x| *x == id)) {
+            match clean_min(&row.name, 2) {
+                Some(n) if n == best || others.contains(&n) || with_id(&n) => row.name = best.clone(),
+                None if row.id.is_some() => row.name = best.clone(),
+                _ => {}
+            }
+        }
+        out.insert(id, others.into_iter().filter(|n| name_similarity(n, &best) >= 0.4).collect());
+    }
+    out
+}
+
+/// The end of a name read as a whole one ("ANDREW" for MASTER_ANDREW), or
+/// scraps of a club tag in front of one ("ÄÜJJASHE" for ASHE): the same team,
+/// never both on one board, and at most one of the two has an ID. Both get the
+/// right name, so the numbers of both count. Returns it with the wrong one.
+fn join_name_ends(reads: &mut [RosterRead], kills: &[KillRec], slot_of: &dyn Fn([u8; 3]) -> Option<&'static str>) -> Vec<(String, String)> {
+    #[derive(Default)]
+    struct Seen {
+        id: bool,
+        at: Vec<(usize, bool)>,
+        teams: BTreeMap<&'static str, usize>,
+    }
+    let mut out: Vec<(String, String)> = Vec::new();
+    loop {
+        let mut names: BTreeMap<String, Seen> = BTreeMap::new();
+        for (i, r) in reads.iter().enumerate() {
+            for row in r.rows.iter().filter(|r| !r.own) {
+                let Some(n) = clean_min(&row.name, 2).filter(|n| !n.contains(' ')) else { continue };
+                let s = names.entry(n).or_default();
+                s.id |= row.id.is_some();
+                s.at.push((i, row.cells));
+                if let Some(t) = row.rgb.and_then(slot_of) {
+                    *s.teams.entry(t).or_default() += 1;
+                }
+            }
+        }
+        let low = |n: &str| norm_alnum(n).to_lowercase();
+        let team = |s: &Seen| s.teams.iter().max_by_key(|t| t.1).map(|t| *t.0);
+        // Killfeed rows with the longer name and with only its end. The feed
+        // can have a space for the separator ("Mister Andor").
+        let feed = |long: &str, short: &str| {
+            let (long, short) = (low(long), low(short));
+            kills.iter().flat_map(|k| [&k.killer_raw, &k.victim_raw]).fold((0usize, 0usize), |(l, s), raw| {
+                if low(raw).ends_with(&long) {
+                    (l + 1, s)
+                } else {
+                    (l, s + raw.split_whitespace().last().is_some_and(|w| low(w) == short) as usize)
+                }
+            })
+        };
+        let pair = names.iter().flat_map(|a| names.iter().map(move |b| (a, b))).find(|((xn, a), (yn, b))| {
+            let (x, y) = (low(xn), low(yn));
+            let settled_by_feed = || matches!(feed(xn, yn), (0, 2..) | (2.., 0));
+            // Not what's left of an ID ("tt07"), nor two single reads the
+            // killfeed doesn't settle.
+            y.chars().count() >= 4
+                && y.chars().filter(|c| c.is_alphabetic()).count() >= 3
+                && x.len() > y.len()
+                && x.ends_with(&y)
+                && !(a.id && b.id)
+                && name_similarity(&x, &y) < 0.72
+                && team(a).is_some()
+                && team(a) == team(b)
+                && !a.at.iter().any(|t| b.at.contains(t))
+                && (a.at.len().max(b.at.len()) >= 3 || settled_by_feed())
+        });
+        let Some(((long, a), (short, b))) = pair else { return out };
+        // The one with the ID; else the one the killfeed has, then the board.
+        let (fl, fs) = feed(long, short);
+        let longer = if a.id != b.id {
+            a.id
+        } else if fl.abs_diff(fs) >= 2 {
+            fl > fs
+        } else if fl + fs == 0 {
+            // Reading less of a name is easier than reading more of it.
+            a.at.len() >= 3 && a.at.len() * 2 >= b.at.len()
+        } else {
+            a.at.len() + fl > b.at.len() + fs
+        };
+        let (name, end) = if longer { (long.clone(), short.clone()) } else { (short.clone(), long.clone()) };
+        for row in reads.iter_mut().flat_map(|r| &mut r.rows).filter(|r| !r.own) {
+            if clean_min(&row.name, 2).is_some_and(|n| n == end) {
+                row.name = name.clone();
+            }
+        }
+        out.push((name, end));
+    }
+}
+
+/// The final value of a number that only goes up, out of every read of it in
+/// order: the last of the most reads that fit together. A single wrong one
+/// (another panel's "20,000", a lost digit) doesn't fit the rest. When two
+/// readings are as good, points take the higher (a digit gets lost sooner than
+/// added), counts the later.
+fn settled(seen: &[(i64, f32)], counting: bool) -> Option<i64> {
+    let mut best: Vec<f32> = Vec::with_capacity(seen.len());
+    for (i, (v, w)) in seen.iter().enumerate() {
+        let before = (0..i).filter(|&j| seen[j].0 <= *v).map(|j| best[j]).fold(0.0f32, f32::max);
+        best.push(before + w);
+    }
+    let i = (0..seen.len()).max_by(|&a, &b| best[a].total_cmp(&best[b]).then_with(|| if counting { a.cmp(&b) } else { seen[a].0.cmp(&seen[b].0) }))?;
+    // One less on the last board: the board's last word on a count.
+    let last = seen[seen.len() - 1];
+    Some(if counting && last.0 + 1 == seen[i].0 && last.1 >= seen[i].1 { last.0 } else { seen[i].0 })
 }
 
 /// Rebuild `m.lobby` and the resolved fields of kills/events from raw reads.
@@ -581,6 +757,8 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
     let mut reads = m.roster_reads.clone();
     reads.sort_by_key(|r| r.t_ms);
     let mut build_votes: Vec<(usize, char)> = Vec::new();
+    let mut id_votes: Vec<(usize, String)> = Vec::new();
+    let mut club_votes: Vec<(usize, Option<String>, bool)> = Vec::new();
     // The row reader can take part of a name for a club tag: the first part
     // of "ERIC_THE" (the underscore read as a gap), or a short name that it
     // left with only its "#2128" ("OT*2128" behind "FRODO"). Other reads of
@@ -654,8 +832,8 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
         if !(3..=5).contains(&n.len()) {
             return None;
         }
-        let hits: Vec<&Vec<String>> = tag_names.iter().filter(|(t, _)| t.len() > n.len() && t.len() - n.len() <= 2 && fold(t).contains(&n)).map(|(_, v)| v).collect();
-        (hits.len() == 1 && hits[0].len() == 1).then(|| hits[0][0].clone())
+        let hits: Vec<&Vec<String>> = tag_names.iter().filter(|(t, _)| t.len() >= n.len() && t.len() - n.len() <= 2 && fold(t).contains(&n)).map(|(_, v)| v).collect();
+        (!hits.is_empty() && hits[0].len() == 1 && hits.iter().all(|h| *h == hits[0])).then(|| hits[0][0].clone())
     };
     for r in &mut reads {
         for row in &mut r.rows {
@@ -697,8 +875,14 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
             r.rows.retain(|row| row.own || !board_text(&row.name));
         }
     }
+    let by_id = names_by_id(&mut reads);
+    let ends = join_name_ends(&mut reads, &m.kills, &slot_of);
     // Your own row is always you, however its name reads ("28,039.1_EL-CASCADE-RO").
     let me_idx = if player_name.trim().is_empty() { None } else { b.add(player_name, Some(OWN_SLOT), 5.0, true, m.started_ms, true) };
+    let mut points: BTreeMap<(usize, &'static str), Vec<(i64, i64, f32)>> = BTreeMap::new();
+    // Rows with a count no match can have (333 deaths), and those with an ID.
+    let mut slipped: Vec<(usize, i64)> = Vec::new();
+    let mut id_reads: Vec<(usize, i64)> = Vec::new();
     for r in &reads {
         // The post-match summary (the board greyed out) has no revives
         // column, so its deaths are read as revives. It's the final word on
@@ -728,16 +912,25 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
                 // off another screen ("YIKES", "SPACE NEXT SCOREBOARD") has none
                 // and adds nobody.
                 None => {
-                    let others: Vec<usize> = on_board.iter().filter(|(_, c)| *c == row.cells).map(|(i, _)| *i).collect();
+                    let mut others: Vec<usize> = on_board.iter().filter(|(_, c)| *c == row.cells).map(|(i, _)| *i).collect();
+                    // Nor anyone who has another ID, unless the name is the
+                    // same: then a digit was misread.
+                    if let Some(id) = &row.id {
+                        let has = |i: usize| id_votes.iter().any(|w| w.0 == i && w.1 == *id);
+                        others.extend(id_votes.iter().map(|v| v.0).filter(|&i| !has(i) && !b.players[i].aliases.contains(&row.name)));
+                    }
                     b.add_except(&row.name, slot, 3.0, true, r.t_ms, !dim && (row.own || if red { slot.is_some() } else { row.rgb.is_some() }), &others)
                 }
             };
             if let Some(i) = found {
                 on_board.push((i, row.cells));
-                // Latest value of each field across reads (single reads are often partial).
-                let mut st = b.players[i].stats.clone().unwrap_or_default();
                 // Read cell by cell, the numbers are already in their columns.
                 let summary = summary && !row.cells;
+                // Read together with the ID, the row was found for sure.
+                let weight = if row.id.is_some() { 3.0 } else { 1.0 };
+                if row.id.is_none() && ["elims", "assists", "deaths", "revives"].iter().any(|f| row.stats.get(f).is_some_and(|v| v > 99)) {
+                    slipped.push((i, r.t_ms));
+                }
                 for f in ["elims", "assists", "deaths", "revives", "combat", "support", "objective"] {
                     let read = match (summary, f) {
                         (true, "deaths") => row.stats.get("revives"),
@@ -747,17 +940,22 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
                     if let Some(v) = read {
                         // Two numbers read as one ("11 10" as 1110).
                         let counting = matches!(f, "elims" | "assists" | "deaths" | "revives");
-                        // Points only go up; a lower read lost a digit (C856 for C3856).
-                        let lower = !counting && st.get(f).is_some_and(|cur| v < cur);
-                        if (counting && v > 99) || lower || (summary && f == "objective" && st.get(f).is_some()) {
+                        let seen = points.entry((i, f)).or_default();
+                        if (counting && v > 99) || (summary && f == "objective" && !seen.is_empty()) {
                             continue;
                         }
-                        st.set(f, v);
+                        seen.push((r.t_ms, v, weight));
                     }
                 }
-                b.players[i].stats = Some(st);
                 if let Some(c) = row.build {
                     build_votes.push((i, c));
+                }
+                if let Some(id) = &row.id {
+                    id_votes.push((i, id.clone()));
+                    id_reads.push((i, r.t_ms));
+                }
+                if row.id.is_some() || row.tag.is_some() {
+                    club_votes.push((i, row.tag.clone(), row.id.is_some()));
                 }
                 if let Some(tg) = &row.tag {
                     if !b.players[i].tags.contains(tg) {
@@ -770,9 +968,38 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
             }
         }
     }
+    for ((i, f), seen) in &points {
+        // The same picture read twice: the reading that had the ID counts, and
+        // what it missed only from one that kept its columns.
+        let same = |a: i64, b: i64| (a - b).abs() <= 100;
+        let sure = |t: i64| seen.iter().any(|x| x.2 > 1.0 && same(x.0, t));
+        let bad = |t: i64| id_reads.iter().any(|x| x.0 == *i && same(x.1, t)) && slipped.iter().any(|x| x.0 == *i && x.1 == t);
+        let seen: Vec<(i64, f32)> = seen.iter().filter(|(t, _, w)| *w > 1.0 || !(sure(*t) || bad(*t))).map(|(_, v, w)| (*v, *w)).collect();
+        let stats = b.players[*i].stats.get_or_insert_with(ScoreRow::default);
+        if let Some(v) = settled(&seen, matches!(*f, "elims" | "assists" | "deaths" | "revives")) {
+            stats.set(f, v);
+        }
+    }
     for i in 0..b.players.len() {
         let best = ['L', 'M', 'H'].into_iter().map(|c| (build_votes.iter().filter(|v| v.0 == i && v.1 == c).count(), c)).max();
         b.players[i].build = best.filter(|(n, _)| *n > 0).map(|(_, c)| c);
+        b.players[i].id = most(id_votes.iter().filter(|v| v.0 == i).map(|v| v.1.clone())).map(|v| v.0);
+        if let Some(names) = b.players[i].id.as_ref().and_then(|id| by_id.get(id)) {
+            let known = &mut b.players[i].aliases;
+            names.iter().for_each(|n| if !known.contains(n) { known.push(n.clone()) });
+        }
+        for (name, end) in &ends {
+            let known = &mut b.players[i].aliases;
+            if known.contains(name) && !known.contains(end) {
+                known.push(end.clone());
+            }
+        }
+        // Read with the id, the tag is right; from OCR alone it takes two alike.
+        let sure = most(club_votes.iter().filter(|v| v.0 == i && v.2).map(|v| v.1.clone()));
+        b.players[i].club = match sure {
+            Some((club, _)) => club,
+            None => most(club_votes.iter().filter(|v| v.0 == i).filter_map(|v| v.1.clone())).filter(|v| v.1 >= 2).map(|v| v.0),
+        };
     }
     // 2. The player always exists, on the own team.
     if !player_name.trim().is_empty() {
@@ -1092,7 +1319,7 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
                 .iter()
                 .enumerate()
                 .filter(|(_, p)| p.team.as_deref() == Some(slot.as_str()) && (p.confirmed || p.is_player))
-                .map(|(i, p)| (i, if p.is_player { usize::MAX } else { present_in(p) }))
+                .map(|(i, p)| (i, if p.is_player { usize::MAX } else { present_in(p) + p.id.is_some() as usize * reads.len() }))
                 .collect();
             if members.len() <= expected_size {
                 continue;
@@ -1134,6 +1361,7 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
                     .copied()
                     .filter(|&k| !players[k].is_player)
                     .filter(|&k| !together(&players[x], &players[k]))
+                    .filter(|&k| players[x].id.is_none() || players[k].id.is_none() || players[x].id == players[k].id)
                     // A club tag read glued on in front, with a space ("NYPLS
                     // DEE" for DEE): its last word is the name.
                     .map(|k| {
@@ -1145,8 +1373,12 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
                     .map(|(k, _)| k);
                 match target {
                     Some(t) => {
-                        let aliases = players[x].aliases.clone();
-                        players[t].aliases.extend(aliases);
+                        let from = players[x].clone();
+                        let to = &mut players[t];
+                        to.aliases.extend(from.aliases);
+                        if to.id.is_none() {
+                            (to.id, to.club) = (from.id, from.club.or(to.club.take()));
+                        }
                     }
                     // A teammate's club tag read as a name ("BREEN"): the
                     // same word sits in front of another of the team's names
@@ -1160,7 +1392,7 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
                     // A different person: a leaver or backfiller (seen on 2+
                     // scoreboards, or on one and in killfeed rows: a late
                     // backfiller may only make one board read).
-                    None if seen >= 2 || (seen >= 1 && feed_rows(&players[x]) >= 2) => {
+                    None if seen >= 2 || players[x].id.is_some() || (seen >= 1 && feed_rows(&players[x]) >= 2) => {
                         kept.push(x);
                         continue;
                     }
@@ -1265,6 +1497,14 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
             .cloned();
         if let Some(w) = whole {
             p.name = w;
+        }
+    }
+
+    // The "#1234" left on a name, garbled ("CYÄ5829" for CY#5829, "SNAKEAH1T*O").
+    for p in players.iter_mut().filter(|p| !p.is_player) {
+        let Some(id) = &p.id else { continue };
+        if let Some(n) = without_id(&p.name, id) {
+            p.name = n;
         }
     }
 
@@ -1852,7 +2092,7 @@ pub fn rebuild(m: &mut Match, player_name: &str) {
     let mut slots: Vec<String> = players.iter().filter_map(|p| p.team.clone()).collect();
     slots.sort();
     slots.dedup();
-    let latest_teams: Vec<RosterTeam> = reads.last().map(|r| r.teams.clone()).unwrap_or_default();
+    let latest_teams: Vec<RosterTeam> = reads.iter().rev().find(|r| !r.teams.is_empty()).map(|r| r.teams.clone()).unwrap_or_default();
     let mut teams: Vec<LobbyTeam> = slots
         .iter()
         .map(|s| {
@@ -2136,6 +2376,184 @@ mod tests {
     /// Galaxy ranked, 2026-12-02: ranked board rows lead with the RS, then
     /// the club tag ("25469 EEP ZEAL" is [JEEP] Zeal); "OH" is a whole name.
     #[test]
+    fn clubs_and_ids_are_the_ones_read_most() {
+        let mut m = base();
+        let tagged = |name: &str, club: Option<&str>, id: Option<&str>| RosterRow { tag: club.map(String::from), id: id.map(String::from), cells: true, ..row(name, Some([4, 126, 171]), false) };
+        let read = |t_ms, rows| RosterRead { t_ms, rows, teams: vec![] };
+        m.roster_reads = vec![
+            read(10_000, vec![tagged("HARROW", Some("GAMMA"), Some("1470")), tagged("OKAPI", None, Some("9036")), tagged("JUNIPER", Some("ELK"), None)]),
+            read(20_000, vec![tagged("HARROW", Some("GAMNA"), Some("1470")), tagged("OKAPI", Some("OK"), None), tagged("JUNIPER", Some("ELK"), None)]),
+            read(30_000, vec![tagged("HARROW", Some("GAMMA"), Some("1476")), tagged("OKAPI", Some("OK"), None), tagged("JUNIPER", None, None)]),
+        ];
+        rebuild(&mut m, "Ranger");
+        let got = |n: &str| m.lobby.players.iter().find(|p| p.name == n).map(|p| (p.club.as_deref(), p.id.as_deref()));
+        assert_eq!(got("HARROW"), Some((Some("GAMMA"), Some("1470"))));
+        // Read with the id, no tag means none, whatever OCR made of it.
+        assert_eq!(got("OKAPI"), Some((None, Some("9036"))));
+        assert_eq!(got("JUNIPER"), Some((Some("ELK"), None)));
+    }
+
+    #[test]
+    fn one_id_is_one_player() {
+        let mut m = base();
+        let blue = Some([4, 126, 171]);
+        let with = |name: &str, id: Option<&str>| RosterRow { cells: true, id: id.map(String::from), ..row(name, blue, false) };
+        let read = |t_ms, rows| RosterRead { t_ms, rows, teams: vec![] };
+        m.roster_reads = vec![
+            // Before IDs were read: one name cut short, one with its ID on it.
+            read(10_000, vec![with("RUMBA", None), with("KYW5829", None)]),
+            read(20_000, vec![with("RUMBA", Some("5965")), with("kytt5829", Some("5829"))]),
+            read(30_000, vec![with("RVNIBJA", Some("5965")), with("KY", Some("5829"))]),
+            read(40_000, vec![with("RUMBA", Some("5965")), with("KY", Some("5829"))]),
+            // Alike, but someone else.
+            read(50_000, vec![with("RUMBAS", Some("1111")), with("KY", Some("5829"))]),
+        ];
+        rebuild(&mut m, "Ranger");
+        let mut got: Vec<_> = m.lobby.players.iter().filter(|p| !p.is_player).map(|p| (p.name.as_str(), p.id.as_deref())).collect();
+        got.sort();
+        assert_eq!(got, [("KY", Some("5829")), ("RUMBA", Some("5965")), ("RUMBAS", Some("1111"))]);
+    }
+
+    #[test]
+    fn a_tag_read_as_a_name_is_the_one_wearing_it() {
+        let mut m = base();
+        let pink = Some([172, 26, 55]);
+        let worn = |tag: &str| RosterRow { cells: true, tag: Some(tag.into()), id: Some("2957".into()), ..row("OKAPI_THREE", pink, false) };
+        m.roster_reads = vec![
+            RosterRead { t_ms: 10_000, rows: vec![row("NIMI", pink, false)], teams: vec![] },
+            RosterRead { t_ms: 20_000, rows: vec![worn("N1MI"), row("NIMI", pink, false)], teams: vec![] },
+            RosterRead { t_ms: 30_000, rows: vec![worn("NIMI")], teams: vec![] },
+        ];
+        rebuild(&mut m, "Ranger");
+        let got: Vec<_> = m.lobby.players.iter().filter(|p| !p.is_player).map(|p| p.name.as_str()).collect();
+        assert_eq!(got, ["OKAPI_THREE"]);
+    }
+
+    #[test]
+    fn a_number_that_doesnt_fit_the_others_isnt_the_score() {
+        let one = |v: &[i64]| v.iter().map(|v| (*v, 1.0)).collect::<Vec<_>>();
+        assert_eq!(settled(&one(&[1_200, 20_000, 3_100, 4_699]), false), Some(4_699));
+        assert_eq!(settled(&one(&[1_200, 3_856, 856]), false), Some(3_856));
+        assert_eq!(settled(&one(&[4, 5, 4]), true), Some(4));
+        // Reads that had the row for sure outweigh an old one.
+        assert_eq!(settled(&[(41, 1.0), (2, 3.0)], true), Some(2));
+    }
+
+    #[test]
+    fn counts_no_match_can_have_are_no_counts() {
+        let mut m = base();
+        let mut r = scoreboard_read(10_000);
+        r.rows[1].stats = ScoreRow { elims: Some(4), revives: Some(1_737), ..Default::default() };
+        m.roster_reads = vec![r];
+        rebuild(&mut m, "El-Cascadero");
+        let st = m.lobby.players.iter().find(|p| p.name.eq_ignore_ascii_case("BIGHOLE")).and_then(|p| p.stats.clone()).unwrap();
+        assert_eq!((st.elims, st.revives), (Some(4), None));
+        assert_eq!(settled(&[], true), None);
+        // The last board says 10: an 11 read twice before was wrong.
+        assert_eq!(settled(&[(10, 1.0), (10, 1.0), (11, 1.0), (11, 1.0), (10, 1.0)], true), Some(10));
+    }
+
+    #[test]
+    fn the_read_with_the_id_is_the_one_of_its_picture() {
+        let mut m = base();
+        let blue = Some([4, 126, 171]);
+        let st = |deaths, revives| ScoreRow { deaths, revives, ..Default::default() };
+        let old = RosterRow { stats: st(Some(333), Some(41)), ..row("OKAPI", blue, false) };
+        let gap = RosterRow { stats: st(Some(1), Some(1)), ..row("OKAPI", blue, false) };
+        let new = RosterRow { stats: st(Some(2), None), cells: true, id: Some("0965".into()), ..row("OKAPI", blue, false) };
+        m.roster_reads = vec![RosterRead { t_ms: 10_000, rows: vec![old], teams: vec![] }, RosterRead { t_ms: 10_000, rows: vec![new.clone()], teams: vec![] }];
+        rebuild(&mut m, "Ranger");
+        let got = |m: &Match| m.lobby.players.iter().find(|p| p.name == "OKAPI").and_then(|p| p.stats.clone()).map(|s| (s.deaths, s.revives)).unwrap();
+        assert_eq!(got(&m), (Some(2), None));
+        // What it missed comes from the other reading.
+        m.roster_reads[0].rows = vec![gap];
+        rebuild(&mut m, "Ranger");
+        assert_eq!(got(&m), (Some(2), Some(1)));
+    }
+
+    #[test]
+    fn scraps_around_a_name_dont_make_another_player() {
+        let mut m = base();
+        let blue = Some([4, 126, 171]);
+        let with = |name: &str, id: Option<&str>| RosterRow { cells: true, id: id.map(String::from), ..row(name, blue, false) };
+        let read = |t_ms, rows| RosterRead { t_ms, rows, teams: vec![] };
+        m.roster_reads = vec![
+            read(10_000, vec![with("NORTHFOX", None), with("OKAPI", None)]),
+            read(20_000, vec![with("NORTHFOX", None), with("OKAPI", None)]),
+            read(30_000, vec![with("NORTHFOX", None), with("ÄÜJJOKAPI", None)]),
+            read(35_000, vec![with("NORTHFOX", None), with("ÄÜJJOKAPI", None)]),
+            read(40_000, vec![with("NORTHFOXtt", Some("4410")), with("OKAPI", Some("5891"))]),
+            read(50_000, vec![with("NORTHFOXtt", Some("4410")), with("OKAPI", Some("5891"))]),
+        ];
+        rebuild(&mut m, "Ranger");
+        let mut got: Vec<_> = m.lobby.players.iter().filter(|p| !p.is_player).map(|p| (p.name.as_str(), p.id.as_deref())).collect();
+        got.sort();
+        assert_eq!(got, [("NORTHFOX", Some("4410")), ("OKAPI", Some("5891"))]);
+    }
+
+    #[test]
+    fn the_end_of_a_name_is_that_name_with_both_ones_numbers() {
+        let mut m = base();
+        let blue = Some([4, 126, 171]);
+        let with = |name: &str, elims| RosterRow { cells: true, stats: ScoreRow { elims: Some(elims), ..Default::default() }, ..row(name, blue, false) };
+        let read = |t_ms, rows| RosterRead { t_ms, rows, teams: vec![] };
+        m.roster_reads = vec![
+            read(10_000, vec![with("ANDOR", 1), with("ÜÄDMOSSY", 2)]),
+            read(20_000, vec![with("ANDOR", 2), with("ÜÄDMOSSY", 3)]),
+            read(25_000, vec![with("ANDOR", 2), with("ÜÄDMOSSY", 3)]),
+            read(30_000, vec![with("MISTER_ANDOR", 6), with("MOSSY", 7)]),
+        ];
+        // The killfeed settles which is the name.
+        m.kills = (0..3).map(|i| kill(12_000 + 20_000 * i, "Mister_Andor", [4, 126, 171], "Juno", PINK)).chain((0..3).map(|i| kill(15_000 + 20_000 * i, "Mossy", [4, 126, 171], "Juno", PINK))).collect();
+        rebuild(&mut m, "Ranger");
+        let mut got: Vec<_> = m.lobby.players.iter().filter(|p| !p.is_player).map(|p| (p.name.as_str(), p.stats.as_ref().and_then(|s| s.elims))).collect();
+        got.sort();
+        assert_eq!(got, [("Juno", None), ("Mister_Andor", Some(6)), ("Mossy", Some(7))]);
+        // Both on one board: two people.
+        m.roster_reads.push(read(40_000, vec![with("MISTER_ANDOR", 6), with("ANDOR", 1)]));
+        rebuild(&mut m, "Ranger");
+        assert!(["MISTER_ANDOR", "ANDOR"].iter().all(|n| m.lobby.players.iter().any(|p| p.name.to_uppercase() == *n)));
+    }
+
+    #[test]
+    fn a_separator_the_killfeed_has_as_a_space_is_the_same_name() {
+        let mut m = base();
+        let blue = Some([4, 126, 171]);
+        let with = |name: &str| RosterRow { cells: true, ..row(name, blue, false) };
+        let read = |t_ms, rows| RosterRead { t_ms, rows, teams: vec![] };
+        m.roster_reads = (1..=4)
+            .map(|i| read(i * 10_000, vec![with("MISTER_ANDOR"), with("WANDERINGOKAPI")]))
+            .chain((5..=8).map(|i| read(i * 10_000, vec![with("ANDOR"), with("INGOKAPI")])))
+            .chain([read(90_000, vec![with("MISTER")])])
+            .collect();
+        m.kills = (0..5).map(|i| kill(12_000 + 10_000 * i, "Mister Andor", [4, 126, 171], "Juno", PINK)).collect();
+        rebuild(&mut m, "Ranger");
+        let mut got: Vec<_> = m.lobby.players.iter().filter(|p| !p.is_player && p.name != "Juno").map(|p| p.name.to_uppercase().replace(' ', "_")).collect();
+        got.sort();
+        assert_eq!(got, ["MISTER_ANDOR", "WANDERINGOKAPI"]);
+    }
+
+    #[test]
+    fn team_cash_stays_when_a_later_read_has_no_teams() {
+        let mut m = base();
+        let mut r = scoreboard_read(10_000);
+        r.teams = vec![RosterTeam { rgb: Some([21, 146, 191]), cash: Some(12_500), name: None }];
+        m.roster_reads = vec![r, scoreboard_read(20_000)];
+        rebuild(&mut m, "El-Cascadero");
+        assert!(m.lobby.teams.iter().any(|t| t.cash == Some(12_500)));
+    }
+
+    #[test]
+    fn an_id_read_as_part_of_the_name_goes() {
+        let mut m = base();
+        let with_id = |name: &str| RosterRow { id: Some("5829".into()), ..row(name, Some([4, 126, 171]), false) };
+        m.roster_reads = (1..5).map(|i| RosterRead { t_ms: i * 10_000, rows: vec![with_id(if i < 4 { "HARROWÄ5829" } else { "HARROW" })], teams: vec![] }).collect();
+        rebuild(&mut m, "Ranger");
+        let names: Vec<_> = m.lobby.players.iter().filter(|p| p.id.is_some()).map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["HARROW"]);
+    }
+
+    #[test]
     fn rs_then_club_tag_then_name() {
         assert_eq!(super::clean("25469 EEP ZEAL").as_deref(), Some("ZEAL"));
         assert_eq!(super::clean("*25469 EEP ZEAL").as_deref(), Some("ZEAL"));
@@ -2170,7 +2588,7 @@ mod tests {
         KillRec { t_ms: t, killer_raw: k.into(), victim_raw: v.into(), killer_rgb: Some(kc), victim_rgb: Some(vc), ..Default::default() }
     }
     fn row(name: &str, rgb: Option<[u8; 3]>, own: bool) -> RosterRow {
-        RosterRow { name: name.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false }
+        RosterRow { name: name.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false, id: None }
     }
     fn base() -> Match {
         Match {

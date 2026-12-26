@@ -1,4 +1,4 @@
-//! What cost you a match: your team going down together, fights you lost,
+//! What went wrong in a match: your team going down together, fights you lost,
 //! falling in the last minute, falling again and again, and the player who
 //! kept getting you. Found from what was already read off the screen; like
 //! the best moments, nothing is stored.
@@ -75,7 +75,7 @@ const RESULTS: (i64, i64) = (25_000, 42_000);
 const OF_A_KIND: usize = 2;
 const IN_ALL: usize = 5;
 
-/// What cost you each match of a game, the worst first.
+/// What went wrong in each match of a game, the worst first.
 pub fn costs(s: &Session) -> Vec<Cost> {
     let mut out: Vec<Cost> = s.matches.iter().enumerate().flat_map(|(i, m)| of_match(i, m, &s.clock_marks)).collect();
     out.sort_by_key(|c| (std::cmp::Reverse(c.score), c.from_ms));

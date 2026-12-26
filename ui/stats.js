@@ -217,11 +217,11 @@ function recordPage(cut, list) {
   }
   if (cut === "weapons") {
     const rows = armRows(list), known = rows.reduce((n, r) => n + r.e, 0), rest = Math.max(0, sumUp(list).elims - known), most = rows[0];
-    if (!most) return `<h1>Your weapons</h1><div class="empty">No weapons yet. The app reads them from the kill feed while it records.</div>`;
+    if (!most) return `<h1>Your weapons</h1><div class="empty">No weapons yet. The app reads them from the kill feed while it records, and from the video of older matches while THE FINALS is closed.</div>`;
     return `<h1>${rows[1]?.e === most.e ? "Your weapons" : `${esc(most.n)} gets you the most elims`}</h1><p class="sub lead">${plural(known, "elim")} with a known weapon.</p>
       <div class="panel recs"><div class="rec rec-h"><span>Weapon</span><span>Share of these elims</span><span></span><span>Elims</span><span>Matches</span></div>
       ${rows.slice(0, MOST_ROWS).map((r) => recRow(r, `<span class="rec-bar"><i style="width:${(r.e / known) * 100}%"></i></span><b>${pct(r.e / known)}</b><span>${r.e}</span><span>${r.g.length}</span>`)).join("")}
-      <p class="note">${rest ? `${plural(rest, "more elim has", "more elims have")} no weapon: the icon wasn't clear, or the match was recorded before the app read them. ` : ""}Mines of every kind count as one.</p></div>`;
+      <p class="note">${rest ? `${plural(rest, "more elim has", "more elims have")} no weapon: the icon wasn't clear, or it's an older match without its video. ` : ""}Mines of every kind count as one.</p></div>`;
   }
   const c = CUTS[cut] || CUTS.maps, rows = recordRows(cut in CUTS ? cut : "maps", list);
   const all = sumUp(list), avg = all.decided ? all.won / all.decided : null;

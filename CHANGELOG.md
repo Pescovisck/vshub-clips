@@ -5,6 +5,33 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.10.0 (2026-12-25)
+
+- A match with a single round no longer repeats its numbers in a "Game" line under the Stats table.
+- Scoreboards show each player's club and ID (#1234) next to the name, on the match page and in
+  Stats. The app now reads both from the scoreboard itself, by the shapes of its letters.
+- Revives, clubs and names were missing from matches where the scoreboard sat a little lower
+  because five contracts were pinned next to it. They're read there too.
+- Older matches get weapons, revives, clubs and IDs too, if their video is still there. The app
+  goes through each video once, in the background, only while THE FINALS is closed.
+- One player is one entry: two spellings of a name with the same ID are joined, two people with
+  different IDs never are, and a club tag read as a name goes to whoever wears it.
+- A single misread number on the scoreboard no longer sticks as someone's score, and a team's
+  cash stays when the last read of the board missed it.
+- A saved match that a new version can't rebuild stays as it was, and no longer keeps the others
+  from being updated.
+- "What cost you" is now called "What went wrong".
+- "Measure overhead" never costs you a match any more. It used to stop reading and recording
+  for 11 minutes, whatever you played. Now it only measures in the game's menus, pauses the
+  moment you leave them, and goes on when you're back. You can also stop it.
+- Assists that come in while you're dead are kept when the scoreboard has them too.
+- "Eliminated by a hazard" is recognised when its letters are read slightly wrong.
+- Songs in the reel's music list have a play button, to hear the first 15 seconds before
+  picking one.
+- 18 songs come with the app, grouped by mood. All of them are public domain (CC0) music by
+  Abstraction, free to use in any video.
+- OGG files work as music, and start over exactly on the beat in a longer reel.
+
 ## 0.9.2 (2026-12-25)
 
 - In-app updates are on. From this version, a new one shows as a button at the top with

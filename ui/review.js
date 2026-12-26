@@ -1,5 +1,5 @@
 "use strict";
-// What cost you a match, as the app worked it out, beside the video: the
+// What went wrong in a match, as the app worked it out, beside the video: the
 // worst first, each one a click away from watching it.
 
 const TIMES = { 3: "three", 4: "four", 5: "five", 6: "six" };

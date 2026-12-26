@@ -757,9 +757,9 @@ function updateDashboardLive() {
     note = lv ? [lv.mode || (lv.tournament ? "Tournament" : "Match"), `started ${new Date(lv.started_ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`, lv.matches?.length > 1 ? `round ${lv.matches.length}` : ""].filter(Boolean).join(" · ") : "Saving footage in the background.";
   } else { icon = "ready"; title = "Ready"; note = "Recording starts when a match begins."; }
   if (s?.engine_fallback) { note = "Hardware engine unavailable, using Standard."; warn = true; }
-  if (s?.overhead_test) { icon = "warn"; title = "Measuring overhead"; note = s.overhead_test; }
+  if (s?.overhead_measuring) { icon = "warn"; title = "Measuring overhead"; note = `${s.overhead_test}. Pauses for your matches.`; }
   // A game of a mode left out in settings: found, but not recorded.
-  const skipped = s?.skipped_mode && !s?.overhead_test ? s.skipped_mode : null;
+  const skipped = s?.skipped_mode && !s?.overhead_measuring ? s.skipped_mode : null;
   if (skipped) { icon = ""; title = "Not recording"; note = `${skipped} isn't recorded`; }
   const step = (label, on, bad) => `<div class="st-step ${on ? "on" : ""} ${bad ? "bad" : ""}"><i></i><span>${label}</span></div>`;
   const lastFrame = capOk ? "receiving frames" : stalled ? "no frames (game minimised?)" : "not capturing";
@@ -1227,7 +1227,7 @@ function boardHtml(s, m, on = {}) {
       const v = (x) => (x == null ? (p.stats ? 0 : "—") : fmt(x));
       const flags = `${p.left_ms ? `<small>left ${clock(p.left_ms - m.started_ms)}</small>` : ""}${p.joined_ms ? `<small>joined ${clock(p.joined_ms - m.started_ms)}</small>` : ""}`;
       return `<div class="sb-row bp ${p.is_player ? "you" : ""} ${p.left_ms ? "gone" : ""} ${on.player?.(n) || ""}" data-fk="p:${esc(n)}" data-p="${esc(n)}" ${on.player ? `title="Click to step through everything involving ${esc(n)}. Right-click for only them"` : ""}>
-        <span class="bld" ${fixedBuilds && p.build ? `title="${{ L: "Light", M: "Medium", H: "Heavy" }[p.build]}"` : ""}>${fixedBuilds && p.build ? p.build : ""}</span><span class="nm"><b>${esc(n)}</b>${flags}${p.is_player ? "" : on.versus?.(n) || ""}</span>
+        <span class="bld" ${fixedBuilds && p.build ? `title="${{ L: "Light", M: "Medium", H: "Heavy" }[p.build]}"` : ""}>${fixedBuilds && p.build ? p.build : ""}</span><span class="nm">${p.club ? `<i class="club">${esc(p.club)}</i>` : ""}<span class="who"><b>${esc(n)}</b>${p.id ? `<i>#${esc(p.id)}</i>` : ""}</span>${flags}${p.is_player ? "" : on.versus?.(n) || ""}</span>
         ${["elims", "assists", "deaths", "revives", "combat", "support", "objective"].map((k) => `<span>${read[k] || st[k] != null ? v(st[k]) : "—"}</span>`).join("")}</div>`;
     }).join("");
     return `<div class="sb-team" data-fk="t:${esc(t.name || t.slot)}" style="--c:${c};--row:${row};--dark:${dark}"><div class="bt ${on.team?.(t) || ""}" data-ti="${ti}" title="${esc(name)}${on.team ? ". Click to step through everything involving this team, right-click for only this team" : ""}"><span class="sb-pos">${place(t)}</span><span class="sb-name"><b>${esc(name)}</b>${t.cash != null ? `<i>${money(t.cash)}</i>` : ""}</span></div><div class="sb-rows">${rows}</div></div>`;
@@ -1580,7 +1580,7 @@ function drawReplay(keep = null, hint = null) {
       <div id="board"></div>
     </div>
     <div class="side panel feedbox ${r.side === "cost" ? "costing" : ""}">
-      ${view.live ? "" : `<div class="seg fb-seg">${[["feed", "Feed"], ["cost", "What cost you"]].map(([k, l]) => `<button data-side="${k}" class="${r.side === k ? "active" : ""}" aria-pressed="${r.side === k}">${l}</button>`).join("")}</div>`}
+      ${view.live ? "" : `<div class="seg fb-seg">${[["feed", "Feed"], ["cost", "What went wrong"]].map(([k, l]) => `<button data-side="${k}" class="${r.side === k ? "active" : ""}" aria-pressed="${r.side === k}">${l}</button>`).join("")}</div>`}
       <div class="row fb-head">${view.live ? "<h2>Feed</h2>" : ""}
         <span class="chips viewbar">${["key:You", "team:Team"].map((x) => { const [k, l] = x.split(":"); return `<button class="chip ${r.filter === k ? "active" : ""}" data-f="${k}">${l}</button>`; }).join("")}</span>
         <span class="spacer"></span>
@@ -2112,6 +2112,8 @@ function drawStats() {
       <td>${st.combat ?? "—"}</td><td>${st.support ?? "—"}</td><td>${st.objective ?? "—"}</td><td>${money(st.team_cash)}</td><td>${st.calibrated ? st.scoreboard_reads : "—"}</td></tr>`;
   }).join("");
   const t = s.totals;
+  // With one round the sum would repeat the row above it.
+  const total = s.matches.length === 1 ? "" : `<tr class="total"><td>Game</td><td></td><td>${s.ended_ms ? clock(s.ended_ms - s.started_ms) : ""}</td><td class="e">${t.elims}</td><td class="d">${t.deaths}</td><td>${t.assists}</td><td>${t.revives}</td><td>${kd(t.elims, t.deaths)}</td><td>${t.combat ?? "—"}</td><td>${t.support ?? "—"}</td><td>${t.objective ?? "—"}</td><td>${money(t.team_cash)}</td><td>${t.scoreboard_reads || "—"}</td></tr>`;
   const mini = (m) => {
     const end = m.ended_ms ?? (m.events.length ? m.events[m.events.length - 1].t_ms : m.started_ms + 1);
     const span = Math.max(1, end - m.started_ms); const x = (tt) => (((tt - m.started_ms) / span) * 1000).toFixed(1);
@@ -2129,7 +2131,7 @@ function drawStats() {
   body.innerHTML = `<div class="stack">
     <div class="panel"><table class="stats">
       <thead><tr><th>Round</th><th>Result</th><th>Length</th><th>Elims</th><th>Deaths</th><th>Assists</th><th>Revives</th><th>K/D</th><th>Combat</th><th>Support</th><th>Objective</th><th>Team cash</th><th>Scoreboard</th></tr></thead>
-      <tbody>${rows}<tr class="total"><td>Game</td><td></td><td>${s.ended_ms ? clock(s.ended_ms - s.started_ms) : ""}</td><td class="e">${t.elims}</td><td class="d">${t.deaths}</td><td>${t.assists}</td><td>${t.revives}</td><td>${kd(t.elims, t.deaths)}</td><td>${t.combat ?? "—"}</td><td>${t.support ?? "—"}</td><td>${t.objective ?? "—"}</td><td>${money(t.team_cash)}</td><td>${t.scoreboard_reads || "—"}</td></tr></tbody>
+      <tbody>${rows}${total}</tbody>
     </table></div>
     <div class="panel"><h2>Timeline</h2>
       ${s.matches.map((m) => `<div style="margin-bottom:12px"><div class="row note"><b style="color:var(--text)">${esc(m.label)}</b><span class="spacer"></span><span>${clock(0)}</span>–<span>${m.ended_ms ? clock(m.ended_ms - m.started_ms) : "…"}</span></div>${mini(m)}</div>`).join("")}
@@ -2376,7 +2378,7 @@ async function renderSettings() {
         ${row(key("Chunk length", "", "f-chunk"), `<input id="f-chunk" class="num-in" type="number" min="30" max="600" step="30" value="${s.chunk_seconds}"/><span class="unit">s</span>`)}
         ${row(key("Capture engine"), `<div class="seg" id="f-engine" role="radiogroup" aria-label="Capture engine">${[["hardware", "Hardware"], ["standard", "Standard"]].map(([v, l]) => `<button type="button" data-v="${v}" role="radio" aria-checked="${(s.capture_engine === "standard" ? "standard" : "hardware") === v}" class="${(s.capture_engine === "standard" ? "standard" : "hardware") === v ? "active" : ""}">${l}</button>`).join("")}</div>`)}
         ${row(key("Detection profile"), `<button class="btn" id="open-cfg">Open config folder</button>`)}
-        ${row(key("Overhead", "About 11 min in game"), `<button class="btn" id="run-overhead">Measure overhead</button>`)}
+        <div class="srow"><span class="k">Overhead<small id="overhead-why"></small></span><div class="c" id="overhead-c"></div></div>
       </div>`),
   ];
   setPage(`<div class="page sc"><div class="sc-head"><h1>Settings</h1><span class="ver"></span></div>
@@ -2526,9 +2528,25 @@ async function renderSettings() {
   // Advanced.
   $("#adv-disc").onclick = () => { const o = $("#adv").hidden; $("#adv").hidden = !o; $("#adv-disc").setAttribute("aria-expanded", String(o)); $("#adv-l").textContent = o ? "Hide" : "Show"; spy(); };
   $("#open-cfg").onclick = () => invoke("open_config_dir").catch((e) => toast(esc(e)));
-  $("#run-overhead").onclick = async () => {
-    try { await invoke("start_overhead_test"); toast("Measuring overhead for the next 11 minutes."); } catch (err) { toast(esc(err)); }
+  // Runs only in the game's menus: matches are recorded as usual.
+  const overheadRow = () => {
+    const c = $("#overhead-c"); if (!c) return clearInterval(state.overheadTimer);
+    const on = state.status?.overhead_test || "";
+    $("#overhead-why").textContent = on || "About 11 min in the game's menus. Pauses for your matches, which are recorded as usual.";
+    if (c.dataset.on === String(!!on)) return;
+    c.dataset.on = String(!!on);
+    c.innerHTML = `<button class="btn" id="run-overhead">${on ? "Stop measuring" : "Measure overhead"}</button>`;
+    $("#run-overhead").onclick = async () => {
+      try {
+        await invoke(on ? "stop_overhead_test" : "start_overhead_test");
+        if (state.status) state.status.overhead_test = on ? null : "Goes on in the game's menu";
+        toast(on ? "Stopped measuring." : "Measuring while you're in the game's menus. Your matches are recorded as usual.");
+      } catch (err) { toast(esc(err)); }
+      overheadRow();
+    };
   };
+  clearInterval(state.overheadTimer); state.overheadTimer = setInterval(overheadRow, 1000);
+  overheadRow();
 
   $("#kofi-full").onclick = () => invoke("open_support").catch(() => {});
   invoke("app_version").then((v) => { $$("#f-version, .sc-head .ver").forEach((e) => (e.textContent = `Version ${v}`)); }).catch(() => {});
@@ -2750,7 +2768,9 @@ var MockBackend = (() => {
   let settings = { player_name: "", quality: "low", record_audio: true, record_mic: false, mic_device: "", mic_device_name: "", mic_volume: 100, voice_highlights: true, recordings_dir: "C:\\Users\\you\\Videos\\Finals Replay", storage_cap_gb: 40, game_process: "Discovery*.exe", diagnostics: true, diagnostics_cap_gb: 3, chunk_seconds: 120, close_to_tray: true, start_with_windows: true, check_updates: true, setup_done: !new URLSearchParams(location.search).has("setup") };
   const status = { game_running: true, capturing: true, recording: true, phase: "in_match", errors: [], footage_gb: 3.4, cap_gb: 40, frames_encoded: 1000, perf: { engine: "hardware", frames: 3600, cb_avg_us: 210, cb_max_us: 1900, wait_avg_us: 0, wait_max_us: 0, queue_avg: 0.4, queue_max: 3, duplicated: 0, dropped: 0 }, engine_fallback: false, ocr_ms: 22, ocr_ok: true, player_name_missing: true, diagnostics: true, last_frame_age_ms: 30, profile_warning: null,
     live: { id: "live", started_ms: now - 9 * 60e3, mode: "World Tour", tournament: true, matches: [{ label: "Round 1", ended: true, stats: st(3, 1, 1, 0, true, 12000) }, { label: "Round 2", ended: false, stats: st(1, 0, 0, 1, false, null) }], totals: st(4, 1, 1, 1, true, 12000), recent: [[now - 60e3, "elim", "VICTIM99"], [now - 200e3, "death", "BADGUY"]] } };
-  const mockSongs = [];
+  // Dev hook: ?songs=/app/music = the songs that come with the app
+  const songsAt = new URLSearchParams(location.search).get("songs"), mockSongs = [];
+  if (songsAt) fetch(`${songsAt}/moods.json`).then((r) => r.json()).then((all) => all.forEach((m) => m.songs.forEach((f) => mockSongs.push({ path: `${songsAt}/${encodeURIComponent(f)}`, name: f.replace(/\.\w+$/, ""), mood: m.mood }))));
   const mockYt = new URLSearchParams(location.search).has("yt") ? { connected: new URLSearchParams(location.search).has("on"), test: false } : null;
   const mockClips = [["Double elim at the vault", "Monaco", s0 + 60e3, 33e3], ["Clip", "Seoul", now - 28 * 3600e3, 12e3], ["Last second steal with a very long title that has to wrap somewhere", "Kyoto 1568", now - 50 * 3600e3, 71e3], ["Named by hand", null, now - 90 * 3600e3, null]]
     .map(([title, map, at_ms, length_ms], i) => ({ title, map, at_ms, length_ms, dated: !!map, bytes: 4.18e7, path: `/devtest/recordings/chunks/c${i % 3 + 1}.webm?${i}` }));
@@ -2774,10 +2794,12 @@ var MockBackend = (() => {
         case "get_settings": return settings;
         case "save_settings": settings = args.settings; status.player_name_missing = !settings.player_name; return settings;
         case "get_status": return status;
+        case "start_overhead_test": status.overhead_test = "Measuring: recording only (no OCR) (9:12 left)"; status.overhead_measuring = true; return null;
+        case "stop_overhead_test": status.overhead_test = null; status.overhead_measuring = false; return null;
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
         case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;
-        case "app_version": return "0.9.2-dev";
+        case "app_version": return "0.10.0-dev";
         case "mic_test_start": mockMic = { volume: args.volume, t0: performance.now() }; return null;
         case "mic_test_stop": mockMic = null; return null;
         case "mic_test_volume": if (mockMic) mockMic.volume = args.volume; return null;
@@ -2828,7 +2850,7 @@ var MockBackend = (() => {
           return null;
         }
         case "list_music": return mockSongs;
-        case "add_music": { const name = decodeURIComponent(options.headers.name); if (!/\.(mp3|m4a|aac|wav|flac)$/i.test(name)) throw "That kind of file can't be used. Pick an MP3, M4A, AAC, WAV or FLAC file."; const s = { path: URL.createObjectURL(new Blob([args])), name: name.replace(/\.\w+$/, "") }; mockSongs.push(s); return s; }
+        case "add_music": { const name = decodeURIComponent(options.headers.name); if (!/\.(mp3|m4a|aac|wav|flac|ogg)$/i.test(name)) throw "That kind of file can't be used. Pick an MP3, M4A, AAC, WAV, FLAC or OGG file."; const s = { path: URL.createObjectURL(new Blob([args])), name: name.replace(/\.\w+$/, "") }; mockSongs.push(s); return s; }
         case "open_music_folder": return null;
         // Dev hook: ?noclips = an empty clips folder
         case "list_clips": return new URLSearchParams(location.search).has("noclips") ? [] : mockClips.map((c) => ({ ...c }));

@@ -19,11 +19,19 @@ const ASSIST_SLACK: i64 = 4;
 /// sat on the scoreboard while dead, so the death screen was read late).
 const LATE_PAIR_MS: i64 = 30_000;
 
+/// Confidence of an assist read while you were dead: it may be the teammate's
+/// you were watching. It counts only where the scoreboard has one to spare.
+pub const POSSIBLE_ASSIST: f32 = 0.3;
+
+fn possible_assist(e: &Event) -> bool {
+    e.kind == EventKind::Assist && e.source == Source::Popup && e.confidence <= POSSIBLE_ASSIST && !e.user_locked
+}
+
 pub fn recalibrate(m: &mut Match) {
     // Reset derived state.
     m.events.retain(|e| e.status != EventStatus::Inferred || e.user_locked);
     for e in &mut m.events {
-        if !matches!(e.status, EventStatus::Removed | EventStatus::Duplicate | EventStatus::Misread) && !(e.user_locked && e.status == EventStatus::Inferred) {
+        if (e.status == EventStatus::Misread && possible_assist(e)) || !matches!(e.status, EventStatus::Removed | EventStatus::Duplicate | EventStatus::Misread) && !(e.user_locked && e.status == EventStatus::Inferred) {
             e.status = EventStatus::Unverified;
         }
     }
@@ -147,7 +155,7 @@ pub fn recalibrate(m: &mut Match) {
                     .events
                     .iter()
                     .enumerate()
-                    .filter(|(i, e)| !used[*i] && e.kind == kind && e.t_ms > *t && e.t_ms <= *t + LATE_SLACK_MS && counts(e))
+                    .filter(|(i, e)| !used[*i] && e.kind == kind && e.t_ms > *t && e.t_ms <= *t + LATE_SLACK_MS && counts(e) && !possible_assist(e))
                     .map(|(i, _)| i)
                     .take((delta - idx.len() as i64) as usize)
                     .collect();
@@ -205,7 +213,7 @@ pub fn recalibrate(m: &mut Match) {
             .events
             .iter()
             .enumerate()
-            .filter(|(i, e)| !used[*i] && e.kind == kind && counts(e) && last_anchor.map(|(t, _)| e.t_ms > t).unwrap_or(true))
+            .filter(|(i, e)| !used[*i] && e.kind == kind && counts(e) && !possible_assist(e) && last_anchor.map(|(t, _)| e.t_ms > t).unwrap_or(true))
             .count() as i64;
         let after = after
             + if kind == EventKind::Revive {
@@ -231,6 +239,11 @@ pub fn recalibrate(m: &mut Match) {
             _ => {}
         }
         m.events.extend(inferred);
+    }
+
+    // Possible assists no scoreboard read asked for were a teammate's.
+    for e in m.events.iter_mut().filter(|e| possible_assist(e) && matches!(e.status, EventStatus::Unverified | EventStatus::Disputed)) {
+        e.status = EventStatus::Misread;
     }
 
     // With every read in: a "missed" marker followed shortly by a surplus
@@ -289,6 +302,26 @@ mod tests {
         recalibrate(&mut m);
         assert_eq!((m.stats.elims, m.stats.deaths), (1, 1));
         assert!(!m.stats.calibrated);
+    }
+
+    #[test]
+    fn an_assist_while_dead_counts_only_if_the_scoreboard_has_it() {
+        let assist = |id: u32, t: i64, conf: f32| Event { source: Source::Popup, ..ev(id, t, EventKind::Assist, conf) };
+        let board = |t: i64, a: i64| ScoreSnapshot { row: ScoreRow { assists: Some(a), ..sb(t, 0, 0).row }, ..sb(t, 0, 0) };
+        let events = || vec![assist(1, 10_000, 0.6), assist(2, 20_000, POSSIBLE_ASSIST), assist(3, 90_000, POSSIBLE_ASSIST)];
+        let run = |boards: Vec<ScoreSnapshot>| {
+            let mut m = mk(events(), boards);
+            recalibrate(&mut m);
+            let first = m.clone();
+            recalibrate(&mut m);
+            let status = |m: &Match| m.events.iter().map(|e| e.status).collect::<Vec<_>>();
+            assert_eq!((status(&first), first.stats.assists), (status(&m), m.stats.assists), "the same again");
+            (status(&m), m.stats.assists)
+        };
+        use EventStatus::*;
+        assert_eq!(run(vec![board(60_000, 2)]), (vec![Confirmed, Confirmed, Misread], 2));
+        assert_eq!(run(vec![board(60_000, 1)]), (vec![Confirmed, Misread, Misread], 1));
+        assert_eq!(run(vec![]), (vec![Unverified, Misread, Misread], 1));
     }
 
     #[test]

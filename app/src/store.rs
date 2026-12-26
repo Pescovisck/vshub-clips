@@ -495,7 +495,16 @@ impl Store {
                 let _ = fs::create_dir_all(&dir);
                 let _ = fs::copy(self.session_path(&s.id), &backup);
             }
-            s.recompute();
+            // One report the new logic can't take must not stop the others, or
+            // the app from opening: it stays as it was.
+            let mut new = s.clone();
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| new.recompute())) {
+                Ok(()) => *s = new,
+                Err(_) => {
+                    log::error!("report {} couldn't be rebuilt: left as it was", s.id);
+                    continue;
+                }
+            }
             s.logic = LOGIC_VERSION;
             changed.push(s.id.clone());
         }
