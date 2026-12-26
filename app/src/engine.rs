@@ -9,12 +9,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use parking_lot::Mutex;
 use serde::Serialize;
-use windows_capture::capture::{CaptureControl, GraphicsCaptureApiHandler};
-use windows_capture::settings::{
-    ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings, MinimumUpdateIntervalSettings,
-    SecondaryWindowSettings, Settings as CapSettings,
-};
-use windows_capture::window::Window;
+use windows_capture::capture::CaptureControl;
 
 use crate::audio::{self, AudioPacket};
 use crate::capture::{Capture, CaptureEvent, OcrFrame, RecordConfig, Shared};
@@ -79,6 +74,9 @@ pub struct Status {
     pub engine_setting: crate::settings::CaptureEngine,
     /// True when the Hardware engine is selected but fell back to Standard.
     pub engine_fallback: bool,
+    /// Matches that just ended are still being gone over: their reports can
+    /// change.
+    pub tidying: bool,
 }
 
 /// Process checks (one a second) that must miss the game in a row before it
@@ -599,19 +597,7 @@ impl Engine {
     }
 
     fn start_capture(&mut self, hwnd: windows::Win32::Foundation::HWND) -> anyhow::Result<CaptureRun> {
-        let fps = self.shared.config.lock().preset.fps.max(1);
-        let interval = Duration::from_micros((1_000_000 / fps as u64) * 9 / 10);
-        let cs = CapSettings::new(
-            Window::from_raw_hwnd(hwnd.0),
-            CursorCaptureSettings::WithoutCursor,
-            DrawBorderSettings::WithoutBorder,
-            SecondaryWindowSettings::Default,
-            MinimumUpdateIntervalSettings::Custom(interval),
-            DirtyRegionSettings::Default,
-            ColorFormat::Bgra8,
-            self.shared.clone(),
-        );
-        let control = Capture::start_free_threaded(cs).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let control = crate::capture::start(hwnd, self.shared.clone())?;
         let audio_stop = Arc::new(AtomicBool::new(false));
         let audio_thread = Some(audio::spawn(self.audio_tx.clone(), audio_stop.clone(), self.mic.clone(), Some(self.ears.clone())));
         log::info!("capture started");
@@ -1110,6 +1096,7 @@ impl Engine {
             perf: self.shared.perf(),
             engine_setting: self.settings.capture_engine,
             engine_fallback: self.settings.capture_engine == crate::settings::CaptureEngine::Hardware && self.shared.hw_disabled.load(Ordering::Relaxed),
+            tidying: !self.post_queue.is_empty() || (self.post_busy.load(Ordering::Relaxed) && !self.rewatching),
         };
         *self.status_out.lock() = Some(st.clone());
         (self.on_event)(EngineEvent::Status(st));

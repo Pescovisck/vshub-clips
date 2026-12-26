@@ -2290,6 +2290,11 @@ fn known_mode(s: &str) -> Option<(&'static str, bool)> {
     MODES.iter().find(|m| mode_key(m.0) == k).map(|m| (m.1, m.2))
 }
 
+/// One of the game's own modes, by its stored name.
+pub(crate) fn is_known_mode(name: &str) -> bool {
+    MODES.iter().any(|m| m.1 == name)
+}
+
 /// Mode names with OCR spacing normalised ("QUICKCASH" -> "Quick Cash").
 fn canonical_mode(s: &str) -> String {
     known_mode(s).map(|m| m.0.to_string()).unwrap_or_else(|| title_case(s))

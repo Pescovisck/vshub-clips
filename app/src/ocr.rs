@@ -25,13 +25,19 @@ thread_local! {
 /// tuned on (menus where a 16:9 1080p frame has them). HUD regions read after
 /// this on the same thread follow the HUD's own layout.
 pub fn prepare(raw: &std::sync::Arc<Image>, layout: &crate::layout::HudLayout) -> std::sync::Arc<Image> {
+    prepare_part(raw, layout, [0.0, 0.0, 1.0, 1.0])
+}
+
+/// `prepare` for reading only `part` of the frame (left, top, right and
+/// bottom, as fractions): the rest is left black.
+pub fn prepare_part(raw: &std::sync::Arc<Image>, layout: &crate::layout::HudLayout, part: [f32; 4]) -> std::sync::Arc<Image> {
     let l = crate::layout::for_frame(*layout, raw.width, raw.height);
     let g = crate::layout::Geometry::new(&l, raw.width, raw.height);
     if g.is_reference() && raw.width == REF_W && raw.height == REF_H {
         clear_prepared();
         return raw.clone();
     }
-    let canon = std::sync::Arc::new(raw.resample(g.rect([0.0, 0.0, 1.0, 1.0], None), REF_W, REF_H, false));
+    let canon = std::sync::Arc::new(raw.resample_part(g.rect([0.0, 0.0, 1.0, 1.0], None), REF_W, REF_H, false, part));
     RAW.with(|r| *r.borrow_mut() = Some((raw.clone(), g, canon.bgra.as_ptr() as usize)));
     canon
 }
@@ -142,6 +148,12 @@ impl Image {
     /// to `ow` x `oh`: averaged when shrinking, bilinear otherwise.
     /// `contrast`: the same mild stretch as `crop_scaled`.
     pub fn resample(&self, rect: [f32; 4], ow: u32, oh: u32, contrast: bool) -> Image {
+        self.resample_part(rect, ow, oh, contrast, [0.0, 0.0, 1.0, 1.0])
+    }
+
+    /// `resample`, but only `part` of the result is drawn (left, top, right
+    /// and bottom, as fractions of it); the rest is black.
+    pub fn resample_part(&self, rect: [f32; 4], ow: u32, oh: u32, contrast: bool, part: [f32; 4]) -> Image {
         let (fw, fh) = (self.width as f32, self.height as f32);
         let (ow, oh) = (ow.max(1), oh.max(1));
         let sx = rect[2] * fw / ow as f32;
@@ -150,39 +162,78 @@ impl Image {
         let stride = self.width as usize * 4;
         let src = &self.bgra;
         let (wm, hm) = (self.width as i64 - 1, self.height as i64 - 1);
-        let at = |x: i64, y: i64, c: usize| src[y.clamp(0, hm) as usize * stride + x.clamp(0, wm) as usize * 4 + c] as f32;
         let mut out = vec![0u8; (ow * oh * 4) as usize];
-        // Source pixels per output pixel, for averaging.
-        let (nx, ny) = (sx.floor().max(1.0) as i64, sy.floor().max(1.0) as i64);
-        let shrink = sx > 1.5 || sy > 1.5;
-        for oy in 0..oh {
-            let cy = y0 + (oy as f32 + 0.5) * sy;
-            for ox in 0..ow {
-                let cx = x0 + (ox as f32 + 0.5) * sx;
-                let o = ((oy * ow + ox) * 4) as usize;
-                for c in 0..3 {
-                    let v = if shrink {
-                        let (xa, ya) = ((cx - nx as f32 / 2.0).round() as i64, (cy - ny as f32 / 2.0).round() as i64);
+        let to = |v: f32| (if contrast { (v - 128.0) * 1.15 + 128.0 } else { v }).clamp(0.0, 255.0) as u8;
+        let cols = (part[0] * ow as f32) as usize..((part[2] * ow as f32).ceil() as usize).min(ow as usize);
+        let rows = (part[1] * oh as f32) as u32..((part[3] * oh as f32).ceil() as u32).min(oh);
+        if sx > 1.5 || sy > 1.5 {
+            // Source pixels per output pixel, averaged.
+            let (nx, ny) = (sx.floor().max(1.0) as i64, sy.floor().max(1.0) as i64);
+            let at = |x: i64, y: i64, c: usize| src[y.clamp(0, hm) as usize * stride + x.clamp(0, wm) as usize * 4 + c] as f32;
+            for oy in rows {
+                let cy = y0 + (oy as f32 + 0.5) * sy;
+                let ya = (cy - ny as f32 / 2.0).round() as i64;
+                for ox in cols.clone() {
+                    let cx = x0 + (ox as f32 + 0.5) * sx;
+                    let xa = (cx - nx as f32 / 2.0).round() as i64;
+                    let o = (oy as usize * ow as usize + ox) * 4;
+                    for c in 0..3 {
                         let mut sum = 0.0;
                         for y in ya..ya + ny {
                             for x in xa..xa + nx {
                                 sum += at(x, y, c);
                             }
                         }
-                        sum / (nx * ny) as f32
-                    } else {
-                        let (px, py) = (cx - 0.5, cy - 0.5);
-                        let (xa, ya) = (px.floor(), py.floor());
-                        let (fx, fy) = (px - xa, py - ya);
-                        let (xa, ya) = (xa as i64, ya as i64);
-                        let top = at(xa, ya, c) * (1.0 - fx) + at(xa + 1, ya, c) * fx;
-                        let bot = at(xa, ya + 1, c) * (1.0 - fx) + at(xa + 1, ya + 1, c) * fx;
-                        top * (1.0 - fy) + bot * fy
-                    };
-                    let v = if contrast { (v - 128.0) * 1.15 + 128.0 } else { v };
-                    out[o + c] = v.clamp(0.0, 255.0) as u8;
+                        out[o + c] = to(sum / (nx * ny) as f32);
+                    }
+                    out[o + 3] = 255;
                 }
-                out[o + 3] = 255;
+            }
+            return Image { width: ow, height: oh, bgra: out };
+        }
+        // Where each column is in the source: the two pixels and how far
+        // towards the second.
+        let across: Vec<(usize, usize, f32)> = cols
+            .clone()
+            .map(|ox| {
+                let px = x0 + (ox as f32 + 0.5) * sx - 0.5;
+                let xa = px.floor();
+                ((xa as i64).clamp(0, wm) as usize * 4, (xa as i64 + 1).clamp(0, wm) as usize * 4, px - xa)
+            })
+            .collect();
+        let line = |y: i64, to: &mut Vec<[f32; 3]>| {
+            let row = &src[y.clamp(0, hm) as usize * stride..][..stride];
+            to.clear();
+            to.extend(across.iter().map(|&(a, b, f)| {
+                let (p, q) = (&row[a..a + 3], &row[b..b + 3]);
+                [0, 1, 2].map(|c| p[c] as f32 * (1.0 - f) + q[c] as f32 * f)
+            }));
+        };
+        // The source rows above and below, kept while they're still the ones.
+        let (mut top, mut bot): (Vec<[f32; 3]>, Vec<[f32; 3]>) = (Vec::new(), Vec::new());
+        let (mut top_y, mut bot_y) = (i64::MIN, i64::MIN);
+        for oy in rows {
+            let py = y0 + (oy as f32 + 0.5) * sy - 0.5;
+            let ya = py.floor();
+            let (f, ya) = (py - ya, ya as i64);
+            if bot_y == ya {
+                std::mem::swap(&mut top, &mut bot);
+                std::mem::swap(&mut top_y, &mut bot_y);
+            }
+            if top_y != ya {
+                line(ya, &mut top);
+                top_y = ya;
+            }
+            if bot_y != ya + 1 {
+                line(ya + 1, &mut bot);
+                bot_y = ya + 1;
+            }
+            let o = oy as usize * ow as usize * 4;
+            for ((d, a), b) in out[o + cols.start * 4..o + cols.end * 4].chunks_exact_mut(4).zip(&top).zip(&bot) {
+                for c in 0..3 {
+                    d[c] = to(a[c] * (1.0 - f) + b[c] * f);
+                }
+                d[3] = 255;
             }
         }
         Image { width: ow, height: oh, bgra: out }
@@ -410,8 +461,16 @@ pub fn recognize_region(ocr: &Ocr, prof: &crate::hud::HudProfile, name: &str, r:
 /// feed's rows.
 pub fn observe(ocr: &Ocr, prof: &crate::hud::HudProfile, name: &str, r: &crate::hud::RegionDef, img: &Image, t_ms: i64) -> Result<crate::types::Observation> {
     let lines = recognize_region(ocr, prof, name, r, img)?;
-    let icons = if name == "killfeed" { crate::weapon::read_icons(img, r.rect, r.scale, &lines) } else { Vec::new() };
+    let icons = if name == "killfeed" { crate::weapon::read_icons(img, r.rect, crate::weapon::ICON_LEFT, &lines) } else { Vec::new() };
     Ok(crate::types::Observation { t_ms, region: name.to_string(), lines, icons })
+}
+
+/// The kill feed of a video as an observation; `img` has it straightened
+/// where it was drawn at an angle.
+pub fn observe_feed(ocr: &Ocr, prof: &crate::hud::HudProfile, r: &crate::hud::RegionDef, img: &Image, t_ms: i64, feed: crate::oldfeed::Feed) -> Result<crate::types::Observation> {
+    let lines = recognize_region(ocr, prof, "killfeed", r, img)?;
+    let icons = crate::weapon::read_icons(img, r.rect, feed.icon_left(), &lines);
+    Ok(crate::types::Observation { t_ms, region: "killfeed".into(), lines, icons })
 }
 
 /// Regions in OCR order: the scoreboard helper crops first, so a frame's
@@ -493,6 +552,12 @@ impl Ocr {
             .or_else(|_| OcrEngine::TryCreateFromUserProfileLanguages())
             .context("No Windows OCR language available. Install the English language pack (Settings > Time & language).")?;
         Ok(Self { engine })
+    }
+
+    /// Windows can read English, which is what the game's screens are read in.
+    /// Without it, `new` falls back to a language it does have.
+    pub fn has_english() -> bool {
+        Language::CreateLanguage(&HSTRING::from("en-US")).and_then(|l| OcrEngine::IsLanguageSupported(&l)).unwrap_or(false)
     }
 
     /// OCR `img`, which is a crop of the full frame at `rect` scaled by `scale`.
@@ -1139,6 +1204,67 @@ mod layout_tests {
     }
 
     /// A 1440p 16:9 frame is the reference, shrunk.
+    /// The plain way to do it, to compare with.
+        fn slowly(img: &Image, rect: [f32; 4], ow: u32, oh: u32, contrast: bool) -> Image {
+        let (fw, fh) = (img.width as f32, img.height as f32);
+        let (ow, oh) = (ow.max(1), oh.max(1));
+        let sx = rect[2] * fw / ow as f32;
+        let sy = rect[3] * fh / oh as f32;
+        let (x0, y0) = (rect[0] * fw, rect[1] * fh);
+        let stride = img.width as usize * 4;
+        let src = &img.bgra;
+        let (wm, hm) = (img.width as i64 - 1, img.height as i64 - 1);
+        let at = |x: i64, y: i64, c: usize| src[y.clamp(0, hm) as usize * stride + x.clamp(0, wm) as usize * 4 + c] as f32;
+        let mut out = vec![0u8; (ow * oh * 4) as usize];
+        // Source pixels per output pixel, for averaging.
+        let (nx, ny) = (sx.floor().max(1.0) as i64, sy.floor().max(1.0) as i64);
+        let shrink = sx > 1.5 || sy > 1.5;
+        for oy in 0..oh {
+            let cy = y0 + (oy as f32 + 0.5) * sy;
+            for ox in 0..ow {
+                let cx = x0 + (ox as f32 + 0.5) * sx;
+                let o = ((oy * ow + ox) * 4) as usize;
+                for c in 0..3 {
+                    let v = if shrink {
+                        let (xa, ya) = ((cx - nx as f32 / 2.0).round() as i64, (cy - ny as f32 / 2.0).round() as i64);
+                        let mut sum = 0.0;
+                        for y in ya..ya + ny {
+                            for x in xa..xa + nx {
+                                sum += at(x, y, c);
+                            }
+                        }
+                        sum / (nx * ny) as f32
+                    } else {
+                        let (px, py) = (cx - 0.5, cy - 0.5);
+                        let (xa, ya) = (px.floor(), py.floor());
+                        let (fx, fy) = (px - xa, py - ya);
+                        let (xa, ya) = (xa as i64, ya as i64);
+                        let top = at(xa, ya, c) * (1.0 - fx) + at(xa + 1, ya, c) * fx;
+                        let bot = at(xa, ya + 1, c) * (1.0 - fx) + at(xa + 1, ya + 1, c) * fx;
+                        top * (1.0 - fy) + bot * fy
+                    };
+                    let v = if contrast { (v - 128.0) * 1.15 + 128.0 } else { v };
+                    out[o + c] = v.clamp(0.0, 255.0) as u8;
+                }
+                out[o + 3] = 255;
+            }
+        }
+        Image { width: ow, height: oh, bgra: out }
+    }
+
+    #[test]
+    fn resampling_fast_gives_the_same_picture() {
+        let (w, h) = (257u32, 143u32);
+        let img = Image { width: w, height: h, bgra: (0..w * h * 4).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect() };
+        for (rect, ow, oh, contrast) in [([0.0, 0.0, 1.0, 1.0], 193, 107, false), ([0.62, -0.02, 0.4, 0.2], 300, 90, true), ([0.1, 0.1, 0.3, 0.3], 77, 43, true), ([0.0, 0.0, 1.0, 1.0], 100, 60, false)] {
+            let (a, b) = (img.resample(rect, ow, oh, contrast), slowly(&img, rect, ow, oh, contrast));
+            assert!(a.bgra == b.bgra, "{rect:?} {ow}x{oh}");
+            let p = img.resample_part(rect, ow, oh, contrast, [0.5, 0.25, 1.0, 0.75]);
+            let at = |i: &Image, x: u32, y: u32| i.bgra[((y * ow + x) * 4) as usize..][..4].to_vec();
+            assert_eq!((at(&p, ow - 1, oh / 2), at(&p, 0, 0)), (at(&b, ow - 1, oh / 2), vec![0; 4]));
+        }
+    }
+
     #[test]
     fn a_1440p_frame_shrinks_to_the_reference() {
         let r = [0.3, 0.3, 0.2, 0.1];

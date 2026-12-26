@@ -29,9 +29,9 @@
 //!
 //! Pure logic (testable without the game): `types`, `hud`, `text`, `detector`,
 //! `session`, `calibrate`, `lobby`, `ranked`, `settings`, `store`,
-//! `audio_mix`, `clip`, `costs`, `highlights`, `idents`, `music`, `voice`, `youtube`.
-//! Windows plumbing: `clock`, `ocr`, `encoder`, `audio`, `mic`, `ears`, `capture`, `game`,
-//! `diagnostics`, `engine`, `explorer`.
+//! `audio_mix`, `clip`, `costs`, `highlights`, `idents`, `leaderboard`, `music`, `voice`, `youtube`.
+//! Windows plumbing: `clipboard`, `clock`, `ocr`, `encoder`, `audio`, `mic`, `ears`, `capture`, `check`,
+//! `game`, `diagnostics`, `engine`, `explorer`, `import`, `share`, `vod`.
 
 pub mod align;
 pub mod audio;
@@ -40,7 +40,9 @@ pub mod autostart;
 pub mod browser;
 pub mod calibrate;
 pub mod capture;
+pub mod check;
 pub mod clip;
+pub mod clipboard;
 pub mod clips;
 pub mod clock;
 pub mod company;
@@ -60,7 +62,9 @@ pub mod highlights;
 pub mod hud;
 pub mod icons;
 pub mod idents;
+pub mod import;
 pub mod layout;
+pub mod leaderboard;
 pub mod lobby;
 pub mod mic;
 pub mod mic_test;
@@ -68,7 +72,9 @@ pub mod logging;
 pub mod mp4info;
 pub mod music;
 pub mod ocr;
+pub mod oldfeed;
 pub mod overhead;
+pub mod ownrows;
 pub mod postmatch;
 pub mod ranked;
 pub mod render;
@@ -76,6 +82,7 @@ pub mod scene;
 pub mod rewatch;
 pub mod session;
 pub mod settings;
+pub mod share;
 pub mod sink_tap;
 pub mod store;
 pub mod taught;
@@ -85,6 +92,7 @@ pub mod types;
 pub mod updates;
 pub mod vault;
 pub mod video;
+pub mod vod;
 pub mod voice;
 pub mod weapon;
 pub mod youtube;

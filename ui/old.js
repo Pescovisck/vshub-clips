@@ -1,0 +1,153 @@
+"use strict";
+// Old recordings on the Highlights page: folders of videos made before this
+// app. They're read in the background, and their moments go into a reel like
+// any other. The videos themselves are never changed, moved or deleted.
+
+const WEAPON_VIDEO_MS = 10 * 60e3;
+// Elims on their own only matter in a video about their weapon.
+const SOLO_SCORE = 5;
+
+// A match in an old video, as if it were one of the player's list.
+const oldMatches = (view) => (view?.videos || []).flatMap((v) => v.found.map((f) => ({ ...f, ended_ms: f.started_ms, old: true, file: v.name, group: v.group })));
+async function loadOld() { try { state.old = await invoke("old_recordings"); } catch (e) { state.old = null; toast(esc(e)); } }
+
+const sourcePicker = () => `<div class="ed-seg hl-from" role="group" aria-label="Where the moments are from">${[["", "Your matches"], ["old", "Old recordings"]].map(([k, t]) => `<button data-from="${k}" aria-pressed="${(state.hlFrom || "") === k}">${t}</button>`).join("")}</div>`;
+function wireSource(el) {
+  $$("[data-from]", el).forEach((b) => (b.onclick = async () => {
+    if ((state.hlFrom || "") === b.dataset.from) return;
+    state.hlFrom = b.dataset.from;
+    if (state.hlFrom && !state.old) await loadOld();
+    paintMoments(); $(`[data-from="${state.hlFrom}"]`)?.focus();
+  }));
+}
+
+async function addOldFolder() {
+  let n; try { n = await invoke("add_old_folder"); } catch (e) { toast(esc(e), 8000); return; }
+  if (n == null) return;
+  await loadOld(); paintMoments();
+  toast(n ? `${plural(n, "video")} added.` : "There's nothing new in that folder.");
+}
+
+// Below the title: the folders, and how far the reading is.
+function oldStatus() {
+  const { now, videos, folders } = state.old, read = videos.filter((v) => v.state !== "waiting").length, bad = videos.filter((v) => v.state === "failed");
+  const file = now.id && videos.find((v) => v.id === now.id)?.name;
+  const why = { paused: "Paused.", game: "Waiting for THE FINALS to close.", viewer: "Finals Replay is recording, so this app can't read them now. Close it and start VSHUB Clips again." }[now.held];
+  const left = now.waiting, line = !left ? `All ${plural(videos.length, "video")} read.` : why || (state.settings?.player_name ? (now.at_once > 1 ? `Reading ${now.at_once} at once.` : file ? `Reading ${file}` : "Starting soon.") : "Set your in-game name in Settings first.");
+  return `<section class="old-s" aria-label="Old recordings">
+    <div class="old-l"><div class="old-t"><b>${left ? `${read} of ${videos.length} videos read` : line}</b>${left ? `<span class="sub">${esc(line)}</span>` : ""}</div>
+      ${left && now.held !== "viewer" ? `<button class="btn small" id="old-pause">${state.old.paused ? `${ico("play")}Continue` : `${ico("pause")}Pause`}</button>` : ""}
+      <button class="btn small" id="old-add">${ico("plus")}Add a folder</button></div>
+    ${left ? `<div class="meter"><div style="width:${(((read + (now.id ? now.progress : 0)) / Math.max(1, videos.length)) * 100).toFixed(1)}%"></div></div>` : ""}
+    ${state.oldNew ? `<div class="old-new"><button class="btn small primary" id="old-new">${ico("sparkles")}Show what was found since</button></div>` : ""}
+    <details${state.oldOpen ? " open" : ""}><summary>${plural(folders.length, "folder")}${bad.length ? `, ${plural(bad.length, "video")} couldn't be read` : ""}</summary>
+      ${folders.map((f, i) => `<div class="old-f"><span title="${esc(f)}">${esc(f)}</span><button class="btn small" data-off="${i}" title="The videos stay where they are">${ico("x")}Take off the list</button></div>`).join("")}
+      ${bad.map((v) => `<p class="sub">${esc(v.name)}: ${esc(v.error || "it can't be opened")}</p>`).join("")}
+      <form class="old-n" id="old-names"><label for="old-n">Other names you've played under</label><div><input id="old-n" type="text" value="${esc((state.old.names || []).join(", "))}" placeholder="Separate them with commas" autocomplete="off" spellcheck="false"/><button class="btn small">${ico("check")}Save</button></div><span class="sub">For videos from before you changed your name in the game. Your elims under any of them count as yours.</span></form>
+      <p class="sub">Your videos are only read. This app never changes, moves or deletes them.</p></details></section>`;
+}
+function wireOldStatus() {
+  const box = $("#old-status"); if (!box) return;
+  // It's drawn again as the reading goes on: what's being typed stays.
+  const typed = $("#old-n"), draft = typed && typed.value !== typed.defaultValue ? typed.value : null, at = typed && document.activeElement === typed ? [typed.selectionStart, typed.selectionEnd] : null;
+  box.innerHTML = oldStatus();
+  if (draft != null) $("#old-n").value = draft;
+  if (at) { $("#old-n").focus(); $("#old-n").setSelectionRange(...at); }
+  $("#old-add").onclick = addOldFolder;
+  if ($("#old-pause")) $("#old-pause").onclick = async () => { try { state.old = await invoke("pause_old", { on: !state.old.paused }); } catch (e) { toast(esc(e)); } wireOldStatus(); $("#old-pause")?.focus(); };
+  if ($("#old-new")) $("#old-new").onclick = async () => { state.oldNew = false; await loadOld(); paintMoments(true); };
+  $("details", box).ontoggle = (e) => { state.oldOpen = e.target.open; };
+  $("#old-names").onsubmit = async (e) => {
+    e.preventDefault();
+    const names = $("#old-n").value.split(","), before = state.old.now.waiting;
+    try { state.old = await invoke("set_old_names", { names }); } catch (x) { toast(esc(x)); return; }
+    const n = state.old.now.waiting - before;
+    $("#old-n").value = $("#old-n").defaultValue;
+    paintMoments(); toast(n > 0 ? `Saved. Checking ${plural(n, "video")} for that name.` : "Saved.");
+  };
+  $$("[data-off]", box).forEach((b) => (b.onclick = async () => {
+    try { state.old = await invoke("remove_old_folder", { folder: state.old.folders[+b.dataset.off] }); } catch (e) { toast(esc(e)); return; }
+    paintMoments(); toast("Folder taken off the list. Its videos are still where they were.");
+  }));
+}
+// How the reading goes, told by the app.
+function oldNow(now) {
+  const o = state.old; if (!o) return;
+  const next = now.waiting !== o.now.waiting, first = !momentsOf(oldMatches(o)).length;
+  o.now = now;
+  if (state.hlFrom !== "old" || !$("#old-status")) { if (next) state.old = null; return; }
+  if (!next) { wireOldStatus(); return; }
+  // Cards someone is looking at stay put until they ask for more.
+  invoke("old_recordings").then((v) => {
+    if (!$("#old-status")) return;
+    if (first) { state.old = v; paintMoments(); } else { o.now = v.now; o.videos.forEach((x) => { const y = v.videos.find((z) => z.id === x.id); if (y) { x.state = y.state; x.error = y.error; } }); state.oldNew = true; wireOldStatus(); }
+  }).catch(() => {});
+}
+
+// The elims in a moment, and how many of them the app isn't sure of.
+const elimsIn = (s, from, to) => (s.elims || []).filter((e) => e.at_ms >= from && e.at_ms <= to);
+function oldDoubt(m) {
+  const n = m.s.old ? elimsIn(m.s, m.from_ms, m.to_ms).filter((e) => !e.sure).length : 0;
+  return n ? [`${plural(n, "elim")} to check`] : [];
+}
+// Beside a moment being watched: its elims, to say which are right. `now` tells
+// where the video is, `go` plays it from somewhere.
+function oldElims(m, item, now, go) {
+  const box = $("#cn-elims"), dlg = $("#clip-now");
+  const draw = () => {
+    const s = oldMatches(state.old).find((x) => x.id === m.s.id) || m.s, list = elimsIn(s, item.from, item.to), left = list.filter((e) => !e.gone).length;
+    box.innerHTML = `<h3>${left ? plural(left, "elim") : "No elims"}</h3>
+      ${list.map((e, i) => `<div class="cn-el${e.gone ? " gone" : ""}"><button class="cn-go" data-go="${i}" title="Play it">${clock(e.at_ms - item.from)}</button><span>${esc(e.weapon || "Unknown weapon")}${e.sure ? "" : `<small>Is this an elim?</small>`}</span>
+        ${e.gone ? `<button class="btn small" data-fix="${i}" data-real="">${ico("undo-2")}Put back</button>` : `${e.sure ? "" : `<button class="btn small" data-fix="${i}" data-real="1" >Yes</button>`}<button class="btn small" data-fix="${i}" data-real="0" ${e.sure ? `aria-label="Not an elim" title="Not an elim">${ico("x")}` : ">No"}</button>`}</div>`).join("")}
+      <button class="btn small" id="cn-more" title="Stop the video where it happens first">${ico("plus")}Add an elim here</button>`;
+    $$("[data-go]", box).forEach((b) => (b.onclick = () => go(Math.max(item.from, list[+b.dataset.go].at_ms - 2000))));
+    $$("[data-fix]", box).forEach((b) => (b.onclick = () => say(list[+b.dataset.fix].at_ms, { 1: true, 0: false }[b.dataset.real] ?? null)));
+    $("#cn-more").onclick = () => say(Math.round(now()), true);
+  };
+  const say = async (at_ms, real) => {
+    try { state.old = await invoke("fix_old_elim", { id: m.s.id, atMs: at_ms, real }); } catch (e) { toast(esc(e)); return; }
+    if (!$("#cn-elims")) return;
+    draw(); $("#cn-more").focus();
+    const s = oldMatches(state.old).find((x) => x.id === m.s.id), is = s && momentsOf([s]).filter((x) => x.from_ms < item.to && x.to_ms > item.from).sort((a, b) => b.score - a.score)[0];
+    if (is) { $(".cn-b h2", dlg).textContent = momentName(is); $(".cn-b p", dlg).firstChild.data = `${momentWhy(is)}.`; }
+    // The cards behind it change once it's closed.
+    dlg.onclose = () => { dlg.onclose = null; if (state.hlFrom === "old" && $("#old-status")) paintMoments.again?.(); };
+  };
+  draw();
+}
+
+// The best moments with a weapon, up to about ten minutes, in the order they
+// happened.
+function weaponReel(list, weapon) {
+  let ms = 0;
+  const items = momentsOf(list).sort((a, b) => b.score - a.score).filter((m) => ms + momentMs(m) <= WEAPON_VIDEO_MS && (ms += momentMs(m))).sort((a, b) => a.from_ms - b.from_ms).map(momentItem);
+  setReel(items, getReel().items.length ? `Your reel now has the best with ${weapon}.` : "", { title: `Best of ${weapon}` });
+}
+
+function paintOld(el, all) {
+  const o = state.old, head = (more = "") => `<div class="clips-h"><div><h1>Highlights</h1><p>Click the ones you want in your reel, pick a layout and create the video.</p></div>${more}</div>${sourcePicker()}`;
+  if (!o || !o.folders.length) {
+    el.innerHTML = `${head()}<section class="old-e"><h2>Use videos you already have</h2><p>Add a folder of THE FINALS recordings. The app finds your elims, team wipes and wins in them, and which weapon each one was with. It works in the background while the game is closed.</p><p>The videos stay where they are. This app never changes, moves or deletes them.</p><button class="btn primary" id="old-add">${ico("folder-open")}Add a folder</button></section>`;
+    wireSource(el); $("#old-add").onclick = addOldFolder; return;
+  }
+  const every = oldMatches(o), time = new Map();
+  for (const m of momentsOf(every)) for (const w of new Set((m.weapons || []).filter(Boolean))) time.set(w, (time.get(w) || 0) + momentMs(m));
+  const arms = [...time].sort((a, b) => b[1] - a[1]);
+  if (!time.has(state.oldArm)) state.oldArm = "";
+  const arm = state.oldArm, list = arm ? withWeapon(every, arm) : every.map((s) => ({ ...s, moments: s.moments.filter((m) => m.score > SOLO_SCORE) }));
+  const groups = [...Map.groupBy(list.filter((s) => s.moments.length), (s) => s.group)].sort((a, b) => a[0].localeCompare(b[0]));
+  const shown = groups.slice(0, all ? groups.length : 4);
+  el.innerHTML = head(arms.length ? `<select id="old-arm" aria-label="Weapon"><option value="">Every weapon</option>${arms.map(([w, ms]) => `<option value="${esc(w)}" ${w === arm ? "selected" : ""}>${esc(w)}, ${clock(ms)}</option>`).join("")}</select>` : "")
+    + `<div id="old-status"></div>`
+    + (arm ? `<div class="old-w"><button class="btn primary" id="old-reel">${ico("sparkles")}Make a video with ${esc(arm)}</button><span class="sub">Puts the best ${clock(Math.min(WEAPON_VIDEO_MS, time.get(arm)))} in your reel, up to ten minutes. Pick the wide layout for a normal YouTube video.</span></div>` : "")
+    + shown.map(([g, l], i) => `<section class="night" data-g="${i}"><div class="night-h"><h2>${esc(g)}</h2><span class="sub">${plural(momentsOf(l).length, "moment")}</span>${bestOf(l).length > 1 ? `<button class="btn small" data-best="${i}">${ico("sparkles")}Pick the best ${bestOf(l).length}</button>` : ""}</div><div class="clip-grid"></div></section>`).join("")
+    + (groups.length > shown.length ? `<div class="row more"><button class="btn" id="mo-more">${ico("chevron-down")}Show ${plural(groups.length - shown.length, "more folder")}</button></div>` : "");
+  wireSource(el); wireOldStatus();
+  shown.forEach(([g, l], i) => {
+    momentGrid($(`[data-g="${i}"] .clip-grid`, el), momentsOf(l).sort((a, b) => b.score - a.score));
+    const best = $(`[data-best="${i}"]`, el); if (best) best.onclick = () => openReelOf(l, `Best of ${g}`);
+  });
+  if ($("#old-arm")) $("#old-arm").onchange = (e) => { state.oldArm = e.target.value; paintMoments(all); $("#old-arm")?.focus(); };
+  if ($("#old-reel")) $("#old-reel").onclick = () => weaponReel(list, arm);
+  if ($("#mo-more")) $("#mo-more").onclick = () => paintMoments(true);
+}

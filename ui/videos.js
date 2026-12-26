@@ -4,8 +4,10 @@
 // it) is remembered here, by its name.
 
 // ------------------------------------------------------------- what's known about them
-// By file name: { made: "clip" | "reel", maps, weapons, from, posted }. `from` is
-// the reel as it was, to open it again; `posted` is when you said so.
+// By file name: { made: "clip" | "reel", maps, weapons, from, posted, yt, night }. `from`
+// is the reel as it was, to open it again; `posted` is when you said so, and `yt`
+// is { at, id } once the app published it (see ytOf). `night` is the
+// matches a reel of the night is from: the first and last one's start.
 const VIDEOS_KEY = "vs.videos", VIDEOS_FROM = 60; // how many keep their reel: matches don't keep their footage forever either
 const videoNotes = () => (state.videoNotes ||= kept(VIDEOS_KEY));
 function keepVideos() {
@@ -32,9 +34,10 @@ function videoMoved(path, to) {
   for (const x of Object.values(all)) if (x.from) x.from.items = itemsMoved(x.from.items, path, to);
   keepVideos();
 }
-function setPosted(path, on) {
+function setPosted(path, on, yt = null) {
   const all = videoNotes(), v = (all[clipName(path)] ||= {});
   if (on) v.posted = Date.now(); else delete v.posted;
+  if (yt) v.yt = yt;
   keepVideos(); paintVideos();
 }
 const SHAPE_ICONS = { tall: "rectangle-vertical", wide: "rectangle-horizontal", other: "square" };
@@ -104,7 +107,7 @@ function paintVideos() {
   grid.classList.toggle("tall", now.shape === "tall");
   grid.innerHTML = shown.map(({ c, f }) => {
     const w = when(c.made_ms), item = clipItem(c), where = f.maps.length > 1 ? plural(f.maps.length, "map") : f.maps.length ? mapLook(f.maps[0]).title : "";
-    return `<button class="ccard vd ${f.shape}" data-path="${esc(c.path)}"><span class="cc-v">${item ? stillTag(c.path, Math.min(2000, c.length_ms / 2)) : ""}<i>${item ? clock(itemMs(item)) : "Can't be read"}</i>${f.posted ? `<span class="vd-p">${ico("check")}Posted</span>` : ""}</span>
+    return `<button class="ccard vd ${f.shape}" data-path="${esc(c.path)}"><span class="cc-v">${item ? stillTag(c.path, Math.min(2000, c.length_ms / 2)) : ""}<i>${item ? clock(itemMs(item)) : "Can't be read"}</i>${ytGoing() && state.ytNow.path === c.path ? `<span class="vd-p">${ico("upload")}Uploading</span>` : f.posted ? `<span class="vd-p">${ico("check")}${ytOf(c.path) ? "On YouTube" : "Posted"}</span>` : ""}</span>
       <span class="cc-b"><b>${esc(c.title)}</b><small>${esc([f.kind === "reel" ? "Reel" : "Clip", where, f.weapons.length > 2 ? plural(f.weapons.length, "weapon") : f.weapons.join(" and ")].filter(Boolean).join(", "))}</small><small>${w.day} ${w.time}</small></span></button>`;
   }).join("") || (all.length ? `<section class="soon">${ico("search", "big")}<p>None of your videos fit these filters.</p><div class="row"><button class="btn" id="vd-all">Show all</button></div></section>`
     : `<section class="soon">${ico("clapperboard", "big")}<p>The clips and reels you make show up here. Pick your best moments in Highlights, or open a match and press C to cut a clip.</p><div class="row"><a class="btn primary" href="#/highlights">${ico("sparkles")}Open Highlights</a></div></section>`);
@@ -142,7 +145,7 @@ function closeClip() {
   // Lets go of the file, so it can be renamed or deleted.
   if (box._film) { box._film.destroy(); box._film = null; }
   const v = $("video", box); if (v) { v.pause(); v.removeAttribute("src"); v.load(); }
-  box.innerHTML = ""; if (box.open) box.close();
+  ytButton = () => {}; copyOpen = null; box.innerHTML = ""; if (box.open) box.close();
 }
 async function playClip(c, at = 0, play = true) {
   const item = clipItem(c), long = item?.id ? await footageOf(item.id, item.from, item.to) : []; // made longer than its file
@@ -153,7 +156,7 @@ async function playClip(c, at = 0, play = true) {
   box.innerHTML = `${long.length ? `<div class="cn-v"></div>` : `<video controls playsinline src="${esc(fileSrc(c.path) + part)}"></video>`}
     <div class="cn-b"><form id="cn-form"><input id="cn-title" type="text" maxlength="60" value="${esc(c.title)}" aria-label="Video title"><button class="btn primary" id="cn-save" hidden>${ico("check")}Rename</button></form>
       <p>${where ? esc(where) + ". " : ""}Made ${w.day.toLowerCase() === "today" || w.day.toLowerCase() === "yesterday" ? w.day.toLowerCase() : w.day} ${w.time}. ${item ? clock(itemMs(item)) + ", " : ""}${gb(c.bytes)}.</p>
-      ${item ? `<div class="row">${state.yt ? `<button class="btn primary" id="cn-yt">${ico("upload")}Publish to YouTube</button>` : ""}<button class="btn" id="cn-edit" title="${reel ? "Opens the reel it was made from" : "Change where it starts and ends"}">${ico("pencil")}${reel ? "Edit again" : "Edit"}</button><button class="btn" id="cn-reel" data-key="${esc(c.path)}"></button></div>
+      ${item ? `<div class="row"><span class="cn-yt" id="cn-yt"></span>${COPY_BOX}<button class="btn" id="cn-edit" title="${reel ? "Opens the reel it was made from" : "Change where it starts and ends"}">${ico("pencil")}${reel ? "Edit again" : "Edit"}</button><button class="btn" id="cn-reel" data-key="${esc(c.path)}"></button></div>${COPY_SAID}
       <label class="switch"><input type="checkbox" id="cn-posted" ${f.posted ? "checked" : ""}><span>Posted</span></label>` : ""}
       <div class="row cn-more"><button class="btn" id="cn-show">${ico("folder-open")}Show in folder</button>${m && f.kind === "clip" ? `<a class="btn" href="#/game/${encodeURIComponent(m.id)}">${ico("swords")}Open the match</a>` : ""}<button class="btn" id="cn-del">${ico("trash-2")}Delete</button><button class="btn" id="cn-close">${ico("x")}Close</button></div></div>`;
   const seek = long.length ? clipPlayer($(".cn-v", box), long, item.from, item.to) : null, v = $("video", box);
@@ -178,9 +181,10 @@ async function playClip(c, at = 0, play = true) {
   };
   $("#cn-show").onclick = () => invoke("reveal_file", { path: c.path }).catch((e) => toast(esc(e)));
   $("#cn-close").onclick = closeClip;
-  if ($("#cn-yt")) $("#cn-yt").onclick = () => publishClip(c);
   if (item) {
-    $("#cn-posted").onchange = (e) => setPosted(c.path, e.target.checked);
+    ytButton = ytButtonFor(c, $("#cn-yt")); ytButton();
+    wireCopy(c, item);
+    $("#cn-posted").onchange = (e) => { setPosted(c.path, e.target.checked); ytButton(); };
     $("#cn-reel").onclick = () => { if (inReel(item)) toggleReel(item); else { closeClip(); addToReel(item); } };
     $("#cn-edit").onclick = () => {
       if (reel) { closeClip(); reopenReel(reel); return; }
