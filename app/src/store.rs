@@ -206,7 +206,8 @@ impl Store {
     }
     /// Map name -> its pictures and colour. The loading screens that versions
     /// before 0.3.3 kept in the map's folder have the game's interface on
-    /// them, so they aren't shown.
+    /// them, so they aren't shown. A map without pictures here gets the one
+    /// that comes with the app (MAP_PICTURE in ui/app.js).
     pub fn map_art(&self) -> std::collections::BTreeMap<String, MapArt> {
         let mut out = std::collections::BTreeMap::new();
         let Ok(rd) = fs::read_dir(self.maps_dir()) else { return out };

@@ -5,6 +5,12 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## Unreleased
+
+- Every map has its picture, from the first match on. The pictures are THE FINALS' own art, by
+  Embark Studios, credited in Settings under App. Pictures you put in a map's folder
+  (`maps\<map>\pictures` in the recordings folder) still come first.
+
 ## 0.10.0 (2026-12-25)
 
 - A match with a single round no longer repeats its numbers in a "Game" line under the Stats table.

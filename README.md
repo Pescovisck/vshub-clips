@@ -205,7 +205,8 @@ That license doesn't cover:
   (`ui/fonts/OFL.txt`).
 - The voice model, which is under the Apache License 2.0
   (`app/assets/voice-license.txt`).
-- The rank icons and other artwork from THE FINALS, which belong to Embark Studios.
+- The map pictures (`ui/img/maps`), rank icons (`ui/img/ranks`) and other artwork from
+  THE FINALS, which belong to Embark Studios.
 
 VSHUB Clips is a fan project. It isn't affiliated with or endorsed by Embark Studios.
 THE FINALS is a trademark of Embark Studios AB.
