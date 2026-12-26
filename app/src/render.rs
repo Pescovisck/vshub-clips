@@ -823,6 +823,17 @@ fn pack(a: u32, b: u32) -> u64 {
     ((a as u64) << 32) | b as u64
 }
 
+/// The rate to tell Windows' software encoder, which leaves out every frame
+/// that comes faster than it. A recording's own rate is an average: one short
+/// pause makes 60 frames a second read as 58, and all the frames around the
+/// pause come faster than that. So: the next usual rate up from the fastest
+/// clip.
+fn steady_rate(rates: impl IntoIterator<Item = (u32, u32)>) -> (u32, u32) {
+    let most = rates.into_iter().map(|(n, d)| n as f64 / d.max(1) as f64).fold(0.0, f64::max);
+    let usual = [30, 60, 120, 240].into_iter().find(|r| most <= *r as f64 * 1.01);
+    (usual.unwrap_or(most.ceil() as u32), 1)
+}
+
 unsafe fn picture_type(subtype: &GUID, scene: &Scene, rate: (u32, u32)) -> Result<IMFMediaType> {
     unsafe {
         let t = MFCreateMediaType()?;
@@ -1142,7 +1153,15 @@ fn make(hardware: bool, shots: &[Shot], joins: &[usize], pictures: &[Image], mus
             };
             let out = match &mut out {
                 Some(o) => o,
-                None => out.insert(Output::create(tmp, &card, now.scene, now.video.rate, has_sound, mixed.take())?),
+                None => {
+                    let rate = if card.manager.is_some() {
+                        now.video.rate
+                    } else {
+                        let rates = shots.iter().map(|(p, _)| Ok(Picture::open(&p.path, &card)?.rate)).collect::<Result<Vec<_>>>()?;
+                        steady_rate(rates)
+                    };
+                    out.insert(Output::create(tmp, &card, now.scene, rate, has_sound, mixed.take())?)
+                }
             };
             let end = now.end();
             offset = end;
@@ -1263,6 +1282,29 @@ mod tests {
             let d = difference(&got, (0, 0), &want, (0, 0), (320, 180));
             assert!(d < 6.0, "at {ms} ms the picture is {d:.1} off");
         }
+        let _ = std::fs::remove_file(&out);
+    }
+
+    #[test]
+    fn the_software_rate_is_never_too_low() {
+        assert_eq!(steady_rate([(58, 1)]), (60, 1));
+        assert_eq!(steady_rate([(30, 1)]), (30, 1));
+        assert_eq!(steady_rate([(60_000, 1_001)]), (60, 1));
+        // Read a hair high: still that rate.
+        assert_eq!(steady_rate([(6_010, 100)]), (60, 1));
+        // A reel goes by its fastest clip, whichever comes first.
+        assert_eq!(steady_rate([(30, 1), (119, 1)]), (120, 1));
+        assert_eq!(steady_rate([(300, 1)]), (300, 1));
+    }
+
+    #[test]
+    fn a_pause_in_the_recording_costs_no_frames() {
+        // 60 frames a second with a pause in the middle: 57 on average.
+        let uneven = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests-media/uneven.mp4");
+        let all = crate::health::check_file(&uneven).video_frames;
+        let out = soft("uneven", &[Part { path: uneven, from_ms: 0, to_ms: None }], &Scene::plain(320, 180), &[]);
+        let h = crate::health::check_file(&out);
+        assert_eq!((h.error.clone(), h.video_frames), (None, all), "{h:?}");
         let _ = std::fs::remove_file(&out);
     }
 
