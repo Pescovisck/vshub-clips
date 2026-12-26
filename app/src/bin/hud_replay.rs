@@ -522,6 +522,7 @@ fn cmd_vod(args: &[String]) -> Result<()> {
     got.observations.iter().for_each(|o| run.feed(o));
     let (frames, reads, ocr_time, last_t) = (got.frames, got.reads, got.ocr_time, got.last_t);
     let mut sessions = run.finish(last_t);
+    println!("a frame: {}", got.spent.iter().map(|(k, t)| format!("{k} {:.1} ms", t.as_secs_f64() * 1000.0 / frames.max(1) as f64)).collect::<Vec<_>>().join(", "));
     let wall = started.elapsed().as_secs_f64();
     let video_s = (last_t - base - from) as f64 / 1000.0;
     if let Some(d) = &reads_dir {

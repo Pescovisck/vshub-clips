@@ -4,7 +4,7 @@
 //! what was read.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -42,11 +42,17 @@ pub struct Reads {
     pub frames: u64,
     pub reads: u64,
     pub ocr_time: Duration,
+    /// The readers' time by what it went to, added up: "video" for decoding
+    /// it, "picture" for getting one ready, and each region.
+    pub spent: BTreeMap<String, Duration>,
     pub last_t: i64,
 }
 
 /// A reader for every part at least this long.
 pub const PART_MS: i64 = 30_000;
+
+/// The kill feed and some room around it: left, top, right and bottom.
+const FEED_PART: [f32; 4] = [0.55, 0.0, 1.0, 0.25];
 
 /// Reads the video. `progress` gets the milliseconds read so far; an error
 /// when `stop` says so.
@@ -73,6 +79,9 @@ pub fn read(job: &Job, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64)
         all.frames += p.frames;
         all.reads += p.reads;
         all.ocr_time += p.ocr_time;
+        for (k, t) in p.spent {
+            *all.spent.entry(k).or_default() += t;
+        }
         all.last_t = all.last_t.max(p.last_t);
     }
     Ok(all)
@@ -102,16 +111,24 @@ fn read_part(job: &Job, from: i64, to: i64, done: &AtomicI64, stop: &(dyn Fn() -
     let mut out = Reads { last_t: job.base + from, ..Default::default() };
     let mut boost_until = 0i64;
     let mut prev = from;
+    let mut away = Instant::now();
     reader.sample(from, to, pace, &mut |t, img| {
         if stop() {
             return Err(anyhow!("stopped"));
         }
+        let mut spend = |k: &str, t: Duration| *out.spent.entry(k.to_string()).or_default() += t;
+        spend("video", away.elapsed());
+        let t0 = Instant::now();
         let t_abs = job.base + t;
         out.last_t = t_abs;
         out.frames += 1;
         let raw = Arc::new(img);
         let frame = ocr::prepare(&raw, &job.layout);
+        spend("picture", t0.elapsed());
         let boosted = boost_until > t_abs;
+        // Fewer pictures than asked for: the kill feed, which is read in two
+        // ways in turn, is read both ways in each.
+        let sparse = t - prev > pace * 5 / 4;
         for (name, r) in &regions {
             let every = if boosted { r.boost_ms.unwrap_or(r.every_ms) } else { r.every_ms } as i64;
             if t_abs - last_run.get(name.as_str()).copied().unwrap_or(i64::MIN / 2) < every - 60 {
@@ -121,12 +138,19 @@ fn read_part(job: &Job, from: i64, to: i64, done: &AtomicI64, stop: &(dyn Fn() -
             let t0 = Instant::now();
             let o = if name == "killfeed" && job.feed == Feed::Tilted {
                 let flat = Arc::new(oldfeed::level(&raw));
-                let frame = ocr::prepare(&flat, &job.layout);
+                let frame = ocr::prepare_part(&flat, &job.layout, FEED_PART);
+                if sparse {
+                    out.observations.push(ocr::observe_feed(&engine, job.prof, r, &frame, t_abs, job.feed)?);
+                }
                 ocr::observe_feed(&engine, job.prof, r, &frame, t_abs, job.feed)?
             } else {
+                if sparse && name == "killfeed" {
+                    out.observations.push(ocr::observe(&engine, job.prof, name, r, &frame, t_abs)?);
+                }
                 ocr::observe(&engine, job.prof, name, r, &frame, t_abs)?
             };
             out.ocr_time += t0.elapsed();
+            *out.spent.entry(name.clone()).or_default() += t0.elapsed();
             out.reads += 1;
             let _ = boost.feed(&o);
             if boost.scoreboard_active(t_abs) {
@@ -136,6 +160,7 @@ fn read_part(job: &Job, from: i64, to: i64, done: &AtomicI64, stop: &(dyn Fn() -
         }
         progress(done.fetch_add(t - prev, Ordering::Relaxed) + (t - prev));
         prev = t;
+        away = Instant::now();
         Ok(true)
     })?;
     ocr::clear_prepared();
@@ -164,7 +189,7 @@ pub fn feed_of(file: &Path, prof: &HudProfile, layout: &HudLayout, stop: &dyn Fn
         let raw = Arc::new(img);
         for (i, feed) in [Feed::Level, Feed::Tilted].into_iter().enumerate() {
             let raw = if feed == Feed::Tilted { Arc::new(oldfeed::level(&raw)) } else { raw.clone() };
-            let frame = ocr::prepare(&raw, layout);
+            let frame = ocr::prepare_part(&raw, layout, FEED_PART);
             let o = ocr::observe_feed(&engine, prof, r, &frame, t, feed)?;
             seen[i] += o.icons.iter().filter(|x| x.best.first().is_some_and(|(name, s)| !name.is_empty() && *s >= SURE)).count();
         }

@@ -2,11 +2,13 @@
 //! Media Foundation decodes to NV12, and only the frames that will be read
 //! are turned into BGRA, at the pace the live reader samples the game.
 
-use std::path::Path;
+use std::mem::ManuallyDrop;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::core::{HSTRING, Interface};
 
 use crate::ocr::Image;
@@ -70,13 +72,9 @@ pub fn nv12_to_bgra(y: &[u8], uv: &[u8], width: usize, height: usize, pitch: usi
 
 pub struct VideoReader {
     reader: IMFSourceReader,
-    width: u32,
-    /// Rows in the decoded buffer (often padded to a multiple of 16).
-    coded_height: u32,
-    /// Rows that are picture.
-    height: u32,
-    full_range: bool,
+    shape: Shape,
     pub duration_ms: Option<i64>,
+    path: Option<PathBuf>,
 }
 
 impl VideoReader {
@@ -100,30 +98,18 @@ impl VideoReader {
                 .ok()
                 .and_then(|v| u64::try_from(&v).ok())
                 .map(|hns| (hns / 10_000) as i64);
-            let mut r = Self { reader, width: 0, coded_height: 0, height: 0, full_range: false, duration_ms };
+            let mut r = Self { reader, shape: Shape::default(), duration_ms, path: Some(path.to_path_buf()) };
             r.read_size()?;
             Ok(r)
         }
     }
 
     pub fn size(&self) -> (u32, u32) {
-        (self.width, self.height)
+        (self.shape.width, self.shape.height)
     }
 
     fn read_size(&mut self) -> Result<()> {
-        unsafe {
-            let t = self.reader.GetCurrentMediaType(VIDEO)?;
-            let fs = t.GetUINT64(&MF_MT_FRAME_SIZE)?;
-            self.width = (fs >> 32) as u32;
-            self.coded_height = fs as u32;
-            self.height = self.coded_height;
-            self.full_range = t.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE).is_ok_and(|v| v == MFNominalRange_0_255.0 as u32);
-            let mut ap = MFVideoArea::default();
-            let bytes = std::slice::from_raw_parts_mut(&mut ap as *mut _ as *mut u8, std::mem::size_of::<MFVideoArea>());
-            if t.GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, bytes, None).is_ok() && ap.Area.cy > 0 {
-                self.height = (ap.Area.cy as u32).min(self.coded_height);
-            }
-        }
+        self.shape = unsafe { Shape::of(&self.reader.GetCurrentMediaType(VIDEO)?)? };
         Ok(())
     }
 
@@ -136,6 +122,9 @@ impl VideoReader {
     /// Calls `f` with each sampled frame (time in ms from the start of the
     /// video) until the video ends, `to_ms` passes or `f` returns false.
     pub fn sample(&mut self, from_ms: i64, to_ms: i64, every_ms: i64, f: &mut dyn FnMut(i64, Image) -> Result<bool>) -> Result<()> {
+        if let Some(mut skipping) = self.path.as_deref().and_then(|p| Skipping::open(p).ok().flatten()) {
+            return skipping.sample(from_ms, to_ms, every_ms, f);
+        }
         if from_ms > 0 {
             self.seek(from_ms)?;
         }
@@ -159,7 +148,7 @@ impl VideoReader {
             if !pace.take(t) {
                 continue;
             }
-            let img = self.to_image(&s)?;
+            let img = self.shape.to_image(&s)?;
             if !f(t, img)? {
                 return Ok(());
             }
@@ -202,10 +191,37 @@ impl VideoReader {
             if now + 5 < at[i] {
                 continue;
             }
-            f(i, now, self.to_image(&s)?)?;
+            f(i, now, self.shape.to_image(&s)?)?;
             i += 1;
         }
         Ok(())
+    }
+}
+
+/// How decoded pictures are laid out.
+#[derive(Clone, Copy, Default)]
+struct Shape {
+    width: u32,
+    /// Rows in the decoded buffer (often padded to a multiple of 16).
+    coded_height: u32,
+    /// Rows that are picture.
+    height: u32,
+    full_range: bool,
+}
+
+impl Shape {
+    unsafe fn of(t: &IMFMediaType) -> Result<Self> {
+        unsafe {
+            let fs = t.GetUINT64(&MF_MT_FRAME_SIZE)?;
+            let mut s = Shape { width: (fs >> 32) as u32, coded_height: fs as u32, height: fs as u32, full_range: false };
+            s.full_range = t.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE).is_ok_and(|v| v == MFNominalRange_0_255.0 as u32);
+            let mut ap = MFVideoArea::default();
+            let bytes = std::slice::from_raw_parts_mut(&mut ap as *mut _ as *mut u8, std::mem::size_of::<MFVideoArea>());
+            if t.GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, bytes, None).is_ok() && ap.Area.cy > 0 {
+                s.height = (ap.Area.cy as u32).min(s.coded_height);
+            }
+            Ok(s)
+        }
     }
 
     fn to_image(&self, s: &IMFSample) -> Result<Image> {
@@ -241,6 +257,182 @@ impl VideoReader {
     }
 }
 
+/// Two full pictures at most this far apart: they are enough on their own.
+const FULL_ENOUGH_MS: i64 = 600;
+
+/// Reads an H.264 file without decoding what nobody looks at. Full pictures
+/// often enough are the only ones decoded; else those no other picture is
+/// made from are left out.
+struct Skipping {
+    /// Gives the pictures as they are in the file.
+    reader: IMFSourceReader,
+    decoder: IMFTransform,
+    shape: Shape,
+    /// Bytes a decoded picture takes.
+    size: u32,
+}
+
+unsafe fn needed(s: &IMFSample) -> Result<bool> {
+    unsafe {
+        let buf = s.ConvertToContiguousBuffer()?;
+        let (mut p, mut len) = (std::ptr::null_mut(), 0u32);
+        buf.Lock(&mut p, None, Some(&mut len))?;
+        let yes = others_need_it(std::slice::from_raw_parts(p, len as usize));
+        buf.Unlock()?;
+        Ok(yes)
+    }
+}
+
+/// Whether a compressed picture is one others are made from (when it can't be
+/// told, it is).
+fn others_need_it(data: &[u8]) -> bool {
+    let start_codes = data.starts_with(&[0, 0, 1]) || data.starts_with(&[0, 0, 0, 1]);
+    let mut i = 0;
+    while i + 4 < data.len() {
+        let (nal, next) = if start_codes {
+            match data[i..].windows(3).position(|w| w == [0, 0, 1]) {
+                Some(k) => (i + k + 3, i + k + 3),
+                None => break,
+            }
+        } else {
+            let n = u32::from_be_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]) as usize;
+            (i + 4, i + 4 + n)
+        };
+        let Some(b) = data.get(nal) else { break };
+        if matches!(b & 31, 1..=5) {
+            return (b >> 5) & 3 != 0;
+        }
+        i = next;
+    }
+    true
+}
+
+impl Skipping {
+    /// None when the file isn't H.264.
+    fn open(path: &Path) -> Result<Option<Self>> {
+        crate::health::mf_start()?;
+        unsafe {
+            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None)?;
+            reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+            reader.SetStreamSelection(VIDEO, true)?;
+            let native = reader.GetNativeMediaType(VIDEO, 0)?;
+            if native.GetGUID(&MF_MT_SUBTYPE)? != MFVideoFormat_H264 {
+                return Ok(None);
+            }
+            reader.SetCurrentMediaType(VIDEO, None, &native)?;
+            let decoder: IMFTransform = CoCreateInstance(&CLSID_MSH264DecoderMFT, None, CLSCTX_INPROC_SERVER)?;
+            if let Ok(a) = decoder.GetAttributes() {
+                // The videos are read side by side already.
+                let _ = a.SetUINT32(&CODECAPI_AVDecNumWorkerThreads, 1);
+            }
+            decoder.SetInputType(0, &native, 0)?;
+            let mut s = Self { reader, decoder, shape: Shape::default(), size: 0 };
+            s.pick_output()?;
+            s.decoder.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
+            s.decoder.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+            Ok(Some(s))
+        }
+    }
+
+    fn pick_output(&mut self) -> Result<()> {
+        unsafe {
+            for i in 0.. {
+                let t = self.decoder.GetOutputAvailableType(0, i)?;
+                if t.GetGUID(&MF_MT_SUBTYPE)? == MFVideoFormat_NV12 {
+                    self.decoder.SetOutputType(0, &t, 0)?;
+                    self.shape = Shape::of(&t)?;
+                    self.size = self.decoder.GetOutputStreamInfo(0)?.cbSize;
+                    return Ok(());
+                }
+            }
+        }
+        unreachable!()
+    }
+
+    /// Hands on what the decoder has ready. False: enough.
+    fn drain(&mut self, f: &mut dyn FnMut(i64, &Shape, &IMFSample) -> Result<bool>) -> Result<bool> {
+        loop {
+            unsafe {
+                let sample = MFCreateSample()?;
+                sample.AddBuffer(&MFCreateMemoryBuffer(self.size)?)?;
+                let mut out = [MFT_OUTPUT_DATA_BUFFER { dwStreamID: 0, pSample: ManuallyDrop::new(Some(sample)), dwStatus: 0, pEvents: ManuallyDrop::new(None) }];
+                let mut status = 0;
+                let res = self.decoder.ProcessOutput(0, &mut out, &mut status);
+                let [mut o] = out;
+                let (sample, _) = (ManuallyDrop::take(&mut o.pSample), ManuallyDrop::take(&mut o.pEvents));
+                match res {
+                    Ok(()) => {}
+                    Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(true),
+                    Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
+                        self.pick_output()?;
+                        continue;
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+                let Some(sample) = sample else { continue };
+                if !f(sample.GetSampleTime()? / 10_000, &self.shape, &sample)? {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+
+    fn feed(&mut self, s: &IMFSample, f: &mut dyn FnMut(i64, &Shape, &IMFSample) -> Result<bool>) -> Result<bool> {
+        unsafe { self.decoder.ProcessInput(0, s, 0)? };
+        self.drain(f)
+    }
+
+    fn sample(&mut self, from_ms: i64, to_ms: i64, every_ms: i64, f: &mut dyn FnMut(i64, Image) -> Result<bool>) -> Result<()> {
+        if from_ms > 0 {
+            let pos = PROPVARIANT::from(from_ms * 10_000);
+            unsafe { self.reader.SetCurrentPosition(&windows::core::GUID::zeroed(), &pos)? };
+        }
+        let mut pace = Sampler::new(from_ms, every_ms);
+        let mut show = |t: i64, shape: &Shape, s: &IMFSample| -> Result<bool> {
+            if t > to_ms || !pace.take(t) {
+                return Ok(true);
+            }
+            f(t, shape.to_image(s)?)
+        };
+        // The pictures since the last full one, until it's known if they're needed.
+        let mut held: Vec<IMFSample> = Vec::new();
+        let mut full_at = i64::MIN / 2;
+        loop {
+            let (mut flags, mut ts) = (0u32, 0i64);
+            let mut sample: Option<IMFSample> = None;
+            unsafe { self.reader.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))? };
+            let end = flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0;
+            let t = ts / 10_000;
+            let full = sample.as_ref().is_some_and(|s| unsafe { s.GetUINT32(&MFSampleExtension_CleanPoint) }.unwrap_or(0) != 0);
+            if !full {
+                held.extend(sample.take());
+            }
+            // Without full pictures often enough the ones between are needed.
+            if end || t - full_at > FULL_ENOUGH_MS {
+                for s in held.drain(..) {
+                    if unsafe { needed(&s)? } && !self.feed(&s, &mut show)? {
+                        return Ok(());
+                    }
+                }
+            }
+            // Pictures are stored a little out of order.
+            if end || t > to_ms + 500 {
+                break;
+            }
+            if let Some(s) = sample {
+                held.clear();
+                full_at = t;
+                if !self.feed(&s, &mut show)? {
+                    return Ok(());
+                }
+            }
+        }
+        unsafe { self.decoder.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)? };
+        self.drain(&mut show)?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,6 +451,16 @@ mod tests {
         let mut s = Sampler::new(60_000, 340);
         assert!(!s.take(59_990));
         assert!(s.take(60_004));
+    }
+
+    #[test]
+    fn tells_which_pictures_others_are_made_from() {
+        // With start codes (settings first), and with lengths.
+        assert!(others_need_it(&[0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x65, 9, 9, 9]));
+        assert!(others_need_it(&[0, 0, 1, 0x41, 9, 9, 9]));
+        assert!(!others_need_it(&[0, 0, 0, 1, 0x09, 0x10, 0, 0, 0, 1, 0x01, 9, 9, 9]));
+        assert!(!others_need_it(&[0, 0, 0, 2, 0x06, 5, 0, 0, 0, 3, 0x01, 9, 9]));
+        assert!(others_need_it(&[]));
     }
 
     #[test]
