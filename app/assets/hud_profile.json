@@ -115,7 +115,8 @@
       "\\bKILLED BY\\b",
       "\\bGETTING REVIVED\\b",
       "\\bR[EF]SPAWN ?AVAI",
-      "\\bWAIT ?F[O0]R ?R[EF]VIV"
+      "\\bWAIT ?F[O0]R ?R[EF]VIV",
+      "^[EF][LI1]{1,4}[MWN]\\w{0,4}AT[EF]D\\s*B[YVW]?\\W*A?\\s*HA[ZS2]ARD$"
     ],
     "death_screen_regions": [
       "center",

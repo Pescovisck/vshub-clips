@@ -5,6 +5,14 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## Unreleased
+
+- "Measure overhead" in the settings asks first: while it runs, nothing you play is saved or
+  counted. It only starts with THE FINALS open (it used to wait and start with your next
+  match), the first page says so while it runs, and you can stop it.
+- Assists that come in while you're dead are kept when the scoreboard has them too.
+- "Eliminated by a hazard" is recognised when its letters are read slightly wrong.
+
 ## 0.9.2 (2026-12-25)
 
 - In-app updates are on. From this version, a new one shows as a button at the top with

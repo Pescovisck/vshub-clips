@@ -67,6 +67,13 @@ const ORDER: [Stage; 15] = {
     [Minimal, Copies, Record, Ocr, Full, Full, Ocr, Record, Copies, Minimal, Minimal, Copies, Record, Ocr, Full]
 };
 
+/// Whether a request starts the test. Nothing is recorded or counted while it
+/// runs, so one made with the game closed must not lie in wait for the next
+/// match unless asked to (`wait`, the command line switch).
+pub fn may_start(wait: bool, capturing: bool, running: bool) -> bool {
+    !running && (wait || capturing)
+}
+
 /// One reading of the game's overlay.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Reading {
@@ -214,6 +221,14 @@ mod tests {
 
     fn line(words: &[(&str, f32)]) -> OcrLine {
         OcrLine::from_words(words.iter().map(|(t, x)| OcrWord { text: (*t).into(), x: *x, y: 0.2, w: 0.02, h: 0.5, rgb: None }).collect())
+    }
+
+    #[test]
+    fn a_request_with_the_game_closed_doesnt_wait_for_a_match() {
+        assert!(!may_start(false, false, false));
+        assert!(may_start(false, true, false));
+        assert!(may_start(true, false, false));
+        assert!(!may_start(true, true, true));
     }
 
     #[test]
