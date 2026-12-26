@@ -82,4 +82,5 @@ pub mod updates;
 pub mod vault;
 pub mod video;
 pub mod voice;
+pub mod weapon;
 pub mod youtube;

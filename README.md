@@ -92,7 +92,8 @@ Settings, or in Windows' Startup apps. Uninstall from Settings → Apps.
 
 New versions show as an **Update** button in the top bar. One click downloads
 the signed installer, closes the app cleanly and starts the new version. It
-waits while a game is being recorded, and checking can be turned off in Settings.
+waits until THE FINALS is closed and no video is being saved, and checking can be
+turned off in Settings.
 
 Requires Windows 11 (Windows 10 is untested) with the English language pack (for Windows' built-in
 text recognition) and WebView2 (included with Windows 11).
@@ -167,11 +168,20 @@ Tests: run `cargo test --lib` in `app` on a Windows PC before handing out a
 version and before merging. GitHub Actions is for release builds; the Test and
 Installer workflows are only started by hand.
 
-Releases: run the Release workflow by hand on a version's tag. It builds the
-installer, signs it for the updater and attaches it with `latest.json` to a draft
-release. Installed apps are offered the update once the release is published.
-Signing needs the private key: locally at `%USERPROFILE%\.tauri\finals-replay.key`,
-and on GitHub as the `TAURI_SIGNING_PRIVATE_KEY` repository secret.
+### Releases
+
+When a new version reaches `main`, GitHub builds its installer and publishes it
+under Releases with its changes from `CHANGELOG.md`. That happens once per
+version; a version that already has a release isn't built again. If a build
+fails, run the Release workflow by hand on `main`.
+
+In-app updates are on because `app/tauri.conf.json` has the public half of a
+signing key. `app/tools/new-update-key.ps1` makes the key, once, on the owner's
+PC. The private half goes into the repository secret `TAURI_SIGNING_PRIVATE_KEY`
+and nowhere else, except a safe backup: installed apps only accept updates
+signed with it. From then on every release is signed and checked before it's
+published, and publishing it offers it to installed apps. They read it without
+an account, so the repository in `plugins.updater.endpoints` has to be public.
 
 ## Developer tools
 

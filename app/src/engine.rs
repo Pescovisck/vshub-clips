@@ -106,6 +106,16 @@ pub enum EngineEvent {
 pub struct EngineHandle {
     pub tx: Sender<Command>,
     pub status: Arc<Mutex<Option<Status>>>,
+    /// Disconnects when the engine's thread has ended.
+    ended: Receiver<()>,
+}
+
+impl EngineHandle {
+    /// Stops the engine and waits, up to `max`, until it has finished writing.
+    pub fn stop(&self, max: Duration) {
+        let _ = self.tx.send(Command::Shutdown);
+        let _ = self.ended.recv_timeout(max);
+    }
 }
 
 struct CaptureRun {
@@ -160,25 +170,31 @@ fn claim(name: windows::core::PCWSTR) -> bool {
 /// An engine that takes commands and does nothing with them.
 pub fn idle() -> EngineHandle {
     let (tx, rx) = unbounded::<Command>();
+    let (running, ended) = bounded::<()>(0);
     std::thread::Builder::new()
         .name("engine-idle".into())
-        .spawn(move || while !matches!(rx.recv(), Ok(Command::Shutdown) | Err(_)) {})
+        .spawn(move || {
+            let _running = running;
+            while !matches!(rx.recv(), Ok(Command::Shutdown) | Err(_)) {}
+        })
         .expect("spawn engine");
-    EngineHandle { tx, status: Arc::new(Mutex::new(None)) }
+    EngineHandle { tx, status: Arc::new(Mutex::new(None)), ended }
 }
 
 pub fn start(settings: Settings, on_event: Arc<dyn Fn(EngineEvent) + Send + Sync>) -> EngineHandle {
     let (tx, rx) = unbounded::<Command>();
+    let (running, ended) = bounded::<()>(0);
     let status = Arc::new(Mutex::new(None));
     let st2 = status.clone();
     std::thread::Builder::new()
         .name("engine".into())
         .spawn(move || {
+            let _running = running;
             let mut e = Engine::new(settings, on_event, st2);
             e.run(rx);
         })
         .expect("spawn engine");
-    EngineHandle { tx, status }
+    EngineHandle { tx, status, ended }
 }
 
 struct Engine {
@@ -712,6 +728,7 @@ impl Engine {
                     detail: Some("Manual bookmark".into()),
                     raw_detail: None,
                     team: None,
+                    weapon: None,
                     source: Source::Manual,
                     confidence: 1.0,
                     status: crate::session::EventStatus::Confirmed,
@@ -1080,7 +1097,7 @@ fn spawn_ocr_thread(
                     let started = Instant::now();
                     crate::ocr::clear_prepared();
                     if let Ok(lines) = crate::ocr::recognize_region(&ocr, &profile, "perf", &r, &f.image) {
-                        let _ = tx.send((Observation { t_ms: t, region: "perf".into(), lines }, started.elapsed().as_secs_f32() * 1000.0));
+                        let _ = tx.send((Observation { t_ms: t, region: "perf".into(), lines, icons: Vec::new() }, started.elapsed().as_secs_f32() * 1000.0));
                     }
                     continue;
                 }
@@ -1100,11 +1117,11 @@ fn spawn_ocr_thread(
                     last_run.insert(name.clone(), t);
                     let started = Instant::now();
                     let _ = &anchors;
-                    let res = crate::ocr::recognize_region(&ocr, &profile, name, r, &frame);
+                    let res = crate::ocr::observe(&ocr, &profile, name, r, &frame, t);
                     match res {
-                        Ok(lines) => {
+                        Ok(o) => {
                             let ms = started.elapsed().as_secs_f32() * 1000.0;
-                            let _ = tx.send((Observation { t_ms: t, region: name.clone(), lines }, ms));
+                            let _ = tx.send((o, ms));
                         }
                         Err(e) => log::warn!("ocr {name}: {e:#}"),
                     }

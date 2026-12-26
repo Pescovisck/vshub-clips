@@ -1,5 +1,5 @@
 //! Who a game was played with: your build, your teammates, and how it went
-//! against each opponent. For the stats across games.
+//! against each opponent and with each weapon. For the stats across games.
 
 use std::collections::BTreeMap;
 
@@ -16,6 +16,8 @@ pub struct Company {
     pub build: Option<char>,
     pub mates: Vec<String>,
     pub foes: Vec<Foe>,
+    /// Your elims with each weapon that could be told.
+    pub weapons: BTreeMap<String, u32>,
 }
 
 /// An opponent you took out, or who took you out.
@@ -52,6 +54,9 @@ pub fn company(s: &Session) -> Company {
             }
         }
         for e in m.events.iter().filter(counts) {
+            if let (EventKind::Elim, Some(w)) = (e.kind, &e.weapon) {
+                *out.weapons.entry(w.clone()).or_default() += 1;
+            }
             let Some(foe) = m.lobby.players.iter().find(|p| a_name(&p.name) && !p.is_player && p.team.as_deref() != Some(OWN_SLOT) && Some(&p.name) == e.detail.as_ref()) else { continue };
             let (elims, deaths) = match e.kind {
                 EventKind::Elim => (1, 0),
@@ -149,8 +154,18 @@ mod tests {
     }
 
     #[test]
+    fn weapons_count_your_real_elims_only() {
+        let mut s = game();
+        for e in &mut s.matches[0].events {
+            e.weapon = (e.id != 2).then(|| "AKM".into());
+        }
+        // 1 and 6; not 2 (no weapon), 3 (a duplicate), 4 and 5 (deaths).
+        assert_eq!(company(&s).weapons, BTreeMap::from([("AKM".to_string(), 2)]));
+    }
+
+    #[test]
     fn one_player_keeps_one_spelling_across_games() {
-        let with = |mates: &[&str], foe: &str| Company { build: None, mates: mates.iter().map(|m| m.to_string()).collect(), foes: vec![Foe { name: foe.into(), elims: 1, deaths: 0 }] };
+        let with = |mates: &[&str], foe: &str| Company { build: None, mates: mates.iter().map(|m| m.to_string()).collect(), foes: vec![Foe { name: foe.into(), elims: 1, deaths: 0 }], weapons: BTreeMap::new() };
         let mut all = [with(&["TreeFiddler", "Moss"], "Harrowgate"), with(&["TreeFiddler"], "Harrowgate"), with(&["TREEFIDDlER", "Mossy"], "Harrowgat3"), with(&["TreeFidd1er"], "Lantern")];
         one_spelling(&mut all);
         assert!(all.iter().all(|c| c.mates.contains(&"TreeFiddler".to_string())), "{all:?}");
