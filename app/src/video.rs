@@ -416,7 +416,7 @@ impl Skipping {
                 }
             }
             // Pictures are stored a little out of order.
-            if end || t > to_ms + 500 {
+            if end || t > to_ms.saturating_add(500) {
                 break;
             }
             if let Some(s) = sample {
@@ -461,6 +461,29 @@ mod tests {
         assert!(!others_need_it(&[0, 0, 0, 1, 0x09, 0x10, 0, 0, 0, 1, 0x01, 9, 9, 9]));
         assert!(!others_need_it(&[0, 0, 0, 2, 0x06, 5, 0, 0, 0, 3, 0x01, 9, 9]));
         assert!(others_need_it(&[]));
+    }
+
+    #[test]
+    fn a_whole_file_and_a_part_are_read_to_their_end() {
+        let media = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests-media");
+        for name in ["chunk1.mp4", "one-keyframe.mp4"] {
+            let mut r = VideoReader::open(&media.join(name)).unwrap();
+            let end = r.duration_ms.unwrap();
+            let mut times = |from: i64, to: i64| {
+                let mut got = Vec::new();
+                r.sample(from, to, 340, &mut |t, _| {
+                    got.push(t);
+                    Ok(true)
+                })
+                .unwrap();
+                got
+            };
+            let all = times(0, i64::MAX);
+            assert!(all[0] < 100 && all[all.len() - 1] > end - 1_000, "{name} {end}: {all:?}");
+            assert!(all.windows(2).all(|w| w[1] > w[0] && w[1] - w[0] <= 700), "{name}: {all:?}");
+            let part = times(1_000, 2_000);
+            assert!(part.iter().all(|t| (1_000..=2_000).contains(t)) && !part.is_empty(), "{name}: {part:?}");
+        }
     }
 
     #[test]

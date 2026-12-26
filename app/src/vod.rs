@@ -84,6 +84,9 @@ pub fn read(job: &Job, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64)
         }
         all.last_t = all.last_t.max(p.last_t);
     }
+    if all.frames == 0 {
+        return Err(anyhow!("no pictures could be read from it"));
+    }
     Ok(all)
 }
 
