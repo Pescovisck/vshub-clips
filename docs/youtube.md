@@ -78,7 +78,8 @@ checked before it's published:
 > The key is stored on your computer, in Windows Credential Manager. When you press
 > Publish, the video, its title, its description and the settings you chose go from your
 > computer straight to YouTube. YouTube answers with the video's address and your channel's
-> name, which the app shows and forgets when it closes. None of this is sent to Versus Hub
+> name, which the app shows and forgets when it closes. It only remembers, on your
+> computer, that you posted the video. None of this is sent to Versus Hub
 > or anyone else.
 >
 > You can disconnect in the app's Settings, which deletes the key from your computer and

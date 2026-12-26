@@ -1,7 +1,8 @@
 "use strict";
 // Layouts: how a video looks. Each has its shape, the game and parts of its
 // display cut out and placed by hand, a title, a banner and your own images.
-// They're made on their own page and picked when a video is created. What the
+// They're made on their own page, opened from the reel, and picked when a video
+// is created. What the
 // canvas shows is what the app saves: both come from the same list of pieces.
 
 // ------------------------------------------------------------- the game's display
@@ -351,11 +352,11 @@ const shapeName = (look) => (look.shape === "custom" ? look.size.join(" x ") : E
 const layShape = (x) => (x.name === shapeName(x.look) ? "" : shapeName(x.look)); // what to say under a name that doesn't say it
 
 // ------------------------------------------------------------- the page
-// Opens on the layout that was open last, or on the one the reel uses.
+// Opens on the one the reel uses. Another one opened here is the reel's from then on.
 async function renderLayouts() {
   setPage(`<div class="page wide" id="layouts">
-    <div class="ed-h"><div><h1>Layouts</h1><p>How your videos look. Every change is saved, and videos you create use it.</p></div>
-      <button class="btn" id="lay-undo" disabled>Undo</button><button class="btn primary" id="lay-new">New layout</button></div>
+    <div class="ed-h"><a class="btn" id="lay-exit" href="#/highlights">${ico("arrow-left")}Back to Highlights</a><div><h1>Layouts</h1><p>How your videos look. Every change is saved, and your reel uses the one that's open here.</p></div>
+      <button class="btn" id="lay-undo" disabled>${ico("undo-2")}Undo</button><button class="btn primary" id="lay-new">${ico("plus")}New layout</button></div>
     <div class="lay">
       <div class="lay-list" id="lay-list" role="group" aria-label="Your layouts"></div>
       <section class="ed-main" aria-label="Preview"><div class="ed-stage" id="ed-stage"><canvas id="ed-c"></canvas><div id="ed-over"></div></div><div class="lay-on" id="lay-on"></div></section>
@@ -364,8 +365,8 @@ async function renderLayouts() {
   const canvas = $("#ed-c"), g = canvas.getContext("2d"), over = $("#ed-over"), stage = $("#ed-stage");
   await edOpened; await loadSessions();
   if (!canvas.isConnected) return;
-  const st = (state.lay ||= { id: null, undo: {} }), stills = layStills(), kinds = Object.keys(stills);
-  let item = layoutOf(st.id) || reelLayout(), frame = null, box = null, src = null, hud = stills[st.hud] ? st.hud : kinds[0] || "three", was = null, waiting = 0;
+  const st = (state.lay ||= { undo: {} }), stills = layStills(), kinds = Object.keys(stills);
+  let item = reelLayout(), frame = null, box = null, src = null, hud = stills[st.hud] ? st.hud : kinds[0] || "three", was = null, waiting = 0;
   const ed = { title: "Your title", look: item.look, sel: null, cutting: null, mode: "" };
 
   // ---- the picture it's shown on
@@ -401,7 +402,7 @@ async function renderLayouts() {
   }
   function open(it) {
     if (waiting) commit();
-    item = it; st.id = it.id; ed.look = it.look; was = copyLook(it.look); ed.sel = ed.cutting = null;
+    item = it; getReel().layout = it.id; keepReel(); ed.look = it.look; was = copyLook(it.look); ed.sel = ed.cutting = null;
     whenPictures(ed.look, () => { paint(); thumbs(); }); layout(); side(); list(); undoable();
   }
 
@@ -540,7 +541,7 @@ async function renderLayouts() {
   function side() {
     const el = $("#ed-side"), l = ed.look; if (!el) return;
     if (ed.cutting) {
-      el.innerHTML = `<section><h2>Cut out a part</h2><p>Drag a box around the part of the screen you want.${ed.cutting.id ? "" : " You can then place it anywhere on the video."}</p><div class="row"><button class="btn primary" id="ed-cut-ok">Use this part</button><button class="btn" id="ed-cut-x">Cancel</button></div></section>`;
+      el.innerHTML = `<section><h2>Cut out a part</h2><p>Drag a box around the part of the screen you want.${ed.cutting.id ? "" : " You can then place it anywhere on the video."}</p><div class="row"><button class="btn primary" id="ed-cut-ok">${ico("check")}Use this part</button><button class="btn" id="ed-cut-x">Cancel</button></div></section>`;
       $("#ed-cut-ok").disabled = !ed.cutting.crop;
       const done = () => { ed.cutting = null; changed(); side(); };
       $("#ed-cut-x").onclick = done;
@@ -558,20 +559,20 @@ async function renderLayouts() {
     const parts = [["game", "The game"], ...(hasHud ? Object.entries(HUD_PARTS).filter(([id]) => hudHas(hud, id)).map(([id, h]) => [id, h.name]) : []), ...l.extra.map((e) => [e.id, e.name]), ...l.images.map((m) => [m.id, m.name]), ["title", "Title"], ["banner", "Banner"]];
     const mine = p && (l.extra.some((e) => e.id === p.id) || p.kind === "image"), shown = [...(frame?.pieces || [])].reverse(), hidden = parts.filter(([id]) => !isOn(id));
     el.innerHTML = `<section><label for="lay-name" class="lay-l">Name</label><input type="text" id="lay-name" maxlength="30" value="${esc(item.name)}">
-        <div class="row"><button class="btn small" id="lay-copy">Duplicate</button>${edStore.layouts.length > 1 ? `<button class="btn small" id="lay-del">Delete</button>` : ""}</div></section>
+        <div class="row"><button class="btn small" id="lay-copy">${ico("copy")}Duplicate</button>${edStore.layouts.length > 1 ? `<button class="btn small" id="lay-del">${ico("trash-2")}Delete</button>` : ""}</div></section>
       <section><h2>Shape</h2>${seg("shape", [...Object.entries(ED_SHAPES).map(([k, s]) => [k, s.name]), ["custom", "Custom"]])}
         ${l.shape === "custom" ? `<div class="row ed-size"><label>Width<input type="number" id="ed-w" min="${ED_SIDES[0]}" max="${ED_SIDES[1]}" step="2" value="${l.size[0]}"></label><label>Height<input type="number" id="ed-hh" min="${ED_SIDES[0]}" max="${ED_SIDES[1]}" step="2" value="${l.size[1]}"></label></div>` : ""}
         <h3>Arrangement</h3><div class="ed-seg">${edLayouts(l).map((k) => `<button data-lay="${k}" aria-pressed="${lay === k}">${ED_LAYOUTS[k].name}</button>`).join("")}</div>
         ${frame?.canPan ? `<label for="ed-pan">Which part of the action</label><input type="range" id="ed-pan" min="0" max="100" value="${l.pan}">` : ""}</section>
       <section><h2>Layers</h2><p>The top one is in front. Drag a layer on the picture to move it, or an edge or corner to resize it. It snaps to the middle and to other layers.</p>
-        <ol class="ed-layers">${shown.map((q, i) => `<li class="${ed.sel === q.id ? "on" : ""}"><button data-layer="${esc(q.id)}" aria-pressed="${ed.sel === q.id}">${esc(q.name)}</button><button data-up="${esc(q.id)}" aria-label="Bring ${esc(q.name)} forward" title="Forward" ${i ? "" : "disabled"}>↑</button><button data-down="${esc(q.id)}" aria-label="Send ${esc(q.name)} back" title="Back" ${i < shown.length - 1 ? "" : "disabled"}>↓</button><button data-hide="${esc(q.id)}" aria-label="Hide ${esc(q.name)}" title="Hide">✕</button></li>`).join("")}</ol>
-        ${p ? `<label for="ed-size">Size of ${esc(p.name)}</label><input type="range" id="ed-size" min="${ED_MIN * 100}" max="100" value="${Math.round(p.w * 100)}"><div class="row"><button class="btn small" id="ed-midx">Center sideways</button><button class="btn small" id="ed-midy">Center up and down</button>${p.kind === "cut" && p.id !== "game" ? `<button class="btn small" id="ed-recut">Change what it shows</button>` : ""}${mine ? `<button class="btn small" id="ed-del">Delete</button>` : ""}</div>` : ""}
-        <h3>Add</h3><div class="ed-add"><button class="btn small" id="ed-new">Another part of the screen</button><button class="btn small" id="ed-img">Image or logo</button>${hidden.map(([id, n]) => `<button class="btn small" data-part="${esc(id)}">${esc(n)}</button>`).join("")}</div>
+        <ol class="ed-layers">${shown.map((q, i) => `<li class="${ed.sel === q.id ? "on" : ""}"><button data-layer="${esc(q.id)}" aria-pressed="${ed.sel === q.id}">${esc(q.name)}</button><button data-up="${esc(q.id)}" aria-label="Bring ${esc(q.name)} forward" title="Forward" ${i ? "" : "disabled"}>${ico("arrow-up")}</button><button data-down="${esc(q.id)}" aria-label="Send ${esc(q.name)} back" title="Back" ${i < shown.length - 1 ? "" : "disabled"}>${ico("arrow-down")}</button><button data-hide="${esc(q.id)}" aria-label="Hide ${esc(q.name)}" title="Hide">${ico("eye-off")}</button></li>`).join("")}</ol>
+        ${p ? `<label for="ed-size">Size of ${esc(p.name)}</label><input type="range" id="ed-size" min="${ED_MIN * 100}" max="100" value="${Math.round(p.w * 100)}"><div class="row"><button class="btn small" id="ed-midx">Center sideways</button><button class="btn small" id="ed-midy">Center up and down</button>${p.kind === "cut" && p.id !== "game" ? `<button class="btn small" id="ed-recut">${ico("crop")}Change what it shows</button>` : ""}${mine ? `<button class="btn small" id="ed-del">${ico("trash-2")}Delete</button>` : ""}</div>` : ""}
+        <h3>Add</h3><div class="ed-add"><button class="btn small" id="ed-new">${ico("crop")}Another part of the screen</button><button class="btn small" id="ed-img">${ico("image-plus")}Image or logo</button>${hidden.map(([id, n]) => `<button class="btn small" data-part="${esc(id)}">${ico("plus")}${esc(n)}</button>`).join("")}</div>
         <input type="file" id="ed-file" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden></section>
       ${l.showTitle || l.banner ? `<section><h2>${l.showTitle && l.banner ? "Title and banner" : l.banner ? "Banner" : "Title"}</h2>${l.showTitle ? `<p>The title is the name you give each video.</p>` : ""}
         ${l.banner ? `<label for="ed-btext">Text on the banner</label><input type="text" id="ed-btext" maxlength="40" placeholder="Your name or your community" value="${esc(l.bannerText)}">` : ""}
         <h3>Color</h3><div class="ed-cols">${ED_COLOURS.map((c) => `<button data-col="${c}" style="background:${c}" aria-label="${c}" aria-pressed="${l.colour.toUpperCase() === c}"></button>`).join("")}<input type="color" id="ed-col" value="${esc(l.colour)}" aria-label="Another color"></div></section>` : ""}
-      <section><h2>Background</h2><p>Shows wherever no layer covers it.</p><div class="row"><input type="color" class="ed-bg" id="ed-bcol" value="${esc(l.back.colour)}" aria-label="Background color"><button class="btn small" id="ed-bimg">${l.back.image ? "Change the image" : "Use an image"}</button>${l.back.image ? `<button class="btn small" id="ed-bdel">Remove the image</button>` : ""}</div><input type="file" id="ed-bfile" accept="image/png,image/jpeg,image/webp" hidden></section>`;
+      <section><h2>Background</h2><p>Shows wherever no layer covers it.</p><div class="row"><input type="color" class="ed-bg" id="ed-bcol" value="${esc(l.back.colour)}" aria-label="Background color"><button class="btn small" id="ed-bimg">${ico("image")}${l.back.image ? "Change the image" : "Use an image"}</button>${l.back.image ? `<button class="btn small" id="ed-bdel">${ico("trash-2")}Remove the image</button>` : ""}</div><input type="file" id="ed-bfile" accept="image/png,image/jpeg,image/webp" hidden></section>`;
     $$("[data-set]", el).forEach((b) => (b.onclick = () => { if (b.dataset.to === "custom" && l.shape !== "custom") l.size = edSize(l).slice(); l[b.dataset.set] = b.dataset.to; ed.sel = null;
       renamed(); changed(); side(); list(); }));
     $$("[data-lay]", el).forEach((b) => (b.onclick = () => {
@@ -611,7 +612,7 @@ async function renderLayouts() {
       if (waiting) commit();
       const all = edStore.layouts, at = all.indexOf(item), gone = item;
       all.splice(at, 1); keepLayouts(); open(all[Math.min(at, all.length - 1)]);
-      toast(`${esc(gone.name)} is deleted. <button class="btn small primary" id="lay-back">Undo</button>`, 10000);
+      toast(`${esc(gone.name)} is deleted. <button class="btn small primary" id="lay-back">${ico("undo-2")}Undo</button>`, 10000);
       $("#lay-back").onclick = () => { $("#toast").hidden = true; edStore.layouts.splice(at, 0, gone); keepLayouts(); if (canvas.isConnected) open(gone); };
     });
   }

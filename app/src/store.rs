@@ -62,6 +62,17 @@ fn is_transient_lock(e: &std::io::Error) -> bool {
 /// Duration of an MP4 file from its movie header, in ms. None while the file
 /// is still being written (no `moov` yet) or isn't an MP4.
 pub fn mp4_duration_ms(path: &Path) -> Option<i64> {
+    mvhd_duration_ms(&moov(path)?)
+}
+
+/// The same, with the width and height the picture is shown at.
+pub fn mp4_length_and_size(path: &Path) -> Option<(i64, Option<(u32, u32)>)> {
+    let moov = moov(path)?;
+    Some((mvhd_duration_ms(&moov)?, tkhd_size(&moov)))
+}
+
+/// An MP4 file's movie header, without the box around it.
+fn moov(path: &Path) -> Option<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
@@ -87,11 +98,31 @@ pub fn mp4_duration_ms(path: &Path) -> Option<i64> {
             let n = (size - header).min(16 << 20) as usize;
             let mut moov = vec![0u8; n];
             f.read_exact(&mut moov).ok()?;
-            return mvhd_duration_ms(&moov);
+            return Some(moov);
         }
         pos += size;
     }
     None
+}
+
+/// The boxes inside another one: what they are and what they hold.
+fn boxes(mut b: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    std::iter::from_fn(move || {
+        let size = u32::from_be_bytes(b.get(..4)?.try_into().ok()?) as usize;
+        let (kind, body) = (b.get(4..8)?, b.get(8..size)?);
+        b = &b[size..];
+        Some((kind, body))
+    })
+}
+
+/// The size of the first track with a picture: its header ends with it, in
+/// 1/65536ths of a pixel.
+fn tkhd_size(moov: &[u8]) -> Option<(u32, u32)> {
+    let tracks = boxes(moov).filter(|(kind, _)| kind == b"trak");
+    tracks.filter_map(|(_, trak)| boxes(trak).find(|(kind, _)| kind == b"tkhd")).find_map(|(_, b)| {
+        let side = |end: usize| Some(u32::from_be_bytes(b.get(b.len().checked_sub(end)?..)?.get(..4)?.try_into().ok()?) >> 16);
+        Some((side(8)?, side(4)?)).filter(|(w, h)| *w > 0 && *h > 0)
+    })
 }
 
 fn mvhd_duration_ms(moov: &[u8]) -> Option<i64> {
@@ -663,6 +694,23 @@ pub fn sanitize_id(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_size_comes_from_the_track_with_a_picture() {
+        let boxed = |kind: &[u8], body: &[u8]| [&(body.len() as u32 + 8).to_be_bytes()[..], kind, body].concat();
+        let trak = |w: u32, h: u32| {
+            let mut head = vec![0u8; 84];
+            head[76..80].copy_from_slice(&(w << 16).to_be_bytes());
+            head[80..84].copy_from_slice(&(h << 16).to_be_bytes());
+            boxed(b"trak", &boxed(b"tkhd", &head))
+        };
+        // Sound has no size.
+        let moov = [boxed(b"mvhd", &[0; 100]), trak(0, 0), trak(1080, 1920)].concat();
+        assert_eq!(tkhd_size(&moov), Some((1080, 1920)));
+        assert_eq!(tkhd_size(&trak(0, 0)), None);
+        assert_eq!(tkhd_size(&moov[..moov.len() - 4]), None);
+        assert_eq!(tkhd_size(b"\0\0\0\x02trak"), None);
+    }
 
     fn tmpdir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("finals_store_test_{name}_{}", std::process::id()));

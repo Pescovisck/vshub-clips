@@ -14,15 +14,15 @@
       <i aria-hidden="true"></i><span>Clips</span>
     </a>
     <nav class="nav" aria-label="Sections">
-      <a href="#/" data-route="tonight"><span>Tonight</span></a>
-      <a href="#/matches" data-route="matches"><span>Matches</span></a>
-      <a href="#/highlights" data-route="highlights"><span>Highlights</span></a>
-      <a href="#/layouts" data-route="layouts"><span>Layouts</span></a>
-      <a href="#/stats" data-route="stats"><span>Stats</span></a>
-      <a href="#/community" data-route="community"><span>Community</span></a>
+      <a href="#/" data-route="tonight"><span data-ico="moon">Tonight</span></a>
+      <a href="#/matches" data-route="matches"><span data-ico="swords">Matches</span></a>
+      <a href="#/highlights" data-route="highlights"><span data-ico="sparkles">Highlights</span></a>
+      <a href="#/videos" data-route="videos"><span data-ico="clapperboard">Videos</span></a>
+      <a href="#/stats" data-route="stats"><span data-ico="chart-column">Stats</span></a>
+      <a href="#/community" data-route="community"><span data-ico="users">Community</span></a>
     </nav>
     <div class="topside">
-      <button id="yt-btn" class="update-btn" hidden><span></span></button>
+      <button id="yt-btn" class="update-btn" data-ico="upload" hidden><span></span></button>
       <button id="update-btn" class="update-btn" data-ico="arrow-up" hidden><span></span></button>
       <div id="status-pill" class="pill pill-idle"><span class="dot"></span><span class="label">Starting…</span></div>
       <a class="gear" data-ico="settings" href="#/settings" data-route="settings" title="Settings" aria-label="Settings"></a>
@@ -40,6 +40,7 @@
   <script src="colour.js"></script>
   <script src="layouts.js"></script>
   <script src="reel.js"></script>
+  <script src="videos.js"></script>
   <script src="stats.js"></script>
   <script src="review.js"></script>
   <script src="confirm.js"></script>
