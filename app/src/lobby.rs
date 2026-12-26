@@ -673,19 +673,44 @@ fn join_name_ends(reads: &mut [RosterRead], kills: &[KillRec], slot_of: &dyn Fn(
         }
         let low = |n: &str| norm_alnum(n).to_lowercase();
         let team = |s: &Seen| s.teams.iter().max_by_key(|t| t.1).map(|t| *t.0);
-        let pair = names.iter().flat_map(|a| names.iter().map(move |b| (a, b))).find(|((x, a), (y, b))| {
-            let (x, y) = (low(x), low(y));
-            // Not what's left of an ID ("tt07"), nor two single reads.
-            y.chars().count() >= 4 && y.chars().filter(|c| c.is_alphabetic()).count() >= 3 && a.at.len().max(b.at.len()) >= 3 && x.len() > y.len() && x.ends_with(&y) && !(a.id && b.id) && name_similarity(&x, &y) < 0.72 && team(a).is_some() && team(a) == team(b) && !a.at.iter().any(|t| b.at.contains(t))
+        // Killfeed rows with the longer name and with only its end. The feed
+        // can have a space for the separator ("Mister Andor").
+        let feed = |long: &str, short: &str| {
+            let (long, short) = (low(long), low(short));
+            kills.iter().flat_map(|k| [&k.killer_raw, &k.victim_raw]).fold((0usize, 0usize), |(l, s), raw| {
+                if low(raw).ends_with(&long) {
+                    (l + 1, s)
+                } else {
+                    (l, s + raw.split_whitespace().last().is_some_and(|w| low(w) == short) as usize)
+                }
+            })
+        };
+        let pair = names.iter().flat_map(|a| names.iter().map(move |b| (a, b))).find(|((xn, a), (yn, b))| {
+            let (x, y) = (low(xn), low(yn));
+            let settled_by_feed = || matches!(feed(xn, yn), (0, 2..) | (2.., 0));
+            // Not what's left of an ID ("tt07"), nor two single reads the
+            // killfeed doesn't settle.
+            y.chars().count() >= 4
+                && y.chars().filter(|c| c.is_alphabetic()).count() >= 3
+                && x.len() > y.len()
+                && x.ends_with(&y)
+                && !(a.id && b.id)
+                && name_similarity(&x, &y) < 0.72
+                && team(a).is_some()
+                && team(a) == team(b)
+                && !a.at.iter().any(|t| b.at.contains(t))
+                && (a.at.len().max(b.at.len()) >= 3 || settled_by_feed())
         });
         let Some(((long, a), (short, b))) = pair else { return out };
         // The one with the ID; else the one the killfeed has, then the board.
-        let feed = |n: &str| kills.iter().flat_map(|k| [&k.killer_raw, &k.victim_raw]).filter(|raw| raw.split_whitespace().last().is_some_and(|w| low(w) == low(n))).count();
-        let (fl, fs) = (feed(long), feed(short));
+        let (fl, fs) = feed(long, short);
         let longer = if a.id != b.id {
             a.id
         } else if fl.abs_diff(fs) >= 2 {
             fl > fs
+        } else if fl + fs == 0 {
+            // Reading less of a name is easier than reading more of it.
+            a.at.len() >= 3 && a.at.len() * 2 >= b.at.len()
         } else {
             a.at.len() + fl > b.at.len() + fs
         };
@@ -2488,6 +2513,24 @@ mod tests {
         m.roster_reads.push(read(40_000, vec![with("MISTER_ANDOR", 6), with("ANDOR", 1)]));
         rebuild(&mut m, "Ranger");
         assert!(["MISTER_ANDOR", "ANDOR"].iter().all(|n| m.lobby.players.iter().any(|p| p.name.to_uppercase() == *n)));
+    }
+
+    #[test]
+    fn a_separator_the_killfeed_has_as_a_space_is_the_same_name() {
+        let mut m = base();
+        let blue = Some([4, 126, 171]);
+        let with = |name: &str| RosterRow { cells: true, ..row(name, blue, false) };
+        let read = |t_ms, rows| RosterRead { t_ms, rows, teams: vec![] };
+        m.roster_reads = (1..=4)
+            .map(|i| read(i * 10_000, vec![with("MISTER_ANDOR"), with("WANDERINGOKAPI")]))
+            .chain((5..=8).map(|i| read(i * 10_000, vec![with("ANDOR"), with("INGOKAPI")])))
+            .chain([read(90_000, vec![with("MISTER")])])
+            .collect();
+        m.kills = (0..5).map(|i| kill(12_000 + 10_000 * i, "Mister Andor", [4, 126, 171], "Juno", PINK)).collect();
+        rebuild(&mut m, "Ranger");
+        let mut got: Vec<_> = m.lobby.players.iter().filter(|p| !p.is_player && p.name != "Juno").map(|p| p.name.to_uppercase().replace(' ', "_")).collect();
+        got.sort();
+        assert_eq!(got, ["MISTER_ANDOR", "WANDERINGOKAPI"]);
     }
 
     #[test]
