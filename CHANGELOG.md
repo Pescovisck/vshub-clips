@@ -22,6 +22,12 @@ and 1.0.0 is the first public release.
   app makes a copy that fits in the 20 MB Discord gives free accounts and puts it on the clipboard. Your
   own video stays as it is. It tells you when a clip is too long to look good at that size. Up to about
   half a minute looks best, and five minutes is the most that fits.
+- Your rank over time, on Stats under Rank: pick the last 7 days, 30 days or everything, and see how
+  much your rank score changed, your highest, your average a match and your first places. Click a point
+  on the graph to open its match.
+- In Diamond 1 and above, your own score on the public leaderboard is saved whenever the app compares
+  you with the Top 500, and fills in the graph where no match was recorded. It needs your in-game name
+  with its number, like Name#1234.
 
 ## 0.13.0 (2026-12-26)
 

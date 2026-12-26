@@ -7,6 +7,8 @@ use finals_core::engine::{self, Command, EngineEvent, EngineHandle, Status};
 use finals_core::confirm::{self, Answered, Question, Reply};
 use finals_core::export::Part;
 use finals_core::import::{self, Library};
+use finals_core::clock::now_ms;
+use finals_core::leaderboard::{Leaderboard, Point};
 use finals_core::music::Track;
 use finals_core::scene::Scene;
 use finals_core::session::{EventKind, EventStatus, Session};
@@ -710,6 +712,20 @@ fn close_window(app: AppHandle, window: tauri::WebviewWindow, state: State<AppSt
 #[tauri::command]
 fn ranked_history(state: State<AppState>) -> Result<Vec<finals_core::ranked::HistoryEntry>, String> {
     Ok(state.store()?.ranked_history())
+}
+
+/// Your scores on the public leaderboard, as saved so far.
+#[tauri::command]
+fn leaderboard_points(state: State<AppState>) -> Vec<Point> {
+    let s = state.settings.lock();
+    Leaderboard::new(&s.recordings_dir).points(&s.player_name)
+}
+
+/// Saves your score on the leaderboard the page just downloaded.
+#[tauri::command]
+fn save_leaderboard_point(state: State<AppState>, season: u32, place: u32, score: i32) -> Result<Vec<Point>, String> {
+    let s = state.settings.lock();
+    Leaderboard::new(&s.recordings_dir).save(&s.player_name, Point { at_ms: now_ms(), season, place, score }).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -1750,6 +1766,8 @@ fn main() {
             open_windows_settings,
             list_sessions,
             ranked_history,
+            leaderboard_points,
+            save_leaderboard_point,
             close_window,
             get_session,
             align_session,
