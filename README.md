@@ -24,6 +24,8 @@ The app is in early development. Version 1.0.0 will be the first full release.
 - **Reels.** Click the moments you want, drag them into order and create one
   video, or let the app pick the best. Transitions are added for you, and you can
   put your own music under it.
+- **Reel of the night.** Off until you turn it on in Settings: closing the game makes
+  one vertical video of your best moments since you started playing.
 - **Layouts.** Make videos vertical, wide, square, portrait 4:5 or a size of your
   own. The kill feed, health and other parts of the game's display can be moved
   around the action, along with your own title, banner and images.

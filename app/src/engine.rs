@@ -74,6 +74,9 @@ pub struct Status {
     pub engine_setting: crate::settings::CaptureEngine,
     /// True when the Hardware engine is selected but fell back to Standard.
     pub engine_fallback: bool,
+    /// Matches that just ended are still being gone over: their reports can
+    /// change.
+    pub tidying: bool,
 }
 
 /// Process checks (one a second) that must miss the game in a row before it
@@ -1093,6 +1096,7 @@ impl Engine {
             perf: self.shared.perf(),
             engine_setting: self.settings.capture_engine,
             engine_fallback: self.settings.capture_engine == crate::settings::CaptureEngine::Hardware && self.shared.hw_disabled.load(Ordering::Relaxed),
+            tidying: !self.post_queue.is_empty() || (self.post_busy.load(Ordering::Relaxed) && !self.rewatching),
         };
         *self.status_out.lock() = Some(st.clone());
         (self.on_event)(EngineEvent::Status(st));

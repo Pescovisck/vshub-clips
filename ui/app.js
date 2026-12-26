@@ -529,7 +529,8 @@ function paintTonight() {
   const el = $("#tonight"); if (!el) return;
   const liveId = state.status?.live?.id;
   const done = (state.sessions || []).filter((s) => s.id !== liveId);
-  const key = JSON.stringify([done, Object.keys(state.mapArt || {}), state.ranked?.length]);
+  const reel = done.length ? nightOf(playSessions(done)[0]) : null, making = !!state.exporting?.night;
+  const key = JSON.stringify([done, Object.keys(state.mapArt || {}), state.ranked?.length, reel, making]);
   if (el._key === key) return; el._key = key;
   if (!done.length) {
     el.innerHTML = `<div class="empty">${ico("gamepad-2", "big")}<h2>No matches yet</h2>Play THE FINALS with VSHUB Clips running and your matches show up here.</div>`;
@@ -540,8 +541,8 @@ function paintTonight() {
   const best = bestOf(g), len = best.reduce((n, m) => n + momentMs(m), 0);
   el.innerHTML = `<div class="tn-top">
       <section class="hero ${look?.img ? "" : "plain"}" style="${mapVars(look)}">
-        <div><h1>${esc(head)}</h1><p>${best.length ? `A reel of your best ${best.length === 1 ? "moment" : `${best.length} moments`} is ready, ${clock(len)} long.` : "Open one, find the moment and press C to cut a clip."}</p></div>
-        <div class="row">${best.length ? `<button class="btn primary" id="tn-reel">${ico("clapperboard")}Open the reel</button>` : ""}<button class="btn${best.length ? "" : " primary"}" data-open="${esc(last.id)}">${ico("play")}Open last match</button><a class="btn" href="#/matches">${ico("swords")}All matches</a></div>
+        <div><h1>${esc(head)}</h1><p>${making ? "Your reel of the night is being made. You can go on using the app." : reel ? "Your reel of the night is ready." : best.length ? `A reel of your best ${best.length === 1 ? "moment" : `${best.length} moments`} is ready, ${clock(len)} long.` : "Open one, find the moment and press C to cut a clip."}</p></div>
+        <div class="row">${making ? "" : reel ? `<a class="btn primary" href="${videoLink(reel)}">${ico("play")}Watch your reel</a>` : best.length ? `<button class="btn primary" id="tn-reel">${ico("clapperboard")}Open the reel</button>` : ""}<button class="btn${!making && (best.length || reel) ? "" : " primary"}" data-open="${esc(last.id)}">${ico("play")}Open last match</button><a class="btn" href="#/matches">${ico("swords")}All matches</a></div>
       </section>
       ${rankCard(g, t)}
     </div>
@@ -551,7 +552,7 @@ function paintTonight() {
       <span class="sub">${s.private ? "Private Match" : modeName(s)}, ${hhmm(s.started_ms)}</span>
       <span class="mc-r">${resultBadge(s)}<span>${plural(s.totals.elims, "elim")}, ${plural(s.totals.deaths, "death")}</span></span></span></button>`).join("")}</div>`;
   openGame(el);
-  if (best.length) $("#tn-reel").onclick = () => openReelOf(g, `Best of ${name.fresh ? "tonight" : name.day.toLowerCase()}`);
+  if ($("#tn-reel")) $("#tn-reel").onclick = () => openReelOf(g, `Best of ${name.fresh ? "tonight" : name.day.toLowerCase()}`);
 }
 
 // The yellow card: what the session did to your rank, or how it went.
@@ -2305,6 +2306,7 @@ async function renderSettings() {
     </div>`),
     sec("reports", "file-text", "Reports", `<div class="slist">
       ${row(key("Top 500", "Diamond 1 RS vs. public leaderboard"), sw("f-top500", s.top500 !== false, "Top 500"))}
+      ${row(key(NIGHT_NAME, "When you close THE FINALS, makes a vertical video of your best moments, with the music and transitions your reels use. It needs at least three good ones. Nothing is posted."), sw("f-night", s.reel_of_night, NIGHT_NAME))}
       ${row(key("Jump lead-in", "", "f-lead"), `<input id="f-lead" class="num-in" type="number" min="0" max="30" step="1" value="${s.lead_in_s ?? 5}"/><span class="unit">s</span>`)}
       ${row(`<span class="k">Learned from your answers<small id="taught-n"></small></span>`, `<button class="btn small ghost" id="taught-x" hidden></button>`)}
       ${row(key("Diagnostics captures", "Screenshots and text-recognition logs"), sw("f-diag", s.diagnostics, "Diagnostics captures"))}
@@ -2339,7 +2341,7 @@ async function renderSettings() {
   const flash = (html, err) => { savedTag.innerHTML = html; savedTag.classList.toggle("err", !!err); savedTag.classList.add("show"); clearTimeout(flash.t); if (!err) flash.t = setTimeout(() => savedTag.classList.remove("show"), 1600); };
   const collect = () => {
     const dev = $("#f-mic-dev");
-    return { ...state.settings, player_name: $("#f-name").value.trim(), quality, storage_cap_gb: Number($("#f-cap").value) || 40, recordings_dir: $("#f-dir").value.trim(), record_audio: $("#f-audio").checked, record_mic: $("#f-mic").checked, mic_device: dev.value, mic_device_name: dev.value ? dev.selectedOptions[0]?.textContent || "" : "", mic_volume: Number($("#f-mic-vol").value), voice_highlights: $("#f-voice").checked, diagnostics: $("#f-diag").checked, close_to_tray: $("#f-tray").checked, start_with_windows: $("#f-startup").checked, check_updates: $("#f-updates").checked, top500: $("#f-top500").checked, lead_in_s: Math.max(0, Math.min(30, Number($("#f-lead").value) || 0)), game_process: $("#f-proc").value.trim() || "Discovery*.exe", chunk_seconds: Number($("#f-chunk").value) || 120, capture_engine: engine, record_filter: recordFilter, record_modes: $$("#f-modes input:checked").map((i) => i.value) };
+    return { ...state.settings, player_name: $("#f-name").value.trim(), quality, storage_cap_gb: Number($("#f-cap").value) || 40, recordings_dir: $("#f-dir").value.trim(), record_audio: $("#f-audio").checked, record_mic: $("#f-mic").checked, mic_device: dev.value, mic_device_name: dev.value ? dev.selectedOptions[0]?.textContent || "" : "", mic_volume: Number($("#f-mic-vol").value), voice_highlights: $("#f-voice").checked, reel_of_night: $("#f-night").checked, diagnostics: $("#f-diag").checked, close_to_tray: $("#f-tray").checked, start_with_windows: $("#f-startup").checked, check_updates: $("#f-updates").checked, top500: $("#f-top500").checked, lead_in_s: Math.max(0, Math.min(30, Number($("#f-lead").value) || 0)), game_process: $("#f-proc").value.trim() || "Discovery*.exe", chunk_seconds: Number($("#f-chunk").value) || 120, capture_engine: engine, record_filter: recordFilter, record_modes: $$("#f-modes input:checked").map((i) => i.value) };
   };
   // Saves run one at a time, the latest form winning.
   let saving = null, again = false;
@@ -2357,6 +2359,7 @@ async function renderSettings() {
     await saving; saving = null;
   };
   const page = $(".sc");
+  $("#f-night").addEventListener("change", (e) => { if (e.target.checked) nightOn(); });
   page.addEventListener("change", (e) => { if (e.target.matches("input, select") && !e.target.closest(".qlist")) save(); });
 
   // Section index: follows the scroll; clicking jumps.
@@ -2651,7 +2654,7 @@ async function boot() {
   listen("update-available", (e) => setUpdate(e.payload));
   listen("update-progress", (e) => { if (state.updateP == null) return; state.updateP = e.payload; renderUpdateBtn(); showUpdate.refresh?.(); });
   // While tucked away in the tray, keep the status but draw nothing.
-  listen("status", (e) => { state.status = e.payload; if (!document.hidden) { renderPill(); updateDashboardLive(); } });
+  listen("status", (e) => { state.status = e.payload; nightTick(); if (!document.hidden) { renderPill(); updateDashboardLive(); } });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { renderPill(); updateDashboardLive(); } });
   // THE FINALS closed while we were in the tray: open its last game.
   listen("open-game", (e) => { location.hash = `#/game/${encodeURIComponent(e.payload)}`; });
@@ -2665,7 +2668,8 @@ async function boot() {
     if (ev.path && ev.clip) videoMade(ev.path, made?.about);
     if (btn && btn.dataset.id === ev.id) { btn.innerHTML = EXPORT_BTN(ev.id); btn.disabled = !done; }
     const cb = $("#ct-save"); if (cb) { cb.innerHTML = CLIP_BTN(); cb.disabled = !done; }
-    if (ev.path) {
+    if (done && made?.night && nightEnd(ev, made)) { if (ev.path) loadClips(); }
+    else if (ev.path) {
       toast(`${ev.clip && !made?.reel ? "Clip" : "Video"} saved. ${ev.clip ? `<a class="btn small primary" href="#/videos/${esc(encodeURIComponent(clipName(ev.path)))}">${ico("clapperboard")}See it in Videos</a> ` : ""}${ev.clip && state.yt ? `<button class="btn small" id="export-yt">${ico("upload")}Publish to YouTube</button>` : `<button class="btn small ${ev.clip ? "" : "primary"}" id="export-show">${ico("folder-open")}Show in folder</button>`}`, 15000);
       if (ev.clip) loadClips();
       const b = $("#export-show"); if (b) b.onclick = () => invoke("reveal_file", { path: ev.path }).catch((e) => toast(esc(e)));
@@ -2761,6 +2765,12 @@ var MockBackend = (() => {
     ...["v9", "v10"].map((id) => ({ id, name: `The Finals - 2024-12-07 1-23-45 AM ${id}`, group: "Full Matches / QC", at_ms: oldAt, length_ms: 9e5, clip: false, state: "waiting", error: null, found: [] }))] };
   const mockOld = { folders: [], paused: false, videos: [], now: { id: null, progress: 0, waiting: 0, held: null } };
   if (new URLSearchParams(location.search).has("old")) Object.assign(mockOld, oldSample);
+  // Dev hook: ?night = THE FINALS just closed, with the reel of the night on. __game(true) opens it again.
+  if (new URLSearchParams(location.search).has("night")) {
+    settings.reel_of_night = true; Object.assign(status, { game_running: false, capturing: false, recording: false, phase: "idle", live: null, tidying: false });
+    window.__game = (on, more) => Object.assign(status, { game_running: on }, more);
+    setInterval(() => (mockListeners.status || []).forEach((cb) => cb({ payload: { ...status } })), 1000);
+  }
   return {
     invoke: async (cmd, args, options) => {
       switch (cmd) {

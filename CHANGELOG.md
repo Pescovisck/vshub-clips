@@ -12,6 +12,12 @@ and 1.0.0 is the first public release.
   If something's wrong, it says what to do. With THE FINALS open it checks the game itself. You can
   skip it, and run it any time with "Check recording" in Settings.
 - The first setup also asks if you want your voice in your videos, and which microphone to use.
+- Reel of the night: turn it on in Settings, under Reports, and closing THE FINALS makes one vertical
+  video of your best moments since you started playing. It uses the music and transitions of your
+  reels, and your layout if that's a vertical one. You find it on the Tonight page and in Videos.
+  With fewer than three good moments, none is made. If you open the game again, it waits until you're
+  done. It starts off, and nothing is posted by itself.
+- What's left of a video the app was closed in the middle of is cleaned up at the next start.
 
 ## 0.13.0 (2026-12-26)
 

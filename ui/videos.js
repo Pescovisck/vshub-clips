@@ -4,9 +4,10 @@
 // it) is remembered here, by its name.
 
 // ------------------------------------------------------------- what's known about them
-// By file name: { made: "clip" | "reel", maps, weapons, from, posted, yt }. `from`
+// By file name: { made: "clip" | "reel", maps, weapons, from, posted, yt, night }. `from`
 // is the reel as it was, to open it again; `posted` is when you said so, and `yt`
-// is { at, id } once the app published it (see ytOf).
+// is { at, id } once the app published it (see ytOf). `night` is the
+// matches a reel of the night is from: the first and last one's start.
 const VIDEOS_KEY = "vs.videos", VIDEOS_FROM = 60; // how many keep their reel: matches don't keep their footage forever either
 const videoNotes = () => (state.videoNotes ||= kept(VIDEOS_KEY));
 function keepVideos() {
