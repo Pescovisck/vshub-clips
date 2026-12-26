@@ -292,6 +292,7 @@ pub struct Capture {
     next_due: i64,
     last_ocr: i64,
     last_perf: i64,
+    last_peek: i64,
     fail_backoff_until: i64,
 }
 
@@ -600,6 +601,7 @@ impl GraphicsCaptureApiHandler for Capture {
             next_due: 0,
             last_ocr: 0,
             last_perf: 0,
+            last_peek: 0,
             fail_backoff_until: 0,
         })
     }
@@ -625,7 +627,10 @@ impl GraphicsCaptureApiHandler for Capture {
         }
 
         // ---- OCR grab (independent of recording)
-        let grab = stage.is_none_or(|s| s.grabs_frames());
+        // A stage without screen reading still looks now and then, so a match
+        // starting is noticed.
+        let peek = stage.is_some_and(|s| !s.reads_screen()) && ts - self.last_peek >= crate::overhead::PEEK_MS * 10_000;
+        let grab = peek || stage.is_none_or(|s| s.grabs_frames());
         if grab && ts - self.last_ocr >= OCR_GRAB_INTERVAL_100NS && !self.shared.ocr_tx.is_full() {
             self.last_ocr = ts;
             if let Ok(buf) = frame.buffer() {
@@ -633,7 +638,10 @@ impl GraphicsCaptureApiHandler for Capture {
                 let bytes = buf.as_nopadding_buffer(&mut tmp).to_vec();
                 let img = Image { width: buf.width(), height: buf.height(), bgra: bytes };
                 // Overhead test "copies" stage: the copy is the cost; drop it.
-                if stage.is_none_or(|s| s.reads_screen()) {
+                if peek {
+                    self.last_peek = ts;
+                }
+                if peek || stage.is_none_or(|s| s.reads_screen()) {
                     match self.shared.ocr_tx.try_send(OcrFrame { t_ms: clock::qpc_to_epoch_ms(ts), image: img, perf: false }) {
                         Ok(()) | Err(TrySendError::Full(_)) => {}
                         Err(TrySendError::Disconnected(_)) => {}
