@@ -37,6 +37,8 @@ struct AppState {
     updating: std::sync::atomic::AtomicBool,
     /// The microphone check in Settings, while it runs.
     mic_test: Mutex<Option<finals_core::mic_test::MicTest>>,
+    /// The recording check, until it's closed.
+    check: Mutex<Option<finals_core::check::Check>>,
     /// Signing in to YouTube or uploading to it, while that goes on: set to stop it.
     youtube: Arc<Mutex<Option<Arc<AtomicBool>>>>,
 }
@@ -254,6 +256,46 @@ fn mic_test_volume(state: State<AppState>, volume: u32) {
 #[tauri::command]
 fn mic_test_level(state: State<AppState>) -> Option<f32> {
     state.mic_test.lock().as_ref().and_then(|t| t.level())
+}
+
+/// Records a few seconds and looks at them (see `check`). Async, so stopping
+/// an earlier one doesn't hold up the window.
+#[tauri::command(async)]
+fn check_start(window: tauri::WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
+    if !engine::records() {
+        return Err("Finals Replay does the recording while it's running.".into());
+    }
+    if let Some(s) = state.engine.status.lock().as_ref() {
+        if s.live.is_some() {
+            return Err("You're in a match. Check again when it's over.".into());
+        }
+        if s.overhead_test.is_some() {
+            return Err("The overhead test is running. Check again when it's done.".into());
+        }
+    }
+    let own = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    let settings = state.settings.lock().clone();
+    let mut check = state.check.lock();
+    *check = None;
+    *check = Some(finals_core::check::Check::start(settings, own));
+    Ok(())
+}
+
+#[tauri::command]
+fn check_progress(state: State<AppState>) -> Option<finals_core::check::Progress> {
+    // Busy only while an earlier one is being stopped.
+    state.check.try_lock()?.as_ref().map(|c| c.progress())
+}
+
+/// Ends the check and deletes its recording.
+#[tauri::command(async)]
+fn check_stop(state: State<'_, AppState>) {
+    state.check.lock().take();
+}
+
+#[tauri::command]
+fn open_windows_settings(page: String) -> Result<(), String> {
+    finals_core::browser::open_settings(&page)
 }
 
 #[tauri::command]
@@ -1378,7 +1420,7 @@ fn main() {
             if std::env::args().any(|a| a == "--overhead-test") {
                 let _ = eng.tx.send(Command::OverheadTest);
             }
-            app.manage(AppState { settings: Mutex::new(settings.clone()), engine: eng, open_game: Mutex::new(None), exporting: Arc::new(Mutex::new(None)), stop_export: Default::default(), update: Mutex::new(None), updating: Default::default(), mic_test: Mutex::new(None), youtube: Default::default() });
+            app.manage(AppState { settings: Mutex::new(settings.clone()), engine: eng, open_game: Mutex::new(None), exporting: Arc::new(Mutex::new(None)), stop_export: Default::default(), update: Mutex::new(None), updating: Default::default(), mic_test: Mutex::new(None), check: Mutex::new(None), youtube: Default::default() });
             listen_for_show(handle.clone());
             if updates_on(&handle) {
                 watch_for_updates(handle.clone());
@@ -1468,6 +1510,10 @@ fn main() {
             mic_test_stop,
             mic_test_volume,
             mic_test_level,
+            check_start,
+            check_progress,
+            check_stop,
+            open_windows_settings,
             list_sessions,
             ranked_history,
             close_window,

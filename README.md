@@ -64,7 +64,10 @@ the text on the screen. Windows 10 is untested.
    have a Windows code signing certificate.
 2. Fill in your in-game name when the app opens. That's how it tells your elims
    and deaths from everyone else's. The other choices can stay as they are.
-3. Play. Your match is under **Matches** when it ends, and its best moments are
+3. Let the app check that recording works: it records 6 seconds, plays them back and
+   tells you what to do if something's wrong. Open THE FINALS first to check the
+   game too. **Check recording** in Settings does it again.
+4. Play. Your match is under **Matches** when it ends, and its best moments are
    under **Highlights**. If the app wasn't sure of a name or a weapon, the match's
    page asks you, and it learns from your answers.
 

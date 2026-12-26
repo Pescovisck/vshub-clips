@@ -495,6 +495,12 @@ impl Ocr {
         Ok(Self { engine })
     }
 
+    /// Windows can read English, which is what the game's screens are read in.
+    /// Without it, `new` falls back to a language it does have.
+    pub fn has_english() -> bool {
+        Language::CreateLanguage(&HSTRING::from("en-US")).and_then(|l| OcrEngine::IsLanguageSupported(&l)).unwrap_or(false)
+    }
+
     /// OCR `img`, which is a crop of the full frame at `rect` scaled by `scale`.
     /// Returned coordinates are fractions of the full frame.
     pub fn recognize(&self, img: &Image, rect: [f32; 4], scale: f32, full_w: u32, full_h: u32) -> Result<Vec<OcrLine>> {

@@ -30,7 +30,7 @@
 //! Pure logic (testable without the game): `types`, `hud`, `text`, `detector`,
 //! `session`, `calibrate`, `lobby`, `ranked`, `settings`, `store`,
 //! `audio_mix`, `clip`, `costs`, `highlights`, `idents`, `music`, `voice`, `youtube`.
-//! Windows plumbing: `clock`, `ocr`, `encoder`, `audio`, `mic`, `ears`, `capture`, `game`,
+//! Windows plumbing: `clock`, `ocr`, `encoder`, `audio`, `mic`, `ears`, `capture`, `check`, `game`,
 //! `diagnostics`, `engine`, `explorer`.
 
 pub mod align;
@@ -40,6 +40,7 @@ pub mod autostart;
 pub mod browser;
 pub mod calibrate;
 pub mod capture;
+pub mod check;
 pub mod clip;
 pub mod clips;
 pub mod clock;

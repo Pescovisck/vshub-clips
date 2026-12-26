@@ -2269,6 +2269,7 @@ async function renderSettings() {
   const rf = s.record_filter || "all", vol = s.mic_volume ?? 100;
   const sections = [
     sec("rec", "video", "Recording", `<div class="slist">
+      ${state.records ? row(key("Check recording", "Records 6 seconds and tells you if anything needs fixing"), `<button class="btn" id="run-check">${ico("video")}Check recording</button>`) : ""}
       ${row(key("In-game name", "", "f-name"), `<input id="f-name" type="text" placeholder="Name#1234" value="${esc(s.player_name)}"/>`)}
       <div class="srow stack">${key("Quality")}<div class="qlist" role="radiogroup" aria-label="Quality">${QUALITIES.map(([v, l, res, gb]) => `<label><input type="radio" name="f-q" value="${v}" ${s.quality === v ? "checked" : ""}/><span class="n">${l}</span><span>${res}${v === "max" ? `<span class="w" id="f-qwarn" ${s.quality === "max" ? "" : "hidden"}>FPS cost, very large files</span>` : ""}</span><span class="gb">~${gb} GB/h</span></label>`).join("")}</div></div>
       <div class="srow stack"><div class="srow-top">${key("Games to record")}<div class="seg" id="f-rf" role="radiogroup" aria-label="Games to record">${["all", "ranked", "custom"].map((v) => `<button type="button" data-rf="${v}" role="radio" aria-checked="${rf === v}" class="${rf === v ? "active" : ""}">${{ all: "All", ranked: "Ranked only", custom: "Custom" }[v]}</button>`).join("")}</div></div>
@@ -2377,6 +2378,9 @@ async function renderSettings() {
     $$("#f-engine button").forEach((x) => { x.classList.toggle("active", x === b); x.setAttribute("aria-checked", String(x === b)); });
     save();
   }));
+
+  const check = $("#run-check");
+  if (check) check.onclick = () => { micTest.stop(); showCheck(); };
 
   // Audio: the mic folds away under game audio; its device, volume and test
   // under the mic. Test plays the mic back at the chosen volume.
@@ -2546,6 +2550,7 @@ function showUpdate() {
 
 // ------------------------------------------------------------- first-run setup
 // Shown once on a new install. Every choice has a default, so Skip keeps them.
+// The recording check (check.js) comes after it.
 function showSetup() {
   const s = state.settings;
   const perHour = { low: 1.2, medium: 2.3, high: 4.5, max: 18.1 };
@@ -2563,12 +2568,15 @@ function showSetup() {
         <div class="q-warn" id="su-qwarn" ${pick.quality === "max" ? "" : "hidden"}>Not recommended: very large files, and it can cost in-game FPS.</div></div>
       <label class="k">Games to record</label>
       <div>${seg("su-rf", "filter", [["all", "All"], ["ranked", "Ranked only"]])}</div>
+      <label class="k" for="su-mic">Microphone</label>
+      <div><label class="switch"><input type="checkbox" id="su-mic" ${s.record_mic ? "checked" : ""}/> <span>Record my voice too</span></label>
+        <div id="su-mic-row" hidden><select id="su-mic-dev" aria-label="Which microphone">${micOptions([], s.mic_device, s.mic_device_name)}</select></div></div>
       <label class="k" for="su-cap">Storage limit</label>
       <div><div class="row"><input id="su-cap" type="number" min="2" step="5" value="${s.storage_cap_gb ?? 40}" style="width:110px"/><span class="sub">GB</span><span class="sub" id="su-est"></span></div></div>
       <label class="k">Startup</label>
       <div><label class="switch"><input type="checkbox" id="su-startup" ${s.start_with_windows !== false ? "checked" : ""}/> <span>Start with Windows, in the tray</span></label></div>
     </div>
-    <div class="row setup-actions"><button class="btn ghost" id="su-skip">Skip</button><span class="spacer"></span><button class="btn primary" id="su-done">${ico("check")}Done</button></div>
+    <div class="row setup-actions"><button class="btn ghost" id="su-skip">Skip</button><span class="spacer"></span><button class="btn primary" id="su-done">${ico("chevron-right")}Next: check recording</button></div>
   </div>`;
   document.body.appendChild(el);
   const est = () => { const cap = Number($("#su-cap").value) || 0; $("#su-est").textContent = `≈ ${Math.max(0, Math.floor(cap / perHour[pick.quality]))} h of footage`; };
@@ -2580,12 +2588,18 @@ function showSetup() {
   }));
   wire("su-q", "quality"); wire("su-rf", "filter");
   $("#su-cap").oninput = est; est();
-  const finish = async (next) => {
+  const mic = $("#su-mic"), dev = $("#su-mic-dev");
+  mic.onchange = () => { $("#su-mic-row").hidden = !mic.checked; };
+  mic.onchange();
+  invoke("list_mics").then((list) => { if (list && dev.isConnected) dev.innerHTML = micOptions(list, dev.value, dev.selectedOptions[0]?.textContent || ""); }).catch(() => {});
+  const finish = async (next, check) => {
     try { state.settings = await invoke("save_settings", { settings: { ...s, ...next, setup_done: true } }); state.settingsCache = null; }
     catch (e) { toast(esc(e)); return; }
     el.classList.add("out");
     setTimeout(() => el.parentNode && el.parentNode.removeChild(el), 180);
     route();
+    // While Finals Replay records there's nothing of ours to check.
+    if (check && state.records) showCheck({ setup: true });
   };
   $("#su-skip").onclick = () => finish({});
   $("#su-done").onclick = () => finish({
@@ -2594,7 +2608,10 @@ function showSetup() {
     record_filter: pick.filter,
     storage_cap_gb: Math.max(2, Number($("#su-cap").value) || 40),
     start_with_windows: $("#su-startup").checked,
-  });
+    record_mic: mic.checked,
+    mic_device: mic.checked ? dev.value : s.mic_device,
+    mic_device_name: !mic.checked ? s.mic_device_name : dev.value ? dev.selectedOptions[0]?.textContent || "" : "",
+  }, true);
   el.addEventListener("keydown", (e) => { if (e.key === "Escape") finish({}); });
   setTimeout(() => $("#su-name").focus(), 50);
 }
@@ -2672,7 +2689,7 @@ async function boot() {
 var MockBackend = (() => {
   const now = Date.now();
   const mockListeners = {};
-  let mockMic = null;
+  let mockMic = null, mockCheck = null;
   const mkEv = (id, t, kind, status, detail, source = "killfeed", extra = {}) => ({ id, t_ms: t, kind, status, detail, source, confidence: 0.8, range_start_ms: null, user_locked: false, ...extra });
   const s0 = now - 3 * 3600e3;
   const st = (e, d, a, r, cal, cash) => ({ elims: e, deaths: d, assists: a, revives: r, combat: cal ? 3120 : null, support: cal ? 900 : null, objective: cal ? 1500 : null, team_cash: cash, calibrated: cal, ocr_elims: e, ocr_deaths: d, scoreboard_reads: cal ? 2 : 0 });
@@ -2704,6 +2721,7 @@ var MockBackend = (() => {
   let settings = { player_name: "", quality: "low", record_audio: true, record_mic: false, mic_device: "", mic_device_name: "", mic_volume: 100, voice_highlights: true, recordings_dir: "C:\\Users\\you\\Videos\\Finals Replay", storage_cap_gb: 40, game_process: "Discovery*.exe", diagnostics: true, diagnostics_cap_gb: 3, chunk_seconds: 120, close_to_tray: true, start_with_windows: true, check_updates: true, setup_done: !new URLSearchParams(location.search).has("setup") };
   const status = { game_running: true, capturing: true, recording: true, phase: "in_match", errors: [], footage_gb: 3.4, cap_gb: 40, frames_encoded: 1000, perf: { engine: "hardware", frames: 3600, cb_avg_us: 210, cb_max_us: 1900, wait_avg_us: 0, wait_max_us: 0, queue_avg: 0.4, queue_max: 3, duplicated: 0, dropped: 0 }, engine_fallback: false, ocr_ms: 22, ocr_ok: true, player_name_missing: true, diagnostics: true, last_frame_age_ms: 30, profile_warning: null,
     live: { id: "live", started_ms: now - 9 * 60e3, mode: "World Tour", tournament: true, matches: [{ label: "Round 1", ended: true, stats: st(3, 1, 1, 0, true, 12000) }, { label: "Round 2", ended: false, stats: st(1, 0, 0, 1, false, null) }], totals: st(4, 1, 1, 1, true, 12000), recent: [[now - 60e3, "elim", "VICTIM99"], [now - 200e3, "death", "BADGUY"]] } };
+  if (new URLSearchParams(location.search).has("idle")) Object.assign(status, { live: null, recording: false, phase: "idle", game_running: new URLSearchParams(location.search).get("check") === "game" });
   // Dev hook: ?songs=/app/music = the songs that come with the app
   const songsAt = new URLSearchParams(location.search).get("songs"), mockSongs = [];
   if (songsAt) fetch(`${songsAt}/moods.json`).then((r) => r.json()).then((all) => all.forEach((m) => m.songs.forEach((f) => mockSongs.push({ path: `${songsAt}/${encodeURIComponent(f)}`, name: f.replace(/\.\w+$/, ""), mood: m.mood }))));
@@ -2741,6 +2759,18 @@ var MockBackend = (() => {
         case "mic_test_volume": if (mockMic) mockMic.volume = args.volume; return null;
         case "mic_test_level": { if (!mockMic) return null; const t = (performance.now() - mockMic.t0) / 1000, talk = Math.max(0, Math.sin(t * 2.3)) * (0.6 + 0.4 * Math.sin(t * 17)); return Math.min(1, talk * mockMic.volume / 100 * 0.85); }
         case "list_mics": return [{ id: "{0.0.1.00000000}.{mic-array}", name: "Microphone Array (Realtek Audio)" }, { id: "{0.0.1.00000000}.{headset}", name: "Headset Microphone (USB Audio)" }];
+        // Dev hooks: ?check=problems = what can go wrong, &check=game = with the game open, ?idle = no match on
+        case "check_start": mockCheck = performance.now(); return null;
+        case "check_stop": mockCheck = null; return null;
+        case "open_windows_settings": window.__lastSettingsPage = args.page; return null;
+        case "check_progress": {
+          if (mockCheck == null) return null;
+          const q = new URLSearchParams(location.search).get("check"), t = (performance.now() - mockCheck) / 1000, game = q === "game" || q === "problems";
+          const f = (grade, code, detail = null) => ({ grade, code, detail }), wave = Math.abs(Math.sin(t * 3)) * 0.7, mic = settings.record_mic;
+          const report = q === "problems" ? { path: null, picture: f("bad", "encoder", "could not start encoder: 0xC00D36B4"), sound: f("look", "silent"), mic: f("bad", "not_opened"), reading: f("look", "not_english") }
+            : { path: "/devtest/recordings/chunks/c1.webm", picture: f("good", "ok"), sound: f("good", "ok"), mic: mic ? f("good", "ok") : f("off", "off"), reading: f("good", game ? "menu" : "app") };
+          return { step: t < 2.5 ? "recording" : t < 3.2 ? "looking" : "done", game, sound: wave, mic: mic ? wave * 0.8 : 0, report: t < 3.2 ? null : report };
+        }
         case "get_update": case "check_update":
           return new URLSearchParams(location.search).has("update") ? { version: "0.3.0", current: "0.2.0", notes: "- Update from inside the app\n- Faster exports" } : null;
         case "update_blocked": return new URLSearchParams(location.search).get("update") === "wait" ? "Close THE FINALS first, so no match is cut off." : null; // Dev hook: ?update=wait

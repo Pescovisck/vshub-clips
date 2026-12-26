@@ -12,6 +12,9 @@
 //!                [--engine standard|hardware] [--chunk SECS] [--no-audio] [--mic[=ID]]
 //!       Record a window through the real capture/encode/audio path, printing
 //!       per-chunk capture/encode cost and the process's CPU use.
+//!   hud-replay check <process.exe> <out_dir> [--mic[=ID]] [--engine standard|hardware] [--keep]
+//!       The app's recording check on a window, with its report. A copy of the
+//!       test recording stays in <out_dir> with --keep.
 //!   hud-replay edit <video.mp4> <from ms> <to ms> <edit.json> <out.mp4>
 //!       Make an edited clip the way the editor does (devtest/edit-quick-cash.json).
 //!   hud-replay youtube [video.mp4]
@@ -89,6 +92,46 @@ fn ocr_all_regions(ocr: &Ocr, prof: &HudProfile, img: &Image, t: i64) -> Result<
         out.push(finals_core::ocr::observe(ocr, prof, &name, &r, img, t)?);
     }
     Ok(out)
+}
+
+fn cmd_check(args: &[String]) -> Result<()> {
+    use finals_core::check::{Check, Step};
+    let exe = args.get(1).context("process name")?;
+    let out = PathBuf::from(args.get(2).context("folder")?);
+    std::fs::create_dir_all(&out)?;
+    let mic = args.iter().find_map(|a| a.strip_prefix("--mic").map(|m| m.trim_start_matches('=').to_string()));
+    let settings = finals_core::settings::Settings {
+        game_process: exe.clone(),
+        recordings_dir: out.clone(),
+        record_mic: mic.is_some(),
+        mic_device: mic.unwrap_or_default(),
+        capture_engine: if arg_value(args, "--engine").as_deref() == Some("standard") { CaptureEngine::Standard } else { CaptureEngine::Hardware },
+        ..Default::default()
+    };
+    if game::find_game_window(exe).is_none() {
+        return Err(anyhow!("{exe} has no window"));
+    }
+    let started = Instant::now();
+    let check = Check::start(settings, 0);
+    let (mut step, mut sound, mut voice) = (None, 0.0f32, 0.0f32);
+    loop {
+        let p = check.progress();
+        (sound, voice) = (sound.max(p.sound), voice.max(p.mic));
+        if step != Some(p.step) {
+            println!("{:5.1}s {:?}", started.elapsed().as_secs_f32(), p.step);
+            step = Some(p.step);
+        }
+        if p.step == Step::Done {
+            println!("loudest: sound {sound:.2}, microphone {voice:.2}");
+            let report = p.report.context("no report")?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if let Some(path) = report.path.filter(|_| args.iter().any(|a| a == "--keep")) {
+                std::fs::copy(&path, out.join("check.mp4"))?;
+            }
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// One real upload, always private and only after a yes. Without a file it
@@ -990,6 +1033,7 @@ fn main() -> Result<()> {
         Some("replay") => cmd_replay(&args),
         Some("vod") => cmd_vod(&args),
         Some("capture-test") => cmd_capture_test(&args),
+        Some("check") => cmd_check(&args),
         Some("youtube") => cmd_youtube(&args),
         Some("health") => cmd_health(&args),
         Some("align") => cmd_align(&args),

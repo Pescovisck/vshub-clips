@@ -5,6 +5,14 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## Unreleased
+
+- The first setup now checks that recording works. It records 6 seconds, plays them back, and checks
+  the picture, the game's sound, your microphone, and that Windows can read the text the app needs.
+  If something's wrong, it says what to do. With THE FINALS open it checks the game itself. You can
+  skip it, and run it any time with "Check recording" in Settings.
+- The first setup also asks if you want your voice in your videos, and which microphone to use.
+
 ## 0.12.1 (2026-12-26)
 
 - Publish your clips and reels to YouTube from the app. Press Publish on a video, connect your

@@ -21,9 +21,13 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 use windows::Win32::Graphics::Dxgi::IDXGISurface;
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11SurfaceFromDXGISurface;
 use windows::core::Interface;
-use windows_capture::capture::{Context, GraphicsCaptureApiHandler};
+use windows_capture::capture::{CaptureControl, Context, GraphicsCaptureApiHandler};
 use windows_capture::frame::Frame;
 use windows_capture::graphics_capture_api::InternalCaptureControl;
+use windows_capture::settings::{
+    ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings, MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
+};
+use windows_capture::window::Window;
 
 use crate::audio::AudioPacket;
 use crate::clock;
@@ -294,6 +298,23 @@ pub struct Capture {
     last_perf: i64,
     last_peek: i64,
     fail_backoff_until: i64,
+}
+
+/// Starts capturing a window on a thread of its own.
+pub fn start(hwnd: windows::Win32::Foundation::HWND, shared: Arc<Shared>) -> anyhow::Result<CaptureControl<Capture, anyhow::Error>> {
+    let fps = shared.config.lock().preset.fps.max(1);
+    let interval = std::time::Duration::from_micros((1_000_000 / fps as u64) * 9 / 10);
+    let settings = Settings::new(
+        Window::from_raw_hwnd(hwnd.0),
+        CursorCaptureSettings::WithoutCursor,
+        DrawBorderSettings::WithoutBorder,
+        SecondaryWindowSettings::Default,
+        MinimumUpdateIntervalSettings::Custom(interval),
+        DirtyRegionSettings::Default,
+        ColorFormat::Bgra8,
+        shared,
+    );
+    Capture::start_free_threaded(settings).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 fn out_size(src_w: u32, src_h: u32, target_h: u32) -> (u32, u32) {
