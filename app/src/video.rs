@@ -175,10 +175,13 @@ impl VideoReader {
         const SEEK_OVER_MS: i64 = 3_000;
         let mut now = i64::MIN / 2;
         let mut i = 0;
+        // Seeking lands on the full picture before a moment. In files with few
+        // of them that can still be far off: from there on it's decoded.
+        let mut sought = None;
         while i < at.len() {
-            if at[i] - now > SEEK_OVER_MS {
+            if at[i] - now > SEEK_OVER_MS && sought != Some(i) {
                 self.seek(at[i].max(0))?;
-                now = at[i];
+                sought = Some(i);
             }
             if stop() {
                 return Err(anyhow!("stopped"));
@@ -256,6 +259,21 @@ mod tests {
         let mut s = Sampler::new(60_000, 340);
         assert!(!s.take(59_990));
         assert!(s.take(60_004));
+    }
+
+    #[test]
+    fn finds_moments_far_from_the_last_full_picture() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests-media/one-keyframe.mp4");
+        let mut r = VideoReader::open(&file).unwrap();
+        // It used to seek to the only full picture over and over.
+        let started = std::time::Instant::now();
+        let mut got = Vec::new();
+        r.frames_at(&[1_000, 6_000, 11_000], &|| started.elapsed().as_secs() > 20, &mut |i, t, _| {
+            got.push((i, t));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(got, [(0, 1_000), (1, 6_000), (2, 11_000)]);
     }
 
     #[test]
