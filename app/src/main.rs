@@ -510,8 +510,7 @@ fn music_file(app: &AppHandle, state: &AppState, music: Option<Track>) -> Result
 /// The songs that come with the app, then those in the music folder.
 #[tauri::command(async)]
 fn list_music(app: AppHandle, state: State<'_, AppState>) -> Result<Vec<finals_core::music::Song>, String> {
-    let mut all = app_dir(&app).map(|d| finals_core::music::list(&d)).unwrap_or_default();
-    all.iter_mut().for_each(|s| s.ours = true);
+    let mut all = app_dir(&app).map(|d| finals_core::music::built_in(&d)).unwrap_or_default();
     all.extend(finals_core::music::list(&state.store()?.root));
     Ok(all)
 }

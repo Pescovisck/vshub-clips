@@ -392,7 +392,7 @@ async function wireMusic() {
     const m = r.music;
     const now = songs.find((s) => s.path === m?.path);
     pick.textContent = now?.name || "No music";
-    hear.hidden = $("#rl-mix").hidden = !m; $("#rl-mine").hidden = !m || !!now?.ours;
+    hear.hidden = $("#rl-mix").hidden = !m; $("#rl-mine").hidden = !m || !!now?.mood;
     if (!m) { au.pause(); au.removeAttribute("src"); return; }
     bal.value = m.balance;
     if (au._path !== m.path || !au.src) { au._path = m.path; au.src = fileSrc(m.path); at.max = Math.max(m.from, 0); }
@@ -404,8 +404,8 @@ async function wireMusic() {
   function list() {
     const row = (s) => `<div class="sg"><button class="sg-play" data-try="${esc(s.path)}" data-name="${esc(s.name)}"></button><button class="sg-pick" data-song="${esc(s.path)}" aria-pressed="${s.path === r.music?.path}">${esc(s.name)}</button></div>`;
     const part = (name, all) => (all.length ? `<h4>${name}</h4>${all.map(row).join("")}` : "");
-    const mine = songs.filter((s) => !s.ours), ours = songs.filter((s) => s.ours), top = menu.scrollTop;
-    menu.innerHTML = `<div class="sg"><button class="sg-pick" data-song="" aria-pressed="${!r.music}">No music</button></div>${part("Comes with the app", ours)}${part("Your files", mine)}
+    const moods = [...new Set(songs.map((s) => s.mood).filter(Boolean))], top = menu.scrollTop;
+    menu.innerHTML = `<div class="sg"><button class="sg-pick" data-song="" aria-pressed="${!r.music}">No music</button></div>${part("Your files", songs.filter((s) => !s.mood))}${moods.map((m) => part(esc(m), songs.filter((s) => s.mood === m))).join("")}
       <div class="sg-do"><button class="btn small" id="sg-add">Add a file</button><button class="btn small" id="sg-dir">Open my music folder</button></div>`;
     menu.scrollTop = top; playing();
     $$("[data-song]", menu).forEach((b) => (b.onclick = () => { if (b.dataset.song !== (r.music?.path || "")) choose(b.dataset.song); menu.hidePopover(); }));

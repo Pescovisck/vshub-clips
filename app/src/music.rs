@@ -21,12 +21,12 @@ const KINDS: [&str; 6] = ["mp3", "m4a", "aac", "wav", "flac", "ogg"];
 pub struct Song {
     pub path: PathBuf,
     pub name: String,
-    /// It came with the app.
-    pub ours: bool,
+    /// What it sounds like, for the songs that come with the app.
+    pub mood: Option<String>,
 }
 
 fn song(path: PathBuf) -> Song {
-    Song { name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), path, ours: false }
+    Song { name: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), path, mood: None }
 }
 
 fn is_music(p: &Path) -> bool {
@@ -39,6 +39,28 @@ pub fn list(root: &Path) -> Vec<Song> {
     let mut out: Vec<Song> = files.filter(|p| is_music(p) && p.is_file()).map(song).collect();
     out.sort_by_key(|s| (s.name.to_lowercase(), s.path.clone()));
     out
+}
+
+/// The list of the songs that come with the app, in the folder with them.
+const MOODS: &str = "moods.json";
+
+#[derive(Deserialize)]
+struct Mood {
+    mood: String,
+    songs: Vec<String>,
+}
+
+/// The songs that come with the app, in the order of their list. A file that
+/// isn't on it stays out: updates don't delete what an older version brought.
+pub fn built_in(root: &Path) -> Vec<Song> {
+    let dir = root.join(FOLDER);
+    let moods = std::fs::read(dir.join(MOODS)).map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice::<Vec<Mood>>(&b)?));
+    let moods = moods.unwrap_or_else(|e| {
+        log::warn!("the app's own songs can't be listed: {e:#}");
+        Vec::new()
+    });
+    let all = moods.iter().flat_map(|m| m.songs.iter().map(|s| Song { mood: Some(m.mood.clone()), ..song(dir.join(s)) }));
+    all.filter(|s| is_music(&s.path) && s.path.is_file()).collect()
 }
 
 /// `path` if it's a song in the music folder, as the interface names the file.
@@ -319,6 +341,38 @@ mod tests {
 
     fn at(b: &[u8], n: usize) -> i16 {
         i16::from_le_bytes([b[n * 4], b[n * 4 + 1]])
+    }
+
+    #[test]
+    fn only_listed_songs_come_with_the_app() {
+        let root = folder("moods");
+        assert!(built_in(&root).is_empty());
+        std::fs::create_dir_all(root.join(FOLDER)).unwrap();
+        for f in ["A.ogg", "B.ogg", "old.ogg"] {
+            std::fs::write(root.join(FOLDER).join(f), b"x").unwrap();
+        }
+        std::fs::write(root.join(FOLDER).join(MOODS), r#"[{"mood": "Calm", "songs": ["B.ogg", "gone.ogg"]}, {"mood": "Fast", "songs": ["A.ogg"]}]"#).unwrap();
+        let all: Vec<_> = built_in(&root).into_iter().map(|s| (s.name, s.mood.unwrap())).collect();
+        assert_eq!(all, [("B".into(), "Calm".into()), ("A".to_string(), "Fast".to_string())]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Every song in the repo is on the list once, with its source written down.
+    #[test]
+    fn the_songs_in_the_app_are_listed_with_their_source() {
+        let app = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut listed: Vec<_> = built_in(app).into_iter().map(|s| s.path).collect();
+        let mut there: Vec<_> = list(app).into_iter().map(|s| s.path).collect();
+        listed.sort();
+        there.sort();
+        assert_eq!(listed, there);
+        let moods: Vec<Mood> = serde_json::from_slice(&std::fs::read(app.join(FOLDER).join(MOODS)).unwrap()).unwrap();
+        assert_eq!(moods.iter().map(|m| m.songs.len()).sum::<usize>(), there.len(), "a song on the list has no file");
+        let readme = std::fs::read_to_string(app.join(FOLDER).join("README.md")).unwrap();
+        for p in there {
+            let f = p.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(readme.contains(&format!("| {f} |")), "{f} has no source in the README");
+        }
     }
 
     #[test]

@@ -9,7 +9,8 @@ and 1.0.0 is the first public release.
 
 - Songs in the reel's music list have a play button, to hear the first 15 seconds before
   picking one.
-- Music that comes with the app is listed above your own files.
+- 18 songs come with the app, grouped by mood. All of them are public domain (CC0) music by
+  Abstraction, free to use in any video.
 - OGG files work as music, and start over exactly on the beat in a longer reel.
 
 ## 0.9.2 (2026-12-25)
