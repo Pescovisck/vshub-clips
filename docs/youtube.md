@@ -66,8 +66,14 @@ computer. Anyone who builds the app from source needs their own Google project.
 
 ## Privacy policy
 
-In [privacy-policy.md](privacy-policy.md), to be put on vshub.io, the same domain as the
-app's home page. Update it when the app starts sending or keeping something else.
+In [privacy-policy.md](privacy-policy.md), and online as the VSHUB Clips section of
+https://www.vshub.io/privacy, which is the address for `VSHUB_PRIVACY_URL`. When the app
+starts sending or keeping something else, update both.
+
+## Tried with Google
+
+On December 26, 2026 `youtube-trial.ps1` signed in to a real channel and uploaded a clip as
+private. The Publish window in an installed release hasn't been tried with Google yet.
 
 ## Trying it without Google
 

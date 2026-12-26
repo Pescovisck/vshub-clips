@@ -1,6 +1,6 @@
 # VSHUB Clips privacy policy
 
-*Last updated: (date it goes online)*
+*Last updated: December 26, 2026*
 
 VSHUB Clips is a Windows app that records and clips matches of THE FINALS. It is made by
 Versus Hub. This policy covers the app, not the Versus Hub website.
