@@ -437,6 +437,8 @@ body:has(#clips-page) #toast { right: auto; left: 24px; }
 .cn-b .switch { display: flex; margin: 18px 0; padding: 0; } .cn-b .switch input:checked { background: var(--pick); }
 
 /* ---------- publishing to YouTube ---------- */
+.cn-yt { display: inline-flex; gap: 8px; } .cn-yt[hidden] { display: none; }
+.cn-menu { position: fixed; inset: auto; margin: 0; padding: 6px; background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 2px; box-shadow: 0 8px 24px rgba(0,0,0,.45); }
 .yt .cn-b { flex-basis: 360px; }
 .yt .cn-b form { display: block; }
 .yt .cn-b label, .yt .cn-b h3 { display: block; margin: 14px 0 6px; font-size: 14px; font-weight: 700; }
@@ -486,3 +488,22 @@ body:has(#clips-page) #toast { right: auto; left: 24px; }
 /* Room for the menu: in a narrow window, or beside an update or upload button, it's text only. */
 @media (max-width: 1350px) { .nav .lu { display: none; } }
 @media (max-width: 1520px) { .topbar:has(.update-btn:not([hidden])) .nav .lu { display: none; } }
+
+/* Old recordings on the Highlights page */
+.hl-from { margin: 0 0 18px; }
+.hl-from button { flex: none; }
+.old-s { margin-bottom: 22px; padding: 14px 16px; border: 1px solid var(--line-2); border-radius: 2px; background: var(--panel); }
+.old-l { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.old-t { flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.old-t .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.old-s .meter { margin-top: 12px; }
+.old-s .meter > div { background: var(--fin); }
+.old-new { margin-top: 12px; }
+.old-s details { margin-top: 10px; }
+.old-s summary { cursor: pointer; color: var(--muted); font-size: 13.5px; }
+.old-s details p { margin: 8px 0 0; }
+.old-f { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.old-f span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.old-w { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 22px; }
+.old-e { max-width: 620px; }
+.old-e p { color: var(--muted); }

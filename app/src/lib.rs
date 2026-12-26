@@ -31,7 +31,7 @@
 //! `session`, `calibrate`, `lobby`, `ranked`, `settings`, `store`,
 //! `audio_mix`, `clip`, `costs`, `highlights`, `idents`, `music`, `voice`, `youtube`.
 //! Windows plumbing: `clock`, `ocr`, `encoder`, `audio`, `mic`, `ears`, `capture`, `check`, `game`,
-//! `diagnostics`, `engine`, `explorer`.
+//! `diagnostics`, `engine`, `explorer`, `import`, `vod`.
 
 pub mod align;
 pub mod audio;
@@ -61,6 +61,7 @@ pub mod highlights;
 pub mod hud;
 pub mod icons;
 pub mod idents;
+pub mod import;
 pub mod layout;
 pub mod lobby;
 pub mod mic;
@@ -69,6 +70,7 @@ pub mod logging;
 pub mod mp4info;
 pub mod music;
 pub mod ocr;
+pub mod oldfeed;
 pub mod overhead;
 pub mod postmatch;
 pub mod ranked;
@@ -86,6 +88,7 @@ pub mod types;
 pub mod updates;
 pub mod vault;
 pub mod video;
+pub mod vod;
 pub mod voice;
 pub mod weapon;
 pub mod youtube;

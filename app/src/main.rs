@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use finals_core::engine::{self, Command, EngineEvent, EngineHandle, Status};
 use finals_core::confirm::{self, Answered, Question, Reply};
 use finals_core::export::Part;
+use finals_core::import::{self, Library};
 use finals_core::music::Track;
 use finals_core::scene::Scene;
 use finals_core::session::{EventKind, EventStatus, Session};
@@ -41,11 +42,20 @@ struct AppState {
     check: Mutex<Option<finals_core::check::Check>>,
     /// Signing in to YouTube or uploading to it, while that goes on: set to stop it.
     youtube: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    /// Videos made before this app, and what was found in them.
+    old: Arc<Library>,
+    /// The one being read, and how far it is.
+    reading: Arc<Mutex<Option<(String, f32)>>>,
 }
 
 impl AppState {
     fn store(&self) -> Result<Store, String> {
         Store::new(&self.settings.lock().recordings_dir).map_err(|e| e.to_string())
+    }
+
+    /// Where the report with this id is kept.
+    fn store_of(&self, id: &str) -> Result<Store, String> {
+        if import::is_old(id) { self.old.store().map_err(|e| e.to_string()) } else { self.store() }
     }
 }
 
@@ -310,6 +320,7 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
     let moved = std::mem::replace(&mut *state.settings.lock(), s.clone()).recordings_dir != s.recordings_dir;
     if moved {
         taught::open(&s.recordings_dir);
+        state.old.open(&s.recordings_dir);
     }
     let _ = state.engine.tx.send(Command::SettingsChanged(s.clone()));
     Ok(s)
@@ -352,8 +363,9 @@ fn start_export(
     how: How,
     prep: impl FnOnce(&Store, &Session) -> Result<(Vec<Part>, std::path::PathBuf), String>,
 ) -> Result<(), String> {
+    // The video goes to the clips folder, whichever match it's from.
     let store = state.store()?;
-    let s = store.load_session(&id).map_err(|e| e.to_string())?;
+    let s = state.store_of(&id)?.load_session(&id).map_err(|e| e.to_string())?;
     if is_live(&s, live_id(state).as_deref()) {
         return Err("This game is still recording.".into());
     }
@@ -517,7 +529,7 @@ fn render_reel(
         }
         match (&i.id, &i.path) {
             (Some(id), _) => {
-                let s = store.load_session(id).map_err(|_| "One of the matches in the reel is gone. Take it out and try again.")?;
+                let s = state.store_of(id)?.load_session(id).map_err(|_| "One of the matches in the reel is gone. Take it out and try again.")?;
                 if is_live(&s, live_id(&state).as_deref()) {
                     return Err("One of the matches in the reel is still recording.".into());
                 }
@@ -627,7 +639,7 @@ fn list_sessions(state: State<AppState>) -> Result<Vec<SessionSummary>, String> 
 
 #[tauri::command]
 fn get_session(state: State<AppState>, id: String) -> Result<SessionView, String> {
-    let store = state.store()?;
+    let store = state.store_of(&id)?;
     let s = store.load_session(&id).map_err(|e| e.to_string())?;
     Ok(session_view(&store, s, live_id(&state).as_deref()))
 }
@@ -638,8 +650,8 @@ fn get_session(state: State<AppState>, id: String) -> Result<SessionView, String
 /// report if event times changed.
 #[tauri::command]
 async fn align_session(state: State<'_, AppState>, id: String) -> Result<Option<SessionView>, String> {
-    if !engine::records() {
-        return Ok(None); // Finals Replay does it
+    if !engine::records() || import::is_old(&id) {
+        return Ok(None); // Finals Replay does it, or it's done
     }
     let live = live_id(&state);
     if live.as_deref() == Some(id.as_str()) {
@@ -947,6 +959,134 @@ fn reveal_file(path: String) -> Result<(), String> {
     finals_core::explorer::show_file(path.as_ref()).map_err(|e| format!("{e:#}"))
 }
 
+// ---------------------------------------------------------------- old recordings
+
+#[derive(Clone, Serialize)]
+struct OldProgress {
+    /// The video being read, and how much of it was.
+    id: Option<String>,
+    progress: f32,
+    waiting: usize,
+    /// Why none is being read, if some are waiting: "paused", "game" or "viewer".
+    held: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+struct OldView {
+    #[serde(flatten)]
+    view: import::View,
+    now: OldProgress,
+}
+
+fn game_open(app: &AppHandle) -> bool {
+    finals_core::game::find_process(&app.state::<AppState>().settings.lock().game_process).is_some()
+}
+
+fn old_progress(app: &AppHandle) -> OldProgress {
+    let st = app.state::<AppState>();
+    let reading = st.reading.lock().clone();
+    let held = if st.old.paused() {
+        Some("paused")
+    } else if !engine::records() {
+        Some("viewer")
+    } else if reading.is_none() && game_open(app) {
+        Some("game")
+    } else {
+        None
+    };
+    OldProgress { id: reading.as_ref().map(|r| r.0.clone()), progress: reading.map_or(0.0, |r| r.1), waiting: st.old.waiting(), held }
+}
+
+fn old_view(app: &AppHandle) -> Result<OldView, String> {
+    let view = app.state::<AppState>().old.view().map_err(|e| e.to_string())?;
+    Ok(OldView { view, now: old_progress(app) })
+}
+
+#[tauri::command(async)]
+fn old_recordings(app: AppHandle) -> Result<OldView, String> {
+    old_view(&app)
+}
+
+/// Asks for a folder of videos and adds what's in it. None if none was picked.
+#[tauri::command(async)]
+fn add_old_folder(app: AppHandle) -> Result<Option<usize>, String> {
+    let owner = app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map_or(0, |h| h.0 as isize);
+    let Some(folder) = import::pick_folder(owner).map_err(|e| format!("{e:#}"))? else { return Ok(None) };
+    app.state::<AppState>().old.add(&folder).map(Some).map_err(|e| format!("{e:#}"))
+}
+
+/// Takes a folder off the list. The videos in it stay as they are.
+#[tauri::command(async)]
+fn remove_old_folder(app: AppHandle, folder: String) -> Result<OldView, String> {
+    app.state::<AppState>().old.remove(folder.as_ref()).map_err(|e| format!("{e:#}"))?;
+    old_view(&app)
+}
+
+#[tauri::command(async)]
+fn pause_old(app: AppHandle, on: bool) -> Result<OldView, String> {
+    app.state::<AppState>().old.pause(on).map_err(|e| format!("{e:#}"))?;
+    old_view(&app)
+}
+
+/// Reads old recordings one at a time while THE FINALS is closed. Tells how it
+/// goes with "old" events.
+fn read_old_recordings(app: AppHandle) {
+    use std::time::{Duration, Instant};
+    let run = move || {
+        unsafe {
+            use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+        }
+        let threads = (std::thread::available_parallelism().map_or(2, |n| n.get()) / 3).clamp(1, 4);
+        // Not while the app is starting.
+        std::thread::sleep(Duration::from_secs(15));
+        app.state::<AppState>().old.look_again();
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let st = app.state::<AppState>();
+            if st.old.paused() || st.old.waiting() == 0 || st.exporting.lock().is_some() || st.updating.load(Ordering::Relaxed) || game_open(&app) {
+                continue;
+            }
+            let Some(v) = st.old.next() else { continue };
+            let player = st.settings.lock().player_name.clone();
+            if player.is_empty() {
+                continue; // your elims can't be told from the others'
+            }
+            let (prof, _) = finals_core::hud::HudProfile::load_or_default(&config_dir());
+            // Asked for every picture; looking for the game takes longer.
+            let last = Mutex::new((Instant::now(), false));
+            let stop = || {
+                let mut l = last.lock();
+                if !l.1 && l.0.elapsed() > Duration::from_secs(1) {
+                    *l = (Instant::now(), st.old.paused() || st.updating.load(Ordering::Relaxed) || game_open(&app));
+                }
+                l.1
+            };
+            let told = Mutex::new(0.0f32);
+            let progress = |ms: i64| {
+                let p = (ms as f32 / v.length_ms.max(1) as f32).min(1.0);
+                let mut t = told.lock();
+                if p - *t >= 0.01 {
+                    *t = p;
+                    *st.reading.lock() = Some((v.id.clone(), p));
+                    let _ = app.emit("old", old_progress(&app));
+                }
+            };
+            *st.reading.lock() = Some((v.id.clone(), 0.0));
+            let _ = app.emit("old", old_progress(&app));
+            let res = st.old.read(&v, &player, &prof, threads, &stop, &progress);
+            *st.reading.lock() = None;
+            if let Err(e) = res {
+                // The disk is full or the like: not again and again.
+                log::warn!("old recordings: {e:#}");
+                std::thread::sleep(Duration::from_secs(60));
+            }
+            let _ = app.emit("old", old_progress(&app));
+        }
+    };
+    let _ = std::thread::Builder::new().name("old-recordings".into()).spawn(run);
+}
+
 // ---------------------------------------------------------------- YouTube
 
 fn youtube_config() -> Result<Config, String> {
@@ -1068,6 +1208,7 @@ fn youtube_stop(state: State<AppState>) {
 fn youtube_open(page: String, id: Option<String>) -> Result<(), String> {
     match page.as_str() {
         "video" => open_page(&youtube::video_url(&id.unwrap_or_default()).ok_or("not a video")?),
+        "studio" => open_page("https://studio.youtube.com/"),
         "terms" => open_page("https://www.youtube.com/t/terms"),
         "google-privacy" => open_page("https://policies.google.com/privacy"),
         "access" => open_page("https://security.google.com/settings/security/permissions"),
@@ -1356,8 +1497,14 @@ fn main() {
         .register_asynchronous_uri_scheme_protocol("media", |ctx, req, responder| {
             let root = ctx.app_handle().try_state::<AppState>().map(|s| s.settings.lock().recordings_dir.clone());
             let ours = app_dir(ctx.app_handle()).map(|d| d.join(finals_core::music::FOLDER));
+            // Of the old recordings, only the videos themselves.
+            let old = ctx.app_handle().try_state::<AppState>().map(|s| s.old.clone());
             std::thread::spawn(move || match root {
-                Some(root) => responder.respond(media_response(&std::iter::once(root).chain(ours).collect::<Vec<_>>(), &req)),
+                Some(root) => {
+                    let asked = std::path::PathBuf::from(percent_decode(req.uri().path().trim_start_matches('/')));
+                    let old = old.filter(|o| o.has(&asked)).map(|_| asked);
+                    responder.respond(media_response(&std::iter::once(root).chain(ours).chain(old).collect::<Vec<_>>(), &req))
+                }
                 None => responder.respond(tauri::http::Response::builder().status(503).body(Vec::new()).unwrap()),
             });
         })
@@ -1420,7 +1567,11 @@ fn main() {
             if std::env::args().any(|a| a == "--overhead-test") {
                 let _ = eng.tx.send(Command::OverheadTest);
             }
-            app.manage(AppState { settings: Mutex::new(settings.clone()), engine: eng, open_game: Mutex::new(None), exporting: Arc::new(Mutex::new(None)), stop_export: Default::default(), update: Mutex::new(None), updating: Default::default(), mic_test: Mutex::new(None), check: Mutex::new(None), youtube: Default::default() });
+            app.manage(AppState { settings: Mutex::new(settings.clone()), engine: eng, open_game: Mutex::new(None), exporting: Arc::new(Mutex::new(None)), stop_export: Default::default(), update: Mutex::new(None), updating: Default::default(), mic_test: Mutex::new(None), check: Mutex::new(None), youtube: Default::default(), old: Default::default(), reading: Default::default() });
+            app.state::<AppState>().old.open(&settings.recordings_dir);
+            if engine::records() {
+                read_old_recordings(handle.clone());
+            }
             listen_for_show(handle.clone());
             if updates_on(&handle) {
                 watch_for_updates(handle.clone());
@@ -1546,7 +1697,11 @@ fn main() {
             check_update,
             update_blocked,
             install_update,
-            open_release_notes
+            open_release_notes,
+            old_recordings,
+            add_old_folder,
+            remove_old_folder,
+            pause_old
         ])
         .run(tauri::generate_context!())
         .expect("error while running VSHUB Clips");

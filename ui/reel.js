@@ -15,12 +15,14 @@ function momentName(m) {
     case "revives": return m.count === 2 ? "Double revive" : `${m.count} revives`;
     case "laugh": return "You laughed";
     case "shout": return "You got loud";
+    case "elim": return "One elim";
+    case "clip": return "Clip";
     default: return "Your bookmark";
   }
 }
 function momentWhy(m) {
   const secs = Math.max(1, Math.round(m.span_ms / 1000)), took = `in ${plural(secs, "second")}`;
-  const why = { team_wipe: `${m.count} elims by you ${took}`, elims: `${m.count} elims ${took}${m.wipes ? `, finishing ${m.wipes > 1 ? `${m.wipes} teams` : "a team"}` : ""}`, winner: "Last elim before you won", payback: `Back at ${m.who} ${took}`, revives: `${m.count} teammates up ${took}`, laugh: `Heard you laugh for ${plural(secs, "second")}`, shout: `Heard you shout for ${plural(secs, "second")}`, marked: "You marked it" }[m.kind];
+  const why = { team_wipe: `${m.count} elims by you ${took}`, elims: `${m.count} elims ${took}${m.wipes ? `, finishing ${m.wipes > 1 ? `${m.wipes} teams` : "a team"}` : ""}`, winner: "Last elim before you won", payback: `Back at ${m.who} ${took}`, revives: `${m.count} teammates up ${took}`, laugh: `Heard you laugh for ${plural(secs, "second")}`, shout: `Heard you shout for ${plural(secs, "second")}`, marked: "You marked it", elim: "1 elim", clip: m.s?.file }[m.kind];
   const also = m.also.map((k) => MOMENT_ALSO[k]).filter(Boolean);
   const by = momentWeapon(m) ? `${why} with ${momentWeapon(m)}` : why;
   return also.length ? `${by}, ${momentWeapon(m) ? "plus" : "with"} ${also.join(" and ")}` : by;
@@ -55,7 +57,7 @@ function pickCard(item, still, ms, name, small) {
       <span class="cc-b"><b>${esc(name)}</b>${small.map((t) => `<small>${esc(t)}</small>`).join("")}</span></button>
       <span class="pk-do"><button class="pk-play" aria-label="Watch ${esc(name)}">${ico("play")}Watch</button>${item ? `<button class="pk-edit" aria-label="Edit ${esc(name)}" title="Change where it starts and ends">${ico("pencil")}Edit</button>` : ""}</span></div>`;
 }
-const momentCard = (m) => pickCard(momentItem(m), stillTag(m.path, m.still_ms), itemMs(momentItem(m)), momentName(m), [momentWhy(m), `${m.s.map ? mapLook(m.s.map).title + ", " : ""}${when(m.from_ms).day} ${when(m.from_ms).time}`]);
+const momentCard = (m) => pickCard(momentItem(m), stillTag(m.path, m.still_ms), itemMs(momentItem(m)), momentName(m), [momentWhy(m), `${m.s.map ? mapLook(m.s.map).title + ", " : ""}${m.s.old ? new Date(m.from_ms).toLocaleDateString(undefined, { dateStyle: "medium" }) : `${when(m.from_ms).day} ${when(m.from_ms).time}`}`]);
 function wirePicks(el, items, watch) {
   $$(".pick", el).forEach((c, i) => {
     if (items[i]) $(".pk", c).onclick = () => toggleReel(items[i]);
@@ -108,11 +110,11 @@ async function watchMoment(m) {
   const where = m.s.map ? mapLook(m.s.map).title : "";
   box.innerHTML = `<div class="cn-v"></div>
     <div class="cn-b"><h2>${esc(momentName(m))}</h2><p>${esc(momentWhy(m))}.<br>${where ? esc(where) + ", " : ""}${when(m.from_ms).day} ${when(m.from_ms).time}.</p>
-      <div class="row"><button class="btn" id="cn-reel" data-key="${esc(item.key)}"></button><button class="btn" id="cn-edit">${ico("pencil")}Edit</button><button class="btn" id="cn-match">${ico("swords")}Open the match</button><button class="btn" id="cn-close">${ico("x")}Close</button></div></div>`;
+      <div class="row"><button class="btn" id="cn-reel" data-key="${esc(item.key)}"></button><button class="btn" id="cn-edit">${ico("pencil")}Edit</button>${m.s.old ? "" : `<button class="btn" id="cn-match">${ico("swords")}Open the match</button>`}<button class="btn" id="cn-close">${ico("x")}Close</button></div></div>`;
   const seek = clipPlayer($(".cn-v", box), chunks, item.from, item.to);
   $("#cn-reel").onclick = () => toggleReel(item);
   $("#cn-close").onclick = closeClip;
-  $("#cn-match").onclick = () => { closeClip(); openMoment(m); };
+  if ($("#cn-match")) $("#cn-match").onclick = () => { closeClip(); openMoment(m); };
   $("#cn-edit").onclick = () => editClip(item);
   markPicks(); box.showModal(); seek(item.from, true);
 }

@@ -621,6 +621,7 @@ async function renderHighlights() {
   // Back from the layouts, the page is where it was left.
   $("#rl-edit").onclick = () => { state.hlBack = { top: document.querySelector("main").scrollTop, all: paintMoments.all }; };
   await loadSessions();
+  if (state.hlFrom && (!state.old || !back)) { state.oldNew = false; await loadOld(); }
   paintMoments(back?.all);
   if (back && $("#clips-page")) document.querySelector("main").scrollTop = back.top;
 }
@@ -628,22 +629,31 @@ async function renderHighlights() {
 function paintMoments(all = false) {
   paintMoments.all = all; paintMoments.again = () => paintMoments(all);
   const el = $("#moments"); if (!el) return;
+  if (state.hlFrom === "old") return paintOld(el, all);
   // Only the weapons these moments have, and only when there's a choice.
   const arms = [...new Set(momentsOf(state.sessions).flatMap((m) => m.weapons || []).filter(Boolean))].sort();
   if (!arms.includes(state.arm)) state.arm = "";
   const groups = playSessions(withWeapon(state.sessions || [], state.arm)).filter((g) => momentsOf(g).length);
-  if (!groups.length) { el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Your best moments show up here after a match: multiple elims, team wipes, paybacks and wins. With your microphone in the recording, also when you laugh or shout.</p></div></div>`; return; }
+  if (!groups.length) { el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Your best moments show up here after a match: multiple elims, team wipes, paybacks and wins. With your microphone in the recording, also when you laugh or shout.</p></div></div>${sourcePicker()}`; wireSource(el); return; }
   const shown = groups.slice(0, all ? groups.length : 2);
-  el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Click the ones you want in your reel, pick a layout and create the video.</p></div>${arms.length > 1 ? `<select id="mo-arm" aria-label="Weapon"><option value="">Every weapon</option>${arms.map((w) => `<option ${w === state.arm ? "selected" : ""}>${esc(w)}</option>`).join("")}</select>` : ""}</div>` + shown.map((g, i) => `<section class="night" data-g="${i}"><div class="night-h"><h2>${esc(sessionName(g).day)}</h2><span class="sub">${plural(momentsOf(g).length, "moment")}</span>${bestOf(g).length > 1 ? `<button class="btn small" data-best="${i}">${ico("sparkles")}Pick the best ${bestOf(g).length}</button>` : ""}</div><div class="clip-grid"></div></section>`).join("")
+  el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Click the ones you want in your reel, pick a layout and create the video.</p></div>${arms.length > 1 ? `<select id="mo-arm" aria-label="Weapon"><option value="">Every weapon</option>${arms.map((w) => `<option ${w === state.arm ? "selected" : ""}>${esc(w)}</option>`).join("")}</select>` : ""}</div>${sourcePicker()}` + shown.map((g, i) => `<section class="night" data-g="${i}"><div class="night-h"><h2>${esc(sessionName(g).day)}</h2><span class="sub">${plural(momentsOf(g).length, "moment")}</span>${bestOf(g).length > 1 ? `<button class="btn small" data-best="${i}">${ico("sparkles")}Pick the best ${bestOf(g).length}</button>` : ""}</div><div class="clip-grid"></div></section>`).join("")
     + (groups.length > shown.length ? `<div class="row more"><button class="btn" id="mo-more">${ico("chevron-down")}Show older moments</button></div>` : "");
   shown.forEach((g, i) => {
-    const grid = $(`[data-g="${i}"] .clip-grid`, el), list = momentsOf(g).sort((a, b) => b.score - a.score);
-    const draw = (n) => { grid.innerHTML = list.slice(0, n).map(momentCard).join("") + (list.length > n ? `<button class="ccard mo-all">${plural(list.length - n, "more moment")}</button>` : ""); wirePicks(grid, list.slice(0, n).map(momentItem), (k) => watchMoment(list[k])); const b = $(".mo-all", grid); if (b) b.onclick = () => draw(list.length); };
-    draw(list.length > 8 ? 7 : 8);
+    momentGrid($(`[data-g="${i}"] .clip-grid`, el), momentsOf(g).sort((a, b) => b.score - a.score));
     const best = $(`[data-best="${i}"]`, el); if (best) best.onclick = () => openReelOf(g, `Best of ${sessionName(g).day.toLowerCase()}`);
   });
+  wireSource(el);
   if ($("#mo-arm")) $("#mo-arm").onchange = (e) => { state.arm = e.target.value; paintMoments(all); $("#mo-arm")?.focus(); };
   if ($("#mo-more")) $("#mo-more").onclick = () => paintMoments(true);
+}
+// The first of these moments, and the rest on request.
+function momentGrid(grid, list) {
+  const draw = (n) => {
+    grid.innerHTML = list.slice(0, n).map(momentCard).join("") + (list.length > n ? `<button class="ccard mo-all">${plural(list.length - n, "more moment")}</button>` : "");
+    wirePicks(grid, list.slice(0, n).map(momentItem), (k) => watchMoment(list[k]));
+    const b = $(".mo-all", grid); if (b) b.onclick = () => draw(list.length);
+  };
+  draw(list.length > 8 ? 7 : 8);
 }
 // Sections still being built say so.
 function renderCommunity() {
@@ -2666,6 +2676,7 @@ async function boot() {
     } else if (ev.error === "cancelled") toast("Stopped. Nothing was saved.");
     else if (ev.error) toast(`Couldn't save the ${ev.clip && !made?.reel ? "clip" : "video"}: ${esc(ev.error)}`, 10000);
   });
+  listen("old", (e) => oldNow(e.payload));
   listen("session-saved", (e) => {
     const id = e.payload;
     toast(`Game report ready. <a class="btn small primary" href="#/game/${encodeURIComponent(id)}">View</a>`, 15000);
@@ -2742,6 +2753,14 @@ var MockBackend = (() => {
     summaries[1].moments = [mo("elims", 4, s0 - 0.5 * 3600e3, 21e3, 90, 2, { weapons: ["Sword", "Sword", "Throwing Knives", "Sword"] }), mo("winner", 1, s0 - 0.4 * 3600e3, 0, 50, 3), mo("revives", 2, s0 - 0.45 * 3600e3, 7e3, 35, 1)];
     summaries[6].moments = [mo("elims", 3, now - 29.9 * 3600e3, 11e3, 70, 1)];
   }
+  const oldAt = new Date(2025, 5, 7, 21, 30).getTime(), oldSample = { folders: ["D:\\Videos\\Captures\\THE FINALS - TO EDIT"], paused: false, now: { id: "v9", progress: 0.4, waiting: 2, held: null }, videos: [
+    ...[["RED CANISTER", "clip", 0, []], ["MINIGUN", "elims", 3, ["M134 Minigun", "M134 Minigun", "M134 Minigun"]], ["MINIGUN", "elim", 1, ["M134 Minigun"]], ["Full Matches / QC", "team_wipe", 3, ["ARN-220", "ARN-220", null]], ["Full Matches / QC", "elim", 1, ["ARN-220"], 5], ["", "winner", 1, ["FCAR"]]].map(([group, kind, count, weapons, score = 40 + count], i) => ({
+      id: `v${i}`, name: `clip_2073850_2025060${i + 1}_213045`, group: group || "THE FINALS - TO EDIT", at_ms: oldAt + i * 86400e3, length_ms: 30e3, clip: true, state: "done", error: null,
+      found: [{ id: `old_${i}_1`, started_ms: oldAt + i * 86400e3, mode: null, map: i % 2 ? "Monaco" : null, moments: [{ kind, count, wipes: 0, span_ms: 6e3, who: null, also: [], weapons, from_ms: oldAt + i * 86400e3, to_ms: oldAt + i * 86400e3 + 30e3, score, path: `/devtest/recordings/chunks/c${i % 3 + 1}.webm`, still_ms: 4e3 }] }] })),
+    { id: "v8", name: "broken", group: "MINIGUN", at_ms: oldAt, length_ms: 3e4, clip: true, state: "failed", error: "no video", found: [] },
+    ...["v9", "v10"].map((id) => ({ id, name: `The Finals - 2024-12-07 1-23-45 AM ${id}`, group: "Full Matches / QC", at_ms: oldAt, length_ms: 9e5, clip: false, state: "waiting", error: null, found: [] }))] };
+  const mockOld = { folders: [], paused: false, videos: [], now: { id: null, progress: 0, waiting: 0, held: null } };
+  if (new URLSearchParams(location.search).has("old")) Object.assign(mockOld, oldSample);
   return {
     invoke: async (cmd, args, options) => {
       switch (cmd) {
@@ -2753,7 +2772,7 @@ var MockBackend = (() => {
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
         case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;
-        case "app_version": return "0.12.1-dev";
+        case "app_version": return "0.13.0-dev";
         case "mic_test_start": mockMic = { volume: args.volume, t0: performance.now() }; return null;
         case "mic_test_stop": mockMic = null; return null;
         case "mic_test_volume": if (mockMic) mockMic.volume = args.volume; return null;
@@ -2829,6 +2848,11 @@ var MockBackend = (() => {
         case "delete_clip": mockClips.splice(mockClips.findIndex((x) => x.path === args.path), 1); return null;
         case "list_sessions": return summaries;
         case "ranked_history": return new URLSearchParams(location.search).has("norank") ? [] : history;
+        // Dev hook: ?old = a folder of old recordings, being read
+        case "old_recordings": return structuredClone(mockOld);
+        case "add_old_folder": Object.assign(mockOld, oldSample); return mockOld.videos.length;
+        case "remove_old_folder": Object.assign(mockOld, { folders: [], videos: [] }); return structuredClone(mockOld);
+        case "pause_old": mockOld.paused = args.on; mockOld.now.held = args.on ? "paused" : null; return structuredClone(mockOld);
         case "map_art": return ({ "Fangwai City": { images: [], colour: [186, 23, 68] }, "Galaxy Estates": { images: [], colour: [214, 127, 35] } });
         case "get_session": {
           // Dev hook: ?real=<served recordings dir> loads a real report + chunks over HTTP.
