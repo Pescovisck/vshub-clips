@@ -40,6 +40,10 @@ const FINISH: Duration = Duration::from_secs(20);
 /// On the meter's scale (0 at -60 dBFS): louder than a quiet room's hiss.
 const HEARD: f32 = 0.35;
 
+/// A muted microphone's loudest sample: Windows' conversion can leave a 1 in
+/// what was silence.
+const SILENT: u16 = 2;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Step {
@@ -349,7 +353,7 @@ fn judge_mic(on: bool, opened: bool, peak: u16, level: f32) -> Finding {
         _ if !on => found(Grade::Off, "off"),
         _ if !opened => found(Grade::Bad, "not_opened"),
         // Even a quiet room makes some noise: nothing at all is a mute button.
-        _ if peak == 0 => found(Grade::Look, "muted"),
+        _ if peak <= SILENT => found(Grade::Look, "muted"),
         _ if level < HEARD => found(Grade::Look, "quiet"),
         _ => found(Grade::Good, "ok"),
     }
@@ -423,6 +427,7 @@ mod tests {
         assert_eq!(grade(judge_mic(false, false, 0, 0.0)), (Grade::Off, "off"));
         assert_eq!(grade(judge_mic(true, false, 0, 0.0)), (Grade::Bad, "not_opened"));
         assert_eq!(grade(judge_mic(true, true, 0, 0.0)), (Grade::Look, "muted"));
+        assert_eq!(grade(judge_mic(true, true, 1, 0.0)), (Grade::Look, "muted"));
         // Too quiet for the meter, but not muted.
         assert_eq!(grade(judge_mic(true, true, 20, meter_level(&[[20, -20]]))), (Grade::Look, "quiet"));
         // A quiet room is about -50 dBFS; talking peaks well above -39.
