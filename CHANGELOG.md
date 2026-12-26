@@ -7,9 +7,9 @@ and 1.0.0 is the first public release.
 
 ## Unreleased
 
-- "Measure overhead" in the settings asks first: while it runs, nothing you play is saved or
-  counted. It only starts with THE FINALS open (it used to wait and start with your next
-  match), the first page says so while it runs, and you can stop it.
+- "Measure overhead" never costs you a match any more. It used to stop reading and recording
+  for 11 minutes, whatever you played. Now it only measures in the game's menus, pauses the
+  moment you leave them, and goes on when you're back. You can also stop it.
 - Assists that come in while you're dead are kept when the scoreboard has them too.
 - "Eliminated by a hazard" is recognised when its letters are read slightly wrong.
 

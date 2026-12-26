@@ -65,8 +65,10 @@ pub struct Status {
     pub ocr_ok: bool,
     pub player_name_missing: bool,
     pub diagnostics: bool,
-    /// The overhead test's progress, while one runs.
+    /// The overhead test's progress, from when it's asked for to its end.
     pub overhead_test: Option<String>,
+    /// It's measuring now, not paused.
+    pub overhead_measuring: bool,
     /// A game is in progress, but its mode isn't recorded (settings).
     pub skipped_mode: Option<String>,
     pub last_frame_age_ms: i64,
@@ -88,9 +90,8 @@ pub enum Command {
     FinishSession,
     Bookmark,
     /// Measure what each part of the app costs the game (~11 minutes).
-    /// Nothing is reported meanwhile. `wait`: start once the game is up,
-    /// else only if it's being captured now.
-    OverheadTest { wait: bool },
+    /// Only in the game's menus; matches are recorded as usual.
+    OverheadTest,
     StopOverheadTest,
     Shutdown,
 }
@@ -204,7 +205,6 @@ struct Engine {
     /// A running overhead test.
     overhead: Option<crate::overhead::OverheadTest>,
     /// Asked for; starts once the game is captured.
-    overhead_pending: bool,
     /// Where the stage timeline goes, and the last stage written to it.
     overhead_log: Option<std::path::PathBuf>,
     overhead_last: u8,
@@ -331,7 +331,6 @@ impl Engine {
             errors: VecDeque::new(),
             ocr_ms: 0.0,
             overhead: None,
-            overhead_pending: false,
             overhead_log: None,
             overhead_last: 0,
             last_autosave: Instant::now(),
@@ -415,13 +414,16 @@ impl Engine {
                     Command::SettingsChanged(s) => self.apply_settings(s),
                     Command::FinishSession => self.finalize(FinalizeReason::UserRequested),
                     Command::Bookmark => self.bookmark(),
-                    Command::OverheadTest { wait } => {
-                        let start = crate::overhead::may_start(wait, self.run.is_some() && self.game_running, self.overhead.is_some());
-                        self.overhead_pending |= start;
-                        log::info!("overhead test requested{}", if start { "" } else { ", not started" });
+                    Command::OverheadTest => {
+                        if self.overhead.is_none() {
+                            self.overhead = Some(crate::overhead::OverheadTest::new());
+                            let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
+                            self.overhead_log = Some(self.store.root.join(format!("overhead_stages_{stamp}.csv")));
+                            self.overhead_last = 0;
+                            log::info!("overhead test requested; it runs in the game's menus");
+                        }
                     }
                     Command::StopOverheadTest => {
-                        self.overhead_pending = false;
                         if self.overhead.is_some() {
                             self.end_overhead();
                             log::info!("overhead test stopped");
@@ -456,7 +458,7 @@ impl Engine {
             }
             let want = self.game_running && self.manager.want_recording(now) && self.skipped_mode().is_none();
             self.shared.want_record.store(want, Ordering::Relaxed);
-            self.ears.listen(want && self.manager.session.is_some() && self.overhead.is_none() && self.settings.listens());
+            self.ears.listen(want && self.manager.session.is_some() && self.settings.listens());
             self.take_reactions();
             self.overhead_tick(now);
 
@@ -647,10 +649,6 @@ impl Engine {
                 if let (Some(t), Some(r)) = (self.overhead.as_mut(), crate::overhead::parse_overlay(&obs.lines)) {
                     t.add(clock::now_ms(), r);
                 }
-                continue;
-            }
-            // The test game isn't a report: nothing is detected meanwhile.
-            if self.overhead.is_some() {
                 continue;
             }
             self.ocr_ms = self.ocr_ms * 0.95 + ms * 0.05;
@@ -962,38 +960,42 @@ impl Engine {
 
     // ----------------------------------------------------------- status
 
-    /// Drive a running overhead test: switch the app's parts per stage, and
-    /// at the end write the report and put everything back.
+    /// Drive a running overhead test: switch the app's parts per stage while
+    /// the game is in its menus, everything back on the moment it isn't, and
+    /// at the end write the report.
     fn overhead_tick(&mut self, now: i64) {
-        if self.overhead_pending && self.run.is_some() && self.game_running {
-            self.overhead_pending = false;
-            self.finalize(FinalizeReason::UserRequested);
-            self.overhead = Some(crate::overhead::OverheadTest::new(now));
-            let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
-            self.overhead_log = Some(self.store.root.join(format!("overhead_stages_{stamp}.csv")));
-            self.overhead_last = 0;
-            log::info!("overhead test started");
-        }
-        let Some(t) = &self.overhead else { return };
-        let stage = t.stage_at(now);
+        use crate::overhead::Now;
+        let in_menu = self.game_running && self.run.is_some() && self.manager.idle_in_menu(now);
+        let Some(t) = self.overhead.as_mut() else { return };
+        let state = t.tick(now, in_menu);
         // Stage timeline for fpsmon: "epoch_ms,label", then "end".
-        let code = stage.map(|s| s as u8).unwrap_or(255);
+        let (code, label) = match state {
+            Now::Measuring(s) => (s as u8, s.label()),
+            Now::Paused => (0, "paused"),
+            Now::Done => (255, "end"),
+        };
         if code != self.overhead_last {
             self.overhead_last = code;
+            log::info!("overhead test: {label}");
             if let Some(p) = &self.overhead_log {
                 use std::io::Write;
                 if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-                    let _ = writeln!(f, "{now},{}", stage.map(|s| s.label()).unwrap_or("end"));
+                    let _ = writeln!(f, "{now},{label}");
                 }
             }
         }
-        match stage {
-            Some(stage) => {
+        match state {
+            Now::Measuring(stage) => {
                 self.shared.test_stage.store(stage as u8, Ordering::Relaxed);
                 self.diag_enabled.store(stage.diagnostics(), Ordering::Relaxed);
-                self.shared.want_record.store(self.game_running && stage.records(), Ordering::Relaxed);
+                // Only ever more recording than usual, never less.
+                self.shared.want_record.fetch_or(stage.records(), Ordering::Relaxed);
             }
-            None => {
+            Now::Paused => {
+                self.shared.test_stage.store(0, Ordering::Relaxed);
+                self.diag_enabled.store(self.settings.diagnostics, Ordering::Relaxed);
+            }
+            Now::Done => {
                 let report = t.report();
                 self.end_overhead();
                 let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
@@ -1064,11 +1066,15 @@ impl Engine {
             player_name_missing: self.settings.player_name.trim().is_empty(),
             diagnostics: self.settings.diagnostics,
             skipped_mode: self.skipped_mode(),
-            overhead_test: self.overhead.as_ref().and_then(|t| {
-                let s = t.stage_at(now)?;
-                let left = (t.started_ms + crate::overhead::OverheadTest::total_ms() - now).max(0) / 1000;
-                Some(format!("Measuring overhead: {} ({}:{:02} left)", s.label(), left / 60, left % 60))
+            overhead_test: self.overhead.as_ref().map(|t| {
+                let left = t.left_ms() / 1000;
+                let what = match t.stage().filter(|_| t.measuring()) {
+                    Some(s) => format!("Measuring: {}", s.label()),
+                    None => "Paused, goes on in the game's menu".into(),
+                };
+                format!("{what} ({}:{:02} left)", left / 60, left % 60)
             }),
+            overhead_measuring: self.overhead.as_ref().is_some_and(|t| t.measuring()),
             last_frame_age_ms: now - self.shared.last_frame_ms.load(Ordering::Relaxed),
             profile_warning: self.profile_warning.clone(),
             perf: self.shared.perf(),

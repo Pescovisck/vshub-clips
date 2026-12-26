@@ -770,6 +770,12 @@ impl SessionManager {
         }
     }
 
+    /// In the game's menu with nothing to record or report: no game open, the
+    /// menu up a while and still there at the last looks.
+    pub fn idle_in_menu(&self, now: i64) -> bool {
+        self.session.is_none() && !self.want_recording(now) && now - self.last_menu < 8_000
+    }
+
     fn ensure_session(&mut self, t: i64, out: &mut Vec<Action>) {
         if self.session.is_none() {
             let mut s = Session::new(t, &self.player);
@@ -2300,8 +2306,11 @@ mod tests {
             m.on_signal(&Signal::Menu { t });
         }
         assert!(!m.want_recording(30_000));
+        assert!(m.idle_in_menu(30_000));
+        assert!(!m.idle_in_menu(40_000), "the menu is gone");
         m.on_signal(&Signal::InMatch { t: 31_000, clock: None });
         assert!(m.want_recording(31_000));
+        assert!(!m.idle_in_menu(31_000));
     }
 
     #[test]

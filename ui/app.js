@@ -739,9 +739,7 @@ function updateDashboardLive() {
   if (s?.player_name_missing) banner.push(`<div class="banner"><div><b>Set your in-game name.</b></div><span class="spacer"></span><a class="btn primary" href="#/settings">Open settings</a></div>`);
   if (s && !s.ocr_ok) banner.push(`<div class="banner err"><div><b>Text recognition unavailable.</b> <span class="sub">Install the English language pack in Windows.</span></div></div>`);
   if (s?.profile_warning) banner.push(`<div class="banner err"><div>${esc(s.profile_warning)}</div></div>`);
-  if (s?.overhead_test) banner.unshift(`<div class="banner err"><div><b>Your matches aren't being recorded: the overhead test is running.</b> <span class="sub">Nothing you play is saved or counted until it ends.</span></div><span class="spacer"></span><button class="btn primary" id="stop-overhead">Stop the test</button></div>`);
   $("#dash-banner").innerHTML = banner.join("");
-  if ($("#stop-overhead")) $("#stop-overhead").onclick = () => invoke("stop_overhead_test").then(() => toast("Test stopped. Recording is back to normal.")).catch((e) => toast(esc(e)));
   if ($("#take-over")) $("#take-over").onclick = () => invoke("restart_app").catch((e) => toast(esc(e)));
 
   // Laid out like the Storage card beside it: heading, the state in big type,
@@ -759,9 +757,9 @@ function updateDashboardLive() {
     note = lv ? [lv.mode || (lv.tournament ? "Tournament" : "Match"), `started ${new Date(lv.started_ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`, lv.matches?.length > 1 ? `round ${lv.matches.length}` : ""].filter(Boolean).join(" · ") : "Saving footage in the background.";
   } else { icon = "ready"; title = "Ready"; note = "Recording starts when a match begins."; }
   if (s?.engine_fallback) { note = "Hardware engine unavailable, using Standard."; warn = true; }
-  if (s?.overhead_test) { icon = "warn"; title = "Measuring overhead"; note = s.overhead_test; }
+  if (s?.overhead_measuring) { icon = "warn"; title = "Measuring overhead"; note = `${s.overhead_test}. Pauses for your matches.`; }
   // A game of a mode left out in settings: found, but not recorded.
-  const skipped = s?.skipped_mode && !s?.overhead_test ? s.skipped_mode : null;
+  const skipped = s?.skipped_mode && !s?.overhead_measuring ? s.skipped_mode : null;
   if (skipped) { icon = ""; title = "Not recording"; note = `${skipped} isn't recorded`; }
   const step = (label, on, bad) => `<div class="st-step ${on ? "on" : ""} ${bad ? "bad" : ""}"><i></i><span>${label}</span></div>`;
   const lastFrame = capOk ? "receiving frames" : stalled ? "no frames (game minimised?)" : "not capturing";
@@ -2528,24 +2526,24 @@ async function renderSettings() {
   // Advanced.
   $("#adv-disc").onclick = () => { const o = $("#adv").hidden; $("#adv").hidden = !o; $("#adv-disc").setAttribute("aria-expanded", String(o)); $("#adv-l").textContent = o ? "Hide" : "Show"; spy(); };
   $("#open-cfg").onclick = () => invoke("open_config_dir").catch((e) => toast(esc(e)));
-  // It costs whatever is played meanwhile, so it asks first and can be stopped.
-  const overheadRow = (asking) => {
-    const c = $("#overhead-c"); if (!c) return;
-    const on = !!state.status?.overhead_test;
-    c.innerHTML = on ? `<button class="btn" id="oh-stop">Stop the test</button>`
-      : asking ? `<button class="btn ghost" id="oh-no">Cancel</button><button class="btn primary" id="oh-yes">Start without recording</button>`
-      : `<button class="btn" id="run-overhead">Measure overhead</button>`;
-    $("#overhead-why").textContent = asking && !on ? "Nothing you play in the next 11 minutes is saved or counted, and a match in progress ends here. Use the Practice Range." : "About 11 min in game, without recording your matches";
-    if (on) $("#oh-stop").onclick = () => invoke("stop_overhead_test").then(() => { toast("Test stopped. Recording is back to normal."); if (state.status) state.status.overhead_test = null; overheadRow(); }).catch((e) => toast(esc(e)));
-    else if (asking) {
-      $("#oh-no").onclick = () => overheadRow();
-      $("#oh-yes").onclick = async () => {
-        try { await invoke("start_overhead_test"); if (state.status) state.status.overhead_test = "Measuring overhead"; toast("Measuring overhead for the next 11 minutes. Your matches aren't recorded meanwhile."); } catch (err) { toast(esc(err)); }
-        overheadRow();
-      };
-      $("#oh-no").focus();
-    } else $("#run-overhead").onclick = () => overheadRow(true);
+  // Runs only in the game's menus: matches are recorded as usual.
+  const overheadRow = () => {
+    const c = $("#overhead-c"); if (!c) return clearInterval(state.overheadTimer);
+    const on = state.status?.overhead_test || "";
+    $("#overhead-why").textContent = on || "About 11 min in the game's menus. Pauses for your matches, which are recorded as usual.";
+    if (c.dataset.on === String(!!on)) return;
+    c.dataset.on = String(!!on);
+    c.innerHTML = `<button class="btn" id="run-overhead">${on ? "Stop measuring" : "Measure overhead"}</button>`;
+    $("#run-overhead").onclick = async () => {
+      try {
+        await invoke(on ? "stop_overhead_test" : "start_overhead_test");
+        if (state.status) state.status.overhead_test = on ? null : "Goes on in the game's menu";
+        toast(on ? "Stopped measuring." : "Measuring while you're in the game's menus. Your matches are recorded as usual.");
+      } catch (err) { toast(esc(err)); }
+      overheadRow();
+    };
   };
+  clearInterval(state.overheadTimer); state.overheadTimer = setInterval(overheadRow, 1000);
   overheadRow();
 
   $("#kofi-full").onclick = () => invoke("open_support").catch(() => {});
@@ -2792,8 +2790,8 @@ var MockBackend = (() => {
         case "get_settings": return settings;
         case "save_settings": settings = args.settings; status.player_name_missing = !settings.player_name; return settings;
         case "get_status": return status;
-        case "start_overhead_test": status.overhead_test = "Measuring overhead: recording only (no OCR) (9:12 left)"; return null;
-        case "stop_overhead_test": status.overhead_test = null; return null;
+        case "start_overhead_test": status.overhead_test = "Measuring: recording only (no OCR) (9:12 left)"; status.overhead_measuring = true; return null;
+        case "stop_overhead_test": status.overhead_test = null; status.overhead_measuring = false; return null;
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
         case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;
