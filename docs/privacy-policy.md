@@ -57,4 +57,4 @@ including the Limited Use requirements.
 
 If this policy changes, the new version appears on this page with a new date.
 
-Questions or complaints about privacy: **(contact email)**
+Questions or complaints about privacy: legal@vshub.io
