@@ -504,6 +504,8 @@ body:has(#clips-page) #toast { right: auto; left: 24px; }
 .old-s details p { margin: 8px 0 0; }
 .old-f { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .old-f span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.old-n { margin-top: 14px; }
+.old-n > div { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
 .old-w { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 22px; }
 .old-e { max-width: 620px; }
 .old-e p { color: var(--muted); }

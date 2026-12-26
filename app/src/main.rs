@@ -973,6 +973,13 @@ fn add_old_folder(app: AppHandle) -> Result<Option<usize>, String> {
     app.state::<AppState>().old.add(&folder).map(Some).map_err(|e| format!("{e:#}"))
 }
 
+/// The other names you had in the game, for videos from back then.
+#[tauri::command(async)]
+fn set_old_names(app: AppHandle, names: Vec<String>) -> Result<OldView, String> {
+    app.state::<AppState>().old.set_names(names).map_err(|e| format!("{e:#}"))?;
+    old_view(&app)
+}
+
 /// Takes a folder off the list. The videos in it stay as they are.
 #[tauri::command(async)]
 fn remove_old_folder(app: AppHandle, folder: String) -> Result<OldView, String> {
@@ -1655,6 +1662,7 @@ fn main() {
             old_recordings,
             add_old_folder,
             remove_old_folder,
+            set_old_names,
             pause_old
         ])
         .run(tauri::generate_context!())

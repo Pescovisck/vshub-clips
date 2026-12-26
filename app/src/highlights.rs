@@ -135,6 +135,13 @@ pub fn whole(s: &Session, (from_ms, to_ms): (i64, i64)) -> Moment {
     Moment { from_ms, to_ms, weapons: elims.iter().map(|e| e.weapon.clone()).collect(), ..best }
 }
 
+/// Whether most of your elims have a weapon: then your name was found in the
+/// kill feed.
+pub fn mostly_known(found: &[Session]) -> bool {
+    let all: Vec<&Event> = found.iter().flat_map(own_elims).collect();
+    all.iter().filter(|e| e.weapon.is_some()).count() * 2 > all.len()
+}
+
 /// In order.
 fn own_elims(s: &Session) -> Vec<&Event> {
     let mut v: Vec<&Event> = s.matches.iter().flat_map(|m| &m.events).filter(|e| e.kind == EventKind::Elim).filter(counts).collect();

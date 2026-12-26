@@ -75,6 +75,9 @@ struct List {
     folders: Vec<PathBuf>,
     #[serde(default)]
     paused: bool,
+    /// Other names the player had in the game.
+    #[serde(default)]
+    names: Vec<String>,
     videos: Vec<Video>,
 }
 
@@ -106,6 +109,7 @@ pub struct VideoView {
 pub struct View {
     pub folders: Vec<PathBuf>,
     pub paused: bool,
+    pub names: Vec<String>,
     pub videos: Vec<VideoView>,
 }
 
@@ -153,6 +157,29 @@ impl Library {
     pub fn pause(&self, on: bool) -> Result<()> {
         let mut i = self.0.lock();
         i.list.paused = on;
+        i.save()
+    }
+
+    /// The other names the player had in the game. Videos that can turn out
+    /// better with them are read again.
+    pub fn set_names(&self, names: Vec<String>) -> Result<()> {
+        let mut new: Vec<String> = Vec::new();
+        for n in names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+            if !new.iter().any(|x| x.eq_ignore_ascii_case(n)) {
+                new.push(n.to_string());
+            }
+        }
+        let store = self.store()?;
+        let mut i = self.0.lock();
+        let gone: Vec<String> = i.list.names.iter().filter(|n| !new.contains(n)).cloned().collect();
+        let more = new.iter().any(|n| !i.list.names.contains(n));
+        for v in i.list.videos.iter_mut().filter(|v| v.state == State::Done) {
+            let found: Vec<Session> = v.reports.iter().filter_map(|id| store.load_session(id).ok()).collect();
+            if found.iter().any(|s| gone.contains(&s.player_name)) || (more && !highlights::mostly_known(&found)) {
+                v.state = State::Waiting;
+            }
+        }
+        i.list.names = new;
         i.save()
     }
 
@@ -234,7 +261,7 @@ impl Library {
                 found: found.entry(v.id.clone()).or_insert_with(|| v.reports.iter().filter_map(|id| store.load_session(id).ok()).map(|s| in_report(v, &s)).collect()).clone(),
             })
             .collect();
-        Ok(View { folders: list.folders.clone(), paused: list.paused, videos })
+        Ok(View { folders: list.folders.clone(), paused: list.paused, names: list.names.clone(), videos })
     }
 
     /// The next one to read, the short ones first.
@@ -246,7 +273,9 @@ impl Library {
     /// first: it is still to be read then.
     pub fn read(&self, v: &Video, player: &str, prof: &HudProfile, threads: usize, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<bool> {
         let store = self.store()?;
-        let res = self.sessions(v, player, prof, threads, stop, progress);
+        let others = self.0.lock().list.names.clone();
+        let names: Vec<&str> = std::iter::once(player).chain(others.iter().map(String::as_str)).collect();
+        let res = self.sessions(v, &names, prof, threads, stop, progress);
         if stop() {
             return Ok(false);
         }
@@ -270,6 +299,12 @@ impl Library {
         let before: Vec<String> = std::mem::take(&mut x.reports).into_iter().filter(|r| !reports.contains(r)).collect();
         forget(&store, &before);
         (x.state, x.error, x.feed, x.version, x.reports) = (state, error, feed, VERSION, reports);
+        if i.list.names != others {
+            // They changed meanwhile.
+            if let Some(x) = i.list.videos.iter_mut().find(|x| x.id == v.id) {
+                x.state = State::Waiting;
+            }
+        }
         i.found.remove(&v.id);
         i.save()?;
         Ok(true)
@@ -282,18 +317,29 @@ impl Library {
         self.0.lock().list.videos.iter().filter(|v| v.feed.is_some() && (v.at_ms - at_ms).abs() < AROUND).min_by_key(|v| (v.at_ms - at_ms).abs()).and_then(|v| v.feed)
     }
 
-    fn sessions(&self, v: &Video, player: &str, prof: &HudProfile, threads: usize, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<(Option<Feed>, Vec<Session>)> {
+    fn sessions(&self, v: &Video, names: &[&str], prof: &HudProfile, threads: usize, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<(Option<Feed>, Vec<Session>)> {
         crate::health::mf_start()?;
         let layout = Default::default();
         let told = vod::feed_of(&v.path, prof, &layout, stop)?;
         let feed = told.or_else(|| self.feed_around(v.at_ms)).unwrap_or_else(|| Feed::likely(v.at_ms));
-        let job = vod::Job { file: &v.path, player, prof, layout, feed, base: v.at_ms, from: 0, to: i64::MAX, threads };
+        let job = vod::Job { file: &v.path, player: names[0], prof, layout, feed, base: v.at_ms, from: 0, to: i64::MAX, threads };
         let got = vod::read(&job, stop, progress)?;
-        let mut a = Analysis::new(prof.clone(), player);
-        for o in &got.observations {
-            a.feed(o);
+        // Read once, then gone through as each name: the one the kill feed
+        // shows most is who played.
+        let mut best: Option<(usize, &str, Vec<Session>)> = None;
+        for &name in names {
+            let mut a = Analysis::new(prof.clone(), name);
+            for o in &got.observations {
+                a.feed(o);
+            }
+            let found = a.finish(got.last_t);
+            let n = rows_of(&found, name);
+            if best.as_ref().is_none_or(|(most, ..)| n > *most) {
+                best = Some((n, name, found));
+            }
         }
-        Ok((told, reports(v, a.finish(got.last_t), player)))
+        let (_, name, found) = best.unwrap_or_default();
+        Ok((told, reports(v, found, name)))
     }
 }
 
@@ -302,6 +348,12 @@ impl Inner {
         std::fs::create_dir_all(&self.root)?;
         store::write_atomic(&self.root.join("videos.json"), &serde_json::to_vec_pretty(&self.list)?)
     }
+}
+
+/// The kill feed rows with this name in them.
+fn rows_of(found: &[Session], name: &str) -> usize {
+    let is = |n: &str| crate::text::name_similarity(n, name) >= 0.78;
+    found.iter().flat_map(|s| &s.matches).flat_map(|m| &m.kills).filter(|k| !k.duplicate && (is(&k.killer_raw) || is(&k.victim_raw))).count()
 }
 
 fn forget(store: &Store, reports: &[String]) {
@@ -493,6 +545,10 @@ mod tests {
         d
     }
 
+    fn a_match(started_ms: i64) -> crate::session::Match {
+        serde_json::from_value(serde_json::json!({"index": 1, "label": "R1", "started_ms": started_ms, "ended_ms": started_ms + 30_000, "end_kind": null, "events": [], "scoreboards": [], "stats": crate::session::Stats::default()})).unwrap()
+    }
+
     /// The smallest file with a length: a movie header and nothing else.
     fn video(path: &Path, ms: u32, more: usize) {
         let mut mvhd = vec![0u8; 100];
@@ -523,6 +579,49 @@ mod tests {
         lib.remove(&old).unwrap();
         assert_eq!((lib.waiting(), lib.view().unwrap().folders.len()), (0, 0));
         assert!(old.join("match.mp4").exists() && old.join("SWORD").join("clip_1_20250607_213045.mp4").exists());
+    }
+
+    #[test]
+    fn another_name_reads_again_only_what_it_can_help() {
+        use crate::{types::Source, session::{Event, EventStatus}};
+        let (rec, old) = (folder("names-rec"), folder("names-old"));
+        for (n, name) in ["known.mp4", "unknown.mp4", "former.mp4"].iter().enumerate() {
+            video(&old.join(name), 30_000, n + 1);
+        }
+        let lib = Library::default();
+        lib.open(&rec);
+        lib.add(&old).unwrap();
+        lib.set_names(vec![" Former ".into(), "former".into(), "".into()]).unwrap();
+        assert_eq!(lib.view().unwrap().names, ["Former"]);
+        let store = lib.store().unwrap();
+        for v in &mut lib.0.lock().list.videos {
+            let name = v.path.file_stem().unwrap().to_string_lossy().into_owned();
+            let mut s = Session::new(v.at_ms, if name == "former" { "Former" } else { "P" });
+            let mut m = a_match(v.at_ms);
+            m.events.push(Event { id: 1, t_ms: v.at_ms + 5_000, kind: EventKind::Elim, detail: Some("X".into()), raw_detail: None, team: None, source: Source::Killfeed, confidence: 0.9, status: EventStatus::Confirmed, weapon: (name != "unknown").then(|| "AKM".into()), range_start_ms: None, user_locked: false, user_who: None });
+            s.matches.push(m);
+            let s = reports(v, vec![s], "P").remove(0);
+            store.save_session(&s).unwrap();
+            (v.state, v.reports) = (State::Done, vec![s.id]);
+        }
+        let waiting = || -> Vec<String> { lib.0.lock().list.videos.iter().filter(|v| v.state == State::Waiting).map(|v| v.path.file_stem().unwrap().to_string_lossy().into_owned()).collect() };
+        lib.set_names(vec!["Former".into(), "Other".into()]).unwrap();
+        assert_eq!(waiting(), ["unknown"]);
+        lib.set_names(vec!["Other".into()]).unwrap();
+        assert_eq!(waiting(), ["former", "unknown"]);
+    }
+
+    #[test]
+    fn the_player_is_the_name_the_kill_feed_shows() {
+        use crate::lobby::KillRec;
+        let mut s = Session::new(0, "P");
+        let mut m = a_match(0);
+        for (killer, victim) in [("FormerName", "Foe"), ("Foe", "FORMERNAME"), ("Mate", "Foe")] {
+            m.kills.push(KillRec { killer_raw: killer.into(), victim_raw: victim.into(), ..Default::default() });
+        }
+        s.matches.push(m);
+        let s = [s];
+        assert_eq!((rows_of(&s, "FormerName#1234"), rows_of(&s, "SomeoneElse")), (2, 0));
     }
 
     #[test]

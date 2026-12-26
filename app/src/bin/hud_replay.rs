@@ -388,6 +388,10 @@ fn cmd_old(args: &[String]) -> Result<()> {
     let prof = load_profile(args)?;
     let lib = finals_core::import::Library::default();
     lib.open(&root);
+    // --names A,B: other names the player had.
+    if let Some(n) = arg_value(args, "--names") {
+        lib.set_names(n.split(',').map(str::to_string).collect())?;
+    }
     println!("{} new, {} waiting", lib.add(&folder)?, lib.waiting());
     for _ in 0..most {
         let Some(v) = lib.next() else { break };

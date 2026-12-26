@@ -2735,13 +2735,13 @@ var MockBackend = (() => {
     summaries[1].moments = [mo("elims", 4, s0 - 0.5 * 3600e3, 21e3, 90, 2, { weapons: ["Sword", "Sword", "Throwing Knives", "Sword"] }), mo("winner", 1, s0 - 0.4 * 3600e3, 0, 50, 3), mo("revives", 2, s0 - 0.45 * 3600e3, 7e3, 35, 1)];
     summaries[6].moments = [mo("elims", 3, now - 29.9 * 3600e3, 11e3, 70, 1)];
   }
-  const oldAt = new Date(2025, 5, 7, 21, 30).getTime(), oldSample = { folders: ["D:\\Videos\\Captures\\THE FINALS - TO EDIT"], paused: false, now: { id: "v9", progress: 0.4, waiting: 2, held: null }, videos: [
+  const oldAt = new Date(2025, 5, 7, 21, 30).getTime(), oldSample = { folders: ["D:\\Videos\\Captures\\THE FINALS - TO EDIT"], paused: false, names: [], now: { id: "v9", progress: 0.4, waiting: 2, held: null }, videos: [
     ...[["RED CANISTER", "clip", 0, []], ["MINIGUN", "elims", 3, ["M134 Minigun", "M134 Minigun", "M134 Minigun"]], ["MINIGUN", "elim", 1, ["M134 Minigun"]], ["Full Matches / QC", "team_wipe", 3, ["ARN-220", "ARN-220", null]], ["Full Matches / QC", "elim", 1, ["ARN-220"], 5], ["", "winner", 1, ["FCAR"]]].map(([group, kind, count, weapons, score = 40 + count], i) => ({
       id: `v${i}`, name: `clip_2073850_2025060${i + 1}_213045`, group: group || "THE FINALS - TO EDIT", at_ms: oldAt + i * 86400e3, length_ms: 30e3, clip: true, state: "done", error: null,
       found: [{ id: `old_${i}_1`, started_ms: oldAt + i * 86400e3, mode: null, map: i % 2 ? "Monaco" : null, moments: [{ kind, count, wipes: 0, span_ms: 6e3, who: null, also: [], weapons, from_ms: oldAt + i * 86400e3, to_ms: oldAt + i * 86400e3 + 30e3, score, path: `/devtest/recordings/chunks/c${i % 3 + 1}.webm`, still_ms: 4e3 }] }] })),
     { id: "v8", name: "broken", group: "MINIGUN", at_ms: oldAt, length_ms: 3e4, clip: true, state: "failed", error: "no video", found: [] },
     ...["v9", "v10"].map((id) => ({ id, name: `The Finals - 2024-12-07 1-23-45 AM ${id}`, group: "Full Matches / QC", at_ms: oldAt, length_ms: 9e5, clip: false, state: "waiting", error: null, found: [] }))] };
-  const mockOld = { folders: [], paused: false, videos: [], now: { id: null, progress: 0, waiting: 0, held: null } };
+  const mockOld = { folders: [], paused: false, names: [], videos: [], now: { id: null, progress: 0, waiting: 0, held: null } };
   if (new URLSearchParams(location.search).has("old")) Object.assign(mockOld, oldSample);
   return {
     invoke: async (cmd, args, options) => {
@@ -2822,6 +2822,7 @@ var MockBackend = (() => {
         case "old_recordings": return structuredClone(mockOld);
         case "add_old_folder": Object.assign(mockOld, oldSample); return mockOld.videos.length;
         case "remove_old_folder": Object.assign(mockOld, { folders: [], videos: [] }); return structuredClone(mockOld);
+        case "set_old_names": mockOld.names = args.names.map((n) => n.trim()).filter(Boolean); return structuredClone(mockOld);
         case "pause_old": mockOld.paused = args.on; mockOld.now.held = args.on ? "paused" : null; return structuredClone(mockOld);
         case "map_art": return ({ "Fangwai City": { images: [], colour: [186, 23, 68] }, "Galaxy Estates": { images: [], colour: [214, 127, 35] } });
         case "get_session": {

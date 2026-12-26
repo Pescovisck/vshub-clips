@@ -43,15 +43,28 @@ function oldStatus() {
     <details${state.oldOpen ? " open" : ""}><summary>${plural(folders.length, "folder")}${bad.length ? `, ${plural(bad.length, "video")} couldn't be read` : ""}</summary>
       ${folders.map((f, i) => `<div class="old-f"><span title="${esc(f)}">${esc(f)}</span><button class="btn small" data-off="${i}" title="The videos stay where they are">${ico("x")}Take off the list</button></div>`).join("")}
       ${bad.map((v) => `<p class="sub">${esc(v.name)}: ${esc(v.error || "it can't be opened")}</p>`).join("")}
+      <form class="old-n" id="old-names"><label for="old-n">Other names you've played under</label><div><input id="old-n" type="text" value="${esc((state.old.names || []).join(", "))}" placeholder="Separate them with commas" autocomplete="off" spellcheck="false"/><button class="btn small">${ico("check")}Save</button></div><span class="sub">For videos from before you changed your name in the game. Your elims under any of them count as yours.</span></form>
       <p class="sub">Your videos are only read. This app never changes, moves or deletes them.</p></details></section>`;
 }
 function wireOldStatus() {
   const box = $("#old-status"); if (!box) return;
+  // It's drawn again as the reading goes on: what's being typed stays.
+  const typed = $("#old-n"), draft = typed && typed.value !== typed.defaultValue ? typed.value : null, at = typed && document.activeElement === typed ? [typed.selectionStart, typed.selectionEnd] : null;
   box.innerHTML = oldStatus();
+  if (draft != null) $("#old-n").value = draft;
+  if (at) { $("#old-n").focus(); $("#old-n").setSelectionRange(...at); }
   $("#old-add").onclick = addOldFolder;
   if ($("#old-pause")) $("#old-pause").onclick = async () => { try { state.old = await invoke("pause_old", { on: !state.old.paused }); } catch (e) { toast(esc(e)); } wireOldStatus(); $("#old-pause")?.focus(); };
   if ($("#old-new")) $("#old-new").onclick = async () => { state.oldNew = false; await loadOld(); paintMoments(true); };
   $("details", box).ontoggle = (e) => { state.oldOpen = e.target.open; };
+  $("#old-names").onsubmit = async (e) => {
+    e.preventDefault();
+    const names = $("#old-n").value.split(","), before = state.old.now.waiting;
+    try { state.old = await invoke("set_old_names", { names }); } catch (x) { toast(esc(x)); return; }
+    const n = state.old.now.waiting - before;
+    $("#old-n").value = $("#old-n").defaultValue;
+    paintMoments(); toast(n > 0 ? `Saved. ${plural(n, "video")} will be read again.` : "Saved.");
+  };
   $$("[data-off]", box).forEach((b) => (b.onclick = async () => {
     try { state.old = await invoke("remove_old_folder", { folder: state.old.folders[+b.dataset.off] }); } catch (e) { toast(esc(e)); return; }
     paintMoments(); toast("Folder taken off the list. Its videos are still where they were.");
