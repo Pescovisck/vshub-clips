@@ -18,6 +18,8 @@ and 1.0.0 is the first public release.
   different IDs never are, and a club tag read as a name goes to whoever wears it.
 - A single misread number on the scoreboard no longer sticks as someone's score, and a team's
   cash stays when the last read of the board missed it.
+- A saved match that a new version can't rebuild stays as it was, and no longer keeps the others
+  from being updated.
 - "What cost you" is now called "What went wrong".
 - "Measure overhead" in the settings asks first: while it runs, nothing you play is saved or
   counted. It only starts with THE FINALS open (it used to wait and start with your next
