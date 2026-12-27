@@ -189,6 +189,8 @@ New features raise the middle number, and fixes raise the last one.
 
 1. Change the version in `app/Cargo.toml`, `app/Cargo.lock` and
    `app/tauri.conf.json`, and add its section to `CHANGELOG.md`.
+   The changelog has one section per published version: a build that's only for
+   testing gives the newest section its number instead of getting its own.
 2. Run `cargo test --lib` on a Windows PC. GitHub Actions only builds releases.
 3. Merge to `main`. GitHub builds the installer and publishes it under Releases
    with that section of the changelog, once per version. If a build fails, run the
