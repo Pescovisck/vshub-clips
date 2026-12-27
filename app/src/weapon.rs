@@ -24,7 +24,7 @@ use crate::types::{OcrLine, OcrWord};
 /// icon's box, and where it starts left of the ">" box.
 const W: usize = 36;
 const H: usize = 30;
-const ICON_LEFT: i32 = 42;
+pub const ICON_LEFT: i32 = 42;
 /// The ">" as drawn: its box, and the middle of its height.
 const AW: usize = 14;
 const AH: usize = 17;
@@ -83,8 +83,8 @@ impl Cut {
     pub const H: usize = H + 2;
 
     /// Left of a ">" whose box starts at `ax`, middle at `ay`.
-    fn beside(m: &White, ax: i32, ay: i32) -> Self {
-        let (x0, y0) = (ax - ICON_LEFT - 1, ay - H as i32 / 2 - 1);
+    fn beside(m: &White, ax: i32, ay: i32, icon_left: i32) -> Self {
+        let (x0, y0) = (ax - icon_left - 1, ay - H as i32 / 2 - 1);
         Self((0..Self::W * Self::H).map(|i| m.at(x0 + (i % Self::W) as i32, y0 + (i / Self::W) as i32) as u8).collect())
     }
 
@@ -383,9 +383,9 @@ fn arrow_span(words: &[OcrWord]) -> Option<(f32, f32)> {
 }
 
 /// Icons of the rows OCR found in this killfeed read. `img` is the prepared
-/// frame, `rect` and `scale` the killfeed region's. The icons are cut at the
-/// reference size whatever `scale` the text is read at.
-pub fn read_icons(img: &Image, rect: [f32; 4], _scale: f32, lines: &[OcrLine]) -> Vec<IconRead> {
+/// frame, `rect` the killfeed region's, `icon_left` how far left of the ">" the icon's
+/// box starts. The icons are cut at the reference size.
+pub fn read_icons(img: &Image, rect: [f32; 4], icon_left: i32, lines: &[OcrLine]) -> Vec<IconRead> {
     let rows: Vec<(f32, (f32, f32))> = regroup_rows(lines).iter().filter_map(|r| Some((row_y(&r.words), arrow_span(&r.words)?))).collect();
     if rows.is_empty() {
         return Vec::new();
@@ -398,7 +398,7 @@ pub fn read_icons(img: &Image, rect: [f32; 4], _scale: f32, lines: &[OcrLine]) -
     let mut out = Vec::new();
     for (y, (a, b)) in rows {
         let (a, b, cy) = ((a * fw - ARROW_REACH) as i32, (b * fw + ARROW_REACH) as i32, (y * fh).round() as i32);
-        let (x0, x1) = ((a - ICON_LEFT - 1).max(left), b.min(right));
+        let (x0, x1) = ((a - icon_left - 1).max(left), b.min(right));
         let (y0, y1) = ((cy - STRIP).max(top), (cy + STRIP).min(bottom));
         if x1 - x0 < AW as i32 || y1 <= y0 {
             continue;
@@ -407,7 +407,7 @@ pub fn read_icons(img: &Image, rect: [f32; 4], _scale: f32, lines: &[OcrLine]) -
         let strip = [(x0 as f32 + 0.5) / fw, (y0 as f32 + 0.5) / fh, (x1 - x0) as f32 / fw, (y1 - y0) as f32 / fh];
         let m = White::of(&hud_crop(img, strip, 1.0, hud_anchor("killfeed")));
         let Some((ax, ay)) = find_arrow(&m, a - x0, b - x0 - AW as i32, cy - y0) else { continue };
-        let cut = Cut::beside(&m, ax, ay);
+        let cut = Cut::beside(&m, ax, ay, icon_left);
         let mut best = Known::get().rank(&cut.describe(), taught.icons());
         best.truncate(3);
         if !best.is_empty() {
@@ -579,19 +579,19 @@ mod tests {
         let (x, y) = find_arrow(&m, ax - ox - 14, ax - ox + 14, ay - oy + 2).expect("arrow");
         assert!((x - (ax - ox)).abs() <= 1 && (y - (ay - oy)).abs() <= 1, "{x},{y}");
         let k = known(&[("Ring", draw(ring)), ("Slash", draw(slash)), ("Tee", draw(tee))]);
-        let best = k.rank(&Cut::beside(&m, x, y).describe(), &[]);
+        let best = k.rank(&Cut::beside(&m, x, y, ICON_LEFT).describe(), &[]);
         assert_eq!(best[0].0, "Ring");
         assert!(best[0].1 > 0.95);
         // And through the words OCR gives for the row.
         let word = |t: &str, x: f32, w: f32| OcrWord { text: t.into(), x: x / 1920.0, y: 50.0 / 1080.0, w: w / 1920.0, h: 20.0 / 1080.0, rgb: None };
         let row = |ws: Vec<OcrWord>| vec![OcrLine::from_words(ws)];
-        let r = read_icons(&img, rect, 2.0, &row(vec![word("Ann", 1600.0, 50.0), word(">", 1704.0, 6.0), word("Bob", 1722.0, 60.0)]));
+        let r = read_icons(&img, rect, ICON_LEFT, &row(vec![word("Ann", 1600.0, 50.0), word(">", 1704.0, 6.0), word("Bob", 1722.0, 60.0)]));
         assert_eq!(r.len(), 1);
         assert!((r[0].y - 60.0 / 1080.0).abs() < 1e-4 && r[0].best.len() == 3);
         // Without the ">": found in the gap.
-        assert_eq!(read_icons(&img, rect, 2.0, &row(vec![word("Ann", 1600.0, 50.0), word("Bob", 1722.0, 60.0)])), r);
+        assert_eq!(read_icons(&img, rect, ICON_LEFT, &row(vec![word("Ann", 1600.0, 50.0), word("Bob", 1722.0, 60.0)])), r);
         // No row, no read.
-        assert!(read_icons(&img, rect, 2.0, &row(vec![word("Ann", 1600.0, 50.0)])).is_empty());
+        assert!(read_icons(&img, rect, ICON_LEFT, &row(vec![word("Ann", 1600.0, 50.0)])).is_empty());
     }
 
     #[test]

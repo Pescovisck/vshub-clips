@@ -870,12 +870,43 @@ h2 { font-size: 17px; }
 .update-dlg .upd-why { margin: 14px 0 0; }
 .setup-back { position: fixed; inset: 0; z-index: 80; background: rgba(10,9,12,.72); display: grid; place-items: center; animation: su-in .18s ease-out; }
 .setup-back.out { opacity: 0; transition: opacity .18s; }
-.setup { width: min(640px, calc(100vw - 48px)); background: var(--panel); border: 1px solid var(--line); border-top: 3px solid var(--fin); border-radius: var(--radius); padding: 22px 24px 18px; box-shadow: 0 24px 60px rgba(0,0,0,.5); }
+.setup { width: min(640px, calc(100vw - 48px)); background: var(--panel); border: 1px solid var(--line); border-top: 3px solid var(--fin); border-radius: var(--radius); padding: 22px 24px 0; max-height: calc(100vh - 32px); overflow: auto; box-shadow: 0 24px 60px rgba(0,0,0,.5); }
 .setup h1 { margin: 0 0 18px; }
 .setup .form { grid-template-columns: 150px 1fr; }
 .setup .row .sub + .sub { margin-left: 8px; }
-.setup-actions { margin-top: 20px; }
+/* The buttons stay in sight when a small window makes the rest scroll. */
+.setup-actions { position: sticky; bottom: 0; margin: 8px -24px 0; padding: 12px 24px 18px; background: var(--panel); }
+.setup .switch input:checked { background: var(--fin); }
 @keyframes su-in { from { opacity: 0; } }
+#su-mic-row { margin-top: 10px; }
+
+/* The recording check. */
+.check-dlg:focus { outline: none; }
+.check-dlg h1 { margin-bottom: 10px; }
+.ck-lead { margin: 0 0 16px; color: var(--muted); line-height: 1.5; }
+.ck-on, .ck-next { display: flex; gap: 12px; margin: 0; padding: 12px 14px; background: var(--panel-2); border-radius: 2px; line-height: 1.5; }
+.ck-on .lu, .ck-next .lu { flex: none; width: 18px; height: 18px; margin-top: 1px; color: var(--muted); }
+.ck-next { margin-top: 14px; }
+.ck-bar { height: 4px; overflow: hidden; background: var(--panel-2); }
+.ck-bar i { display: block; width: 30%; height: 100%; background: var(--fin); animation: ck-slide 1.4s linear infinite; }
+@keyframes ck-slide { from { transform: translateX(-100%); } to { transform: translateX(334%); } }
+.ck-meters { margin-top: 18px; display: grid; gap: 12px; }
+.ck-meter { display: grid; grid-template-columns: 18px 110px 1fr; align-items: center; gap: 10px; }
+.ck-meter .lu { width: 18px; height: 18px; color: var(--muted); }
+.ck-meter b { height: 8px; overflow: hidden; background: var(--panel-2); }
+.ck-meter b i { display: block; height: 100%; background: var(--elim); transform: scaleX(0); transform-origin: left; transition: transform .1s linear; }
+.ck-video { display: block; width: 100%; max-height: 34vh; margin-bottom: 14px; background: #000; }
+.ck-list { list-style: none; margin: 0; padding: 0; }
+.ck-list li { display: flex; align-items: flex-start; gap: 12px; padding: 10px 0; }
+.ck-list li + li { border-top: 1px solid var(--line); }
+.ck-list li > div { flex: 1; min-width: 0; }
+.ck-list p { margin: 2px 0 0; color: var(--muted); line-height: 1.45; }
+.ck-list .fix { color: var(--text); }
+.ck-list .why { color: var(--faint); font-size: 12.5px; overflow-wrap: anywhere; }
+.ck-mark .lu { display: block; width: 18px; height: 18px; margin-top: 1px; color: var(--faint); }
+.ck-list .good .ck-mark .lu { color: var(--elim); }
+.ck-list .look .ck-mark .lu { color: var(--inferred); }
+.ck-list .bad .ck-mark .lu { color: var(--death); }
 
 /* Max quality warning. */
 .q-warn { margin-top: 8px; color: var(--inferred); font-size: 13px; }

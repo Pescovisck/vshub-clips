@@ -99,7 +99,8 @@ pub struct Settings {
     pub chunk_seconds: u32,
     pub close_to_tray: bool,
     /// In Diamond 1, compare your RS with the public leaderboard to show your
-    /// Top 500 position (no personal data is sent).
+    /// Top 500 position, and save your own score from it (no personal data is
+    /// sent).
     pub top500: bool,
     /// Jumping to an event (feed, timeline, Prev/Next) starts playback this
     /// many seconds before it.
@@ -122,6 +123,9 @@ pub struct Settings {
     /// before it existed count as set up.
     #[serde(default = "yes")]
     pub setup_done: bool,
+    /// When the game closes, make a video of the best moments of the matches
+    /// played (see ui/night.js).
+    pub reel_of_night: bool,
     /// Look for a newer release on GitHub now and then.
     #[serde(default = "yes")]
     pub check_updates: bool,
@@ -199,6 +203,7 @@ impl Default for Settings {
             record_modes: vec!["Ranked".into(), "Cashout".into()],
             start_with_windows: true,
             setup_done: false,
+            reel_of_night: false,
             check_updates: true,
         }
     }
@@ -327,6 +332,7 @@ mod tests {
         let round: Settings = serde_json::from_str(&serde_json::to_string(&fresh).unwrap()).unwrap();
         assert!(!round.setup_done && round.start_with_windows);
         assert!(fresh.check_updates && old.check_updates);
+        assert!(!fresh.reel_of_night && !old.reel_of_night, "off until it's turned on");
     }
 
     /// Hardware is the default; settings saved while Standard was move to

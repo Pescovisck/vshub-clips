@@ -8,19 +8,23 @@ const BUILDS = { L: "Light", M: "Medium", H: "Heavy" };
 const pct = (v) => `${Math.round(v * 100)}%`;
 const statMode = (s) => (s.private ? "Private Match" : s.mode);
 
-// ---- which matches: one row of filters above every page but Rank
+// ---- which matches: one row of filters above every page (Rank has only the period)
 const statPick = { days: 0, mode: "", open: null, metric: "kd" };
 const PERIODS = [[7, "7 days"], [30, "30 days"], [0, "All"]];
 const inMode = (s) => !statPick.mode || statMode(s) === statPick.mode;
 const since = (days, back = 0) => (s) => !days || (s.started_ms >= Date.now() - (back + 1) * days * DAY_MS && s.started_ms < Date.now() - back * days * DAY_MS);
+const periodPick = () => `<div class="seg" id="st-days" role="radiogroup" aria-label="Period">${PERIODS.map(([d, l]) => `<button type="button" role="radio" data-d="${d}" aria-checked="${d === statPick.days}" class="${d === statPick.days ? "active" : ""}">${l}</button>`).join("")}</div>`;
+function wirePeriod(redraw) {
+  $$("#st-days button").forEach((b) => (b.onclick = () => { statPick.days = +b.dataset.d; redraw(); $(`#st-days [data-d="${statPick.days}"]`)?.focus(); }));
+}
 function statFilters(all) {
   const modes = [...new Set(all.map(statMode).filter(Boolean))].sort();
   if (statPick.mode && !modes.includes(statPick.mode)) statPick.mode = "";
-  return `<div class="st-filters"><div class="seg" id="st-days" role="radiogroup" aria-label="Period">${PERIODS.map(([d, l]) => `<button type="button" role="radio" data-d="${d}" aria-checked="${d === statPick.days}" class="${d === statPick.days ? "active" : ""}">${l}</button>`).join("")}</div>
+  return `<div class="st-filters">${periodPick()}
     <select id="st-mode" aria-label="Mode"><option value="">Every mode</option>${modes.map((m) => `<option ${m === statPick.mode ? "selected" : ""}>${esc(m)}</option>`).join("")}</select></div>`;
 }
 function wireFilters(redraw) {
-  $$("#st-days button").forEach((b) => (b.onclick = () => { statPick.days = +b.dataset.d; redraw(); $(`#st-days [data-d="${statPick.days}"]`)?.focus(); }));
+  wirePeriod(redraw);
   $("#st-mode").onchange = (e) => { statPick.mode = e.target.value; redraw(); $("#st-mode")?.focus(); };
 }
 

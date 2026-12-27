@@ -97,6 +97,16 @@ pub fn list(root: &Path) -> Vec<SavedClip> {
     out
 }
 
+/// Deletes what's left of videos the app was closed in the middle of. Only when
+/// it starts: later, one may be being made.
+pub fn clear_unfinished(root: &Path) {
+    for p in std::fs::read_dir(root.join(FOLDER)).into_iter().flatten().flatten().map(|e| e.path()) {
+        if p.to_string_lossy().ends_with(".mp4.part") {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 /// The path, if it is a clip in the clips folder and nothing else: the
 /// interface names the file to rename or delete.
 pub fn checked(root: &Path, path: &Path) -> Result<PathBuf> {
@@ -196,6 +206,17 @@ mod tests {
         assert_eq!(l.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["B", "A"]);
         assert!(l[0].dated && l[0].length_ms.is_none() && l[0].width.is_none() && l[0].made_ms > 0);
         assert!(list(&root.join("nowhere")).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_unfinished_videos_are_cleared() {
+        let root = folder("clear", &["A.mp4", "B.mp4.part", "mine.part"]);
+        clear_unfinished(&root);
+        let mut left: Vec<_> = std::fs::read_dir(root.join(FOLDER)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["A.mp4", "mine.part"]);
+        clear_unfinished(&root.join("nowhere"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
