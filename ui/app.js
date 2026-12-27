@@ -2854,6 +2854,25 @@ var MockBackend = (() => {
   b("w-max", () => win?.toggleMaximize());
   b("w-close", () => invoke("close_window").catch(() => win?.close()));
   b("update-btn", () => { if (state.updateP == null) showUpdate(); });
+  // Tauri moves the window from the empty parts of the top bar. Its links and
+  // buttons move it too, once the mouse travels while held; a plain click
+  // still opens them.
+  const bar = $(".topbar");
+  let from = null, moved = false;
+  bar.addEventListener("dragstart", (e) => e.preventDefault());
+  document.addEventListener("mousedown", (e) => {
+    moved = false;
+    from = e.button === 0 && e.target.closest(".topbar a, .topside button") ? [e.clientX, e.clientY] : null;
+  }, true);
+  document.addEventListener("mousemove", (e) => {
+    if (!from) return;
+    if (!(e.buttons & 1)) { from = null; return; }
+    if (Math.hypot(e.clientX - from[0], e.clientY - from[1]) < 5) return;
+    from = null; moved = true;
+    win?.startDragging().catch(() => {});
+  });
+  // Letting go over the same link isn't a click on it. Keyboard clicks have no detail.
+  bar.addEventListener("click", (e) => { if (moved && e.detail) { e.preventDefault(); e.stopPropagation(); } moved = false; }, true);
   document.addEventListener("contextmenu", (e) => { if (!e.target.closest("input, textarea, [contenteditable]")) e.preventDefault(); });
   document.addEventListener("keydown", (e) => {
     const k = e.key.toLowerCase();

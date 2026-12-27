@@ -5,6 +5,10 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## Unreleased
+
+- Drag the window from anywhere on the top bar, tabs and logo included. A click on a tab still opens it.
+
 ## 0.15.2 (2026-12-27)
 
 - Old recordings: add a folder of THE FINALS videos on Highlights, from any recorder, and the app
