@@ -19,7 +19,7 @@ pub const FOLDER: &str = "captions";
 /// English, and still quicker than the clip on a processor.
 const MODEL: &str = "ggml-small-q5_1.bin";
 /// A version that never changes: whisper.cpp's own copy of it.
-const FROM: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin";
+const FROM: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin";
 pub const SIZE: u64 = 190_085_487;
 const SHA256: &str = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb";
 
