@@ -77,6 +77,27 @@ pub struct VideoReader {
     path: Option<PathBuf>,
 }
 
+/// How long a video is, without getting anything ready to decode it.
+pub fn duration_ms(path: &Path) -> Result<Option<i64>> {
+    crate::health::mf_start()?;
+    let reader = unsafe { MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None) }.with_context(|| format!("open {}", path.display()))?;
+    Ok(length_of(&reader))
+}
+
+fn length_of(reader: &IMFSourceReader) -> Option<i64> {
+    let v = unsafe { reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION) }.ok()?;
+    u64::try_from(&v).ok().map(|hns| (hns / 10_000) as i64)
+}
+
+/// `VideoReader::sample` for a file that isn't open yet. A decoder takes a lot
+/// of memory, so only the one that's used is made.
+pub fn sample(path: &Path, from_ms: i64, to_ms: i64, every_ms: i64, f: &mut dyn FnMut(i64, Image) -> Result<bool>) -> Result<()> {
+    if let Some(mut skipping) = Skipping::open(path).ok().flatten() {
+        return skipping.sample(from_ms, to_ms, every_ms, f);
+    }
+    VideoReader::open(path)?.sample_all(from_ms, to_ms, every_ms, f)
+}
+
 impl VideoReader {
     pub fn open(path: &Path) -> Result<Self> {
         crate::health::mf_start()?;
@@ -93,11 +114,7 @@ impl VideoReader {
             t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
             reader.SetCurrentMediaType(VIDEO, None, &t).context("the video can't be decoded")?;
-            let duration_ms = reader
-                .GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)
-                .ok()
-                .and_then(|v| u64::try_from(&v).ok())
-                .map(|hns| (hns / 10_000) as i64);
+            let duration_ms = length_of(&reader);
             let mut r = Self { reader, shape: Shape::default(), duration_ms, path: Some(path.to_path_buf()) };
             r.read_size()?;
             Ok(r)
@@ -125,6 +142,11 @@ impl VideoReader {
         if let Some(mut skipping) = self.path.as_deref().and_then(|p| Skipping::open(p).ok().flatten()) {
             return skipping.sample(from_ms, to_ms, every_ms, f);
         }
+        self.sample_all(from_ms, to_ms, every_ms, f)
+    }
+
+    /// The same, decoding everything on the way.
+    fn sample_all(&mut self, from_ms: i64, to_ms: i64, every_ms: i64, f: &mut dyn FnMut(i64, Image) -> Result<bool>) -> Result<()> {
         if from_ms > 0 {
             self.seek(from_ms)?;
         }

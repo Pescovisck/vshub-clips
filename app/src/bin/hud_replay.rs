@@ -437,6 +437,7 @@ fn parse_secs(v: &str) -> Option<i64> {
 fn cmd_old(args: &[String]) -> Result<()> {
     let (root, folder) = (PathBuf::from(args.get(2).context("test recordings folder required")?), PathBuf::from(args.get(3).context("folder of videos required")?));
     let player = arg_value(args, "--player").context("--player required")?;
+    // --most N: no more are started once so many were read.
     let most = arg_value(args, "--most").and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
     let prof = load_profile(args)?;
     let lib = finals_core::import::Library::default();
@@ -447,11 +448,36 @@ fn cmd_old(args: &[String]) -> Result<()> {
     }
     println!("{} new, {} waiting", lib.add(&folder)?, lib.waiting());
     // --slots N: readers side by side.
-    let slots = arg_value(args, "--slots").and_then(|v| v.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map_or(2, |n| n.get()));
-    let t = Instant::now();
+    // --level light|balanced|full, or --slots N: readers side by side.
+    let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+    let level = arg_value(args, "--level").map_or(Ok(Default::default()), |v| serde_json::from_value(v.into()))?;
+    let slots: Option<usize> = arg_value(args, "--slots").and_then(|v| v.parse().ok());
+    match slots {
+        Some(n) => lib.1.set_most(level, n),
+        None => lib.1.set(level, cores, finals_core::crew::free_memory()),
+    }
+    println!("{} readers on {cores} processors", lib.1.most());
+    // --change 4@60: that many readers after so many seconds.
+    let change = arg_value(args, "--change").and_then(|v| v.split_once('@').and_then(|(n, s)| Some((n.parse::<usize>().ok()?, s.parse::<u64>().ok()?))));
     let net = net_of(args);
-    lib.read_waiting(&player, &prof, slots, most, net.as_ref(), &|| false, &|_| ())?;
-    println!("read in {:.1} s with {slots} readers", t.elapsed().as_secs_f32());
+    let t = Instant::now();
+    let first = lib.waiting();
+    let enough = || first - lib.waiting().min(first) >= most;
+    let said = std::sync::Mutex::new((0u64, false));
+    lib.read_waiting(&player, &prof, &enough, net.as_ref(), &|| false, &|going| {
+        let s = t.elapsed().as_secs();
+        let mut g = said.lock().unwrap();
+        if let Some((n, _)) = change.filter(|c| s >= c.1 && !g.1) {
+            g.1 = true;
+            lib.1.set_most(level, n);
+            println!("{s} s: {n} readers from now on");
+        }
+        if s >= g.0 + 15 {
+            g.0 = s;
+            println!("{s} s: {} waiting, {} being read, left {:?} s", lib.waiting(), going.len(), lib.left(going).map(|d| d.as_secs()));
+        }
+    })?;
+    println!("read in {:.1} s", t.elapsed().as_secs_f32());
     let view = lib.view(&[])?;
     let mut best: Option<(u32, &finals_core::store::SavedMoment, &finals_core::import::VideoView)> = None;
     for v in view.videos.iter().filter(|v| v.state != finals_core::import::State::Waiting) {
@@ -537,7 +563,7 @@ fn cmd_vod(args: &[String]) -> Result<()> {
     };
     println!("kill feed: {feed:?} ({:.1} s to tell)", started.elapsed().as_secs_f32());
     let net = net_of(args);
-    let job = vod::Job { file: &file, player: &player, prof: &prof, layout, feed: feed.unwrap_or_else(|| Feed::likely(base)), base, from, to, threads, net: net.as_ref() };
+    let job = vod::Job { file: &file, player: &player, prof: &prof, layout, feed: feed.unwrap_or_else(|| Feed::likely(base)), base, from, to, threads, net: net.as_ref(), crew: None, kind: finals_core::crew::Kind::Match };
     let noted = std::sync::atomic::AtomicI64::new(60);
     let got = vod::read(&job, &|| false, &|ms| {
         let s = started.elapsed().as_secs() as i64;

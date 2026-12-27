@@ -996,7 +996,7 @@ impl Detector {
         }
         let u = l.text.trim();
         let letters = u.chars().filter(|c| c.is_ascii_alphabetic()).count();
-        if !(4..=24).contains(&u.len()) || letters < 4 || !u.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ') {
+        if !(4..=24).contains(&u.len()) || letters < 4 || !u.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ') && known_mode(u).is_none() {
             return None;
         }
         const TITLES: [&str; 8] = ["SCOREBOARD", "SETTINGS", "MATCHSUMMARY", "CONTRACTS", "LOADOUT", "CAREER", "SPECTATING", "RESULTS"];
@@ -2255,29 +2255,6 @@ fn fold_ef(s: &str) -> String {
     s.chars().map(|c| if c == 'F' { 'E' } else { c }).collect()
 }
 
-/// Modes as the game names them, as stored: (read, stored name, tournament).
-/// Ranked is stored as "Ranked" (reports and the RS logic key on it), and
-/// World Tour is the old name of Cashout.
-const MODES: [(&str, &str, bool); 17] = [
-    ("Ranked Cashout", "Ranked", true),
-    ("Ranked", "Ranked", true),
-    ("Cashout (Bots)", "Cashout (Bots)", true),
-    ("Cashout", "Cashout", true),
-    ("World Tour", "Cashout", true),
-    ("Tournament", "Tournament", true),
-    ("Quick Cash (Bots)", "Quick Cash (Bots)", false),
-    ("Quick Cash", "Quick Cash", false),
-    ("Solo Showdown", "Solo Showdown", false),
-    ("Point Break", "Point Break", false),
-    ("Power Shift", "Power Shift", false),
-    ("Team Deathmatch", "Team Deathmatch", false),
-    ("Practice Range", "Practice Range", false),
-    ("Bank It", "Bank It", false),
-    ("Terminal Attack", "Terminal Attack", false),
-    ("Head 2 Head", "Head 2 Head", false),
-    ("Private Match", crate::session::PRIVATE_MATCH, false),
-];
-
 /// A mode name for matching OCR: letters and digits only, the stylised
 /// heading font's 5-for-S folded ("QUICKCA5H(BOT5)" -> "QUICKCASHBOTS").
 fn mode_key(s: &str) -> String {
@@ -2287,20 +2264,7 @@ fn mode_key(s: &str) -> String {
 /// A known mode read exactly (spacing and 5/S aside).
 fn known_mode(s: &str) -> Option<(&'static str, bool)> {
     let k = mode_key(s);
-    MODES.iter().find(|m| mode_key(m.0) == k).map(|m| (m.1, m.2))
-}
-
-/// One of the game's own modes, by its stored name.
-pub(crate) fn is_known_mode(name: &str) -> bool {
-    MODES.iter().any(|m| m.1 == name)
-}
-
-/// The modes a match can be of, to pick from.
-pub fn mode_names() -> Vec<String> {
-    let mut v: Vec<String> = MODES.iter().map(|m| m.1).filter(|m| *m != "Practice Range" && *m != crate::session::PRIVATE_MATCH).map(String::from).collect();
-    v.sort();
-    v.dedup();
-    v
+    crate::modes::MODES.iter().find(|m| mode_key(m.read) == k).map(|m| (m.name, m.tournament))
 }
 
 /// Mode names with OCR spacing normalised ("QUICKCASH" -> "Quick Cash").

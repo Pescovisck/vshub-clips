@@ -216,11 +216,6 @@ pub struct Session {
 /// Bump whenever recompute logic changes in a way saved games should get.
 pub const LOGIC_VERSION: u32 = 28;
 
-/// Modes with one side against the other. Event modes are told by the red of
-/// their opponents (`lobby::rebuild`). Ranked and Cashout finals have two
-/// teams as well, but named ones.
-const TWO_SIDED_MODES: [&str; 5] = ["Point Break", "Power Shift", "Team Deathmatch", "Terminal Attack", "Head 2 Head"];
-
 /// Merge round `m` (later) into `prev`: one round covering both.
 fn absorb_round(prev: &mut Match, m: Match) {
     let last_read = m.events.iter().map(|e| e.t_ms).chain(m.kills.iter().map(|k| k.t_ms)).chain(m.scoreboards.iter().map(|x| x.t_ms)).max();
@@ -393,7 +388,8 @@ impl Session {
             clear_duplicates(m);
             calibrate::recalibrate(m);
             lobby::rebuild_with(m, &self.player_name, taught);
-            m.lobby.two_sides |= self.mode.as_deref().is_some_and(|x| TWO_SIDED_MODES.contains(&x));
+            // Modes that aren't known are told by the red of the opponents.
+            m.lobby.two_sides |= self.mode.as_deref().is_some_and(crate::modes::has_sides);
             // Which boards are misread takes the lobby.
             calibrate::recalibrate(m);
             reconcile_with_killfeed(m, &mut self.next_event_id, &self.player_name);

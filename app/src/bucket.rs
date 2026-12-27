@@ -106,10 +106,12 @@ pub enum End {
 impl Said {
     /// Puts it in the report.
     pub fn apply(&self, s: &mut Session) {
-        if self.mode.is_some() {
-            s.mode = self.mode.clone();
+        if let Some(m) = &self.mode {
+            s.mode = Some(m.clone());
+            s.tournament = crate::modes::is_tournament(m);
         }
-        if let Some(map) = &self.map {
+        let only = self.mode.as_deref().and_then(crate::modes::only_map).filter(|_| s.map.is_none()).map(String::from);
+        if let Some(map) = self.map.as_ref().or(only.as_ref()) {
             // A tournament can go on somewhere else.
             let was = std::mem::replace(&mut s.map, Some(map.clone()));
             for m in s.matches.iter_mut().filter(|m| m.map.is_none() || m.map == was) {

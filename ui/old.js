@@ -34,7 +34,8 @@ const noName = () => !state.settings?.player_name;
 // What the reading is doing, while there's something left to read.
 function oldLine(now, file) {
   const why = { paused: "Paused.", game: "Waiting for THE FINALS to close.", viewer: "Finals Replay is recording, so this app can't read them now. Close it and start VSHUB Clips again." }[now.held];
-  return why || (now.at_once > 1 ? `Reading ${now.at_once} at once.` : now.at_once ? (file ? `Reading ${file}` : "Reading one.") : noName() ? "Set your in-game name in Settings first." : "Starting soon.");
+  const left = timeLeft(now.left_ms), end = left ? `, ${left}.` : ".";
+  return why || (now.at_once > 1 ? `Reading ${now.at_once} at once${end}` : now.at_once ? `Reading ${file || "one"}${end}` : noName() ? "Set your in-game name in Settings first." : "Starting soon.");
 }
 
 // Below the title: the folders, and how far the reading is. On Highlights only
@@ -49,6 +50,7 @@ function oldStatus() {
       ${left && now.held !== "viewer" ? `<button class="btn small" id="old-pause">${state.old.paused ? `${ico("play")}Continue` : `${ico("pause")}Pause`}</button>` : ""}
       <button class="btn small" id="old-add">${ico("plus")}Add a folder</button></div>
     ${left ? `<div class="meter"><div style="width:${(((read + (now.id ? now.progress : 0)) / Math.max(1, videos.length)) * 100).toFixed(1)}%"></div></div>` : ""}
+    ${left && now.held !== "viewer" ? `<div class="old-lv"><span id="old-lv">How much of your PC it uses</span><div class="ed-seg" role="group" aria-labelledby="old-lv">${LEVELS.map(([k, t, why]) => `<button data-level="${k}" aria-pressed="${k === now.level}" title="${why}">${t}</button>`).join("")}</div><span class="sub">${LEVELS.find((l) => l[0] === now.level)?.[2] || ""}.</span></div>` : ""}
     ${state.oldNew ? `<div class="old-new"><button class="btn small primary" id="old-new">${ico("sparkles")}Show what was found since</button></div>` : ""}
     ${(state.old.maybe || []).slice(0, 1).map(([n, c]) => `<div class="old-who" role="group" aria-label="Another name of yours"><span>${ico("circle-question-mark")}<span>Did you play as <b>${esc(n)}</b>? ${c === 1 ? "A video looks" : `${c} videos look`} like yours under that name.</span></span><button class="btn small primary" data-me="1">Yes, that's me</button><button class="btn small" data-me="">No</button></div>`).join("")}
     ${$("#im") ? `<details${state.oldOpen ? " open" : ""}><summary>${plural(folders.length, "folder")}${bad.length ? `, ${plural(bad.length, "video")} couldn't be read` : ""}</summary>
@@ -57,13 +59,17 @@ function oldStatus() {
       <form class="old-n" id="old-names"><label for="old-n">Other names you've played under</label><div><input id="old-n" type="text" value="${esc((state.old.names || []).join(", "))}" placeholder="Separate them with commas" autocomplete="off" spellcheck="false"/><button class="btn small">${ico("check")}Save</button></div><span class="sub">For videos from before you changed your name in the game. Your elims under any of them count as yours.</span></form>
       <p class="sub">Your videos are only read. This app never changes, moves or deletes them.</p></details>` : ""}</section>`;
 }
-function wireOldStatus() {
+function wireOldStatus(tick) {
   const box = $("#old-status"); if (!box) return;
+  if (tick && box.matches(":active")) return; // a button is being pressed: it has to be there when it's let go
+  const on = box.contains(document.activeElement) && document.activeElement, back = on && (on.id ? `#${on.id}` : on.dataset.level ? `[data-level="${on.dataset.level}"]` : null);
   // It's drawn again as the reading goes on: what's being typed stays.
   const typed = $("#old-n"), draft = typed && typed.value !== typed.defaultValue ? typed.value : null, at = typed && document.activeElement === typed ? [typed.selectionStart, typed.selectionEnd] : null;
   box.innerHTML = oldStatus();
   if (draft != null) $("#old-n").value = draft;
   if (at) { $("#old-n").focus(); $("#old-n").setSelectionRange(...at); }
+  else if (back) $(back)?.focus();
+  $$("[data-level]", box).forEach((b) => (b.onclick = async () => { await setLevel(b.dataset.level); wireOldStatus(); }));
   if ($("#old-add")) $("#old-add").onclick = addOldFolder;
   if ($("#old-pause")) $("#old-pause").onclick = async () => { try { state.old = await invoke("pause_old", { on: !state.old.paused }); importBar(state.old.now); } catch (e) { toast(esc(e)); } wireOldStatus(); $("#old-pause")?.focus(); };
   if ($("#old-new")) $("#old-new").onclick = async () => { state.oldNew = false; await loadOld(); paintMoments(true); };
@@ -97,13 +103,13 @@ function oldNow(now) {
   const next = now.waiting !== o.now.waiting, first = !momentsOf(oldMatches(o)).length;
   o.now = now;
   if ($("#im")) {
-    if (!next) { wireOldStatus(); importProgress(); return; }
+    if (!next) { wireOldStatus(true); importProgress(); return; }
     // One more was read: it goes where it belongs. Not while something is being picked.
     loadOld().then(() => { if (document.activeElement?.matches("#im select")) document.activeElement.onblur = () => paintImport(); else paintImport(); });
     return;
   }
   if (state.hlFrom !== "old" || !$("#old-status")) { if (next) { state.old = null; listsSoon(); } return; }
-  if (!next) { wireOldStatus(); return; }
+  if (!next) { wireOldStatus(true); return; }
   // Cards someone is looking at stay put until they ask for more.
   invoke("old_recordings").then((v) => {
     if (!$("#old-status")) return;

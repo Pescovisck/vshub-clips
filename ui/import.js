@@ -7,7 +7,23 @@ const SIGNS = { result: "how it ended", scoreboard: "the scoreboard", clock: "th
 const NO_MATCH = { short: "Three minutes or less", no_match: "No full match in it", pieces: "Clips put together" };
 const andList = (l) => (l.length > 1 ? `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}` : l[0] || "");
 const IM_FIRST = 12;
-const imState = { all: {}, fix: null, modes: null };
+const imState = { all: {}, fix: null };
+
+// How much of the PC importing takes. It can be changed at any time.
+const LEVELS = [["light", "Light", "Leaves most of your PC for other things"], ["balanced", "Balanced", "Uses about half of your PC"], ["full", "Fast", "Uses all of your PC"]];
+async function setLevel(level) {
+  let now; try { now = await invoke("set_old_level", { level }); } catch (e) { toast(esc(e)); return; }
+  if (state.settings) state.settings.import_level = level;
+  if ($("#f-level")) $("#f-level").value = level;
+  if (state.old) state.old.now = now;
+  importBar(now);
+}
+// Rounded to what can be known of it.
+function timeLeft(ms) {
+  if (ms == null) return "";
+  const m = ms / 60e3, n = m < 10 ? Math.ceil(m) : m < 60 ? Math.round(m / 5) * 5 : Math.round(m / 10) * 10, h = Math.floor(n / 60);
+  return m < 1 ? "less than a minute left" : `about ${[h && `${h} h`, n % 60 && `${n % 60} min`].filter(Boolean).join(" ")} left`;
+}
 
 const videoDay = (ms) => new Date(ms).toLocaleDateString(undefined, { dateStyle: "medium" });
 // A match from a video that says nothing about how you play: cut short, or it isn't known.
@@ -41,12 +57,13 @@ function importBar(now) {
   if (el.dataset.kind !== kind) {
     el.dataset.kind = kind;
     el.innerHTML = `<a href="#/${kind === "name" ? "settings" : "import"}">${ico(kind === "done" ? "check" : "folder-open")}<b></b><span></span><em>${{ on: "Watch them being sorted", name: "Open settings", done: "See where they went" }[kind]}${ico("chevron-right")}</em></a>`
-      + (kind !== "done" ? `<button class="btn small" id="im-hold"></button><div class="meter" role="progressbar" aria-label="Videos read" aria-valuemin="0"><div></div></div>` : `<button class="icon-btn" id="im-shut" title="Close" aria-label="Close">${ico("x")}</button>`);
+      + (kind !== "done" ? `${kind === "on" ? `<label class="im-lv">PC use<select id="im-level">${LEVELS.map(([k, t, why]) => `<option value="${k}" title="${why}">${t}</option>`).join("")}</select></label>` : ""}<button class="btn small" id="im-hold"></button><div class="meter" role="progressbar" aria-label="Videos read" aria-valuemin="0"><div></div></div>` : `<button class="icon-btn" id="im-shut" title="Close" aria-label="Close">${ico("x")}</button>`);
     if ($("#im-hold")) $("#im-hold").onclick = async () => {
       let v; try { v = await invoke("pause_old", { on: imBar.now.held !== "paused" }); } catch (e) { toast(esc(e)); return; }
       if (state.old) state.old = v;
       importBar(v.now);
     };
+    if ($("#im-level")) $("#im-level").onchange = (e) => setLevel(e.target.value);
     if ($("#im-shut")) $("#im-shut").onclick = () => { imBar.done = null; importBar(); };
   }
   const say = (q, t) => { const x = $(q, el); if (x.textContent !== t) x.textContent = t; };
@@ -56,6 +73,7 @@ function importBar(now) {
   say("span", `${read} of ${n.total} read. ${held ? "" : oldLine(n)}`.trim());
   $("div", bar).style.width = `${((read + n.progress) / Math.max(1, n.total) * 100).toFixed(1)}%`;
   bar.setAttribute("aria-valuemax", n.total); bar.setAttribute("aria-valuenow", read);
+  const level = $("#im-level"); if (level && document.activeElement !== level) level.value = n.level;
   hold.hidden = n.held === "viewer";
   if (hold.dataset.held !== `${held}`) { hold.dataset.held = `${held}`; hold.innerHTML = held ? `${ico("play")}Continue` : `${ico("pause")}Pause`; }
 }
@@ -75,7 +93,6 @@ const imAsks = ({ f }) => (f.twin ? 0 : !f.summary.video.said.end && !f.summary.
 async function renderImport() {
   imState.fix = null; imState.all = {};
   setPage(`<div class="page wide" id="import"><div class="clips-h"><div><h1>Import your videos</h1><p>Add a folder of THE FINALS videos from any recorder. The app tells full matches from clips and puts each where it belongs.</p></div></div><div id="old-status"></div><div id="im"></div></div>`);
-  if (!imState.modes) imState.modes = (await invoke("list_modes").catch(() => null)) || [];
   await loadOld();
   paintImport();
 }
@@ -102,25 +119,66 @@ function paintImport() {
   loadStills(el); importProgress(); wireImport(el);
 }
 
+// What can be said about a match from a video, the same here and on its own
+// page: its map and mode, how it ended, and that it's no match at all.
+function matchAsks({ f }, fix) {
+  const s = f.summary, askEnd = !f.twin && !s.result && !s.video.said.end, open = (x) => !f.twin && (!x || fix);
+  const pick = (what, now, groups, none) => {
+    const other = now && !groups.some((g) => g[1].includes(now)) ? `<option selected>${esc(now)}</option>` : "";
+    return `<select data-say="${what}" data-id="${esc(f.id)}" aria-label="${none}"><option value="">${none}</option>${other}${groups.map(([t, l]) => `<optgroup label="${esc(t)}">${l.map((x) => `<option value="${esc(x)}" ${x === now ? "selected" : ""}>${esc(MAP_TITLE[x] || x)}</option>`).join("")}</optgroup>`).join("")}</select>`;
+  };
+  return {
+    askEnd,
+    map: open(f.map) ? pick("map", f.map, state.game?.maps || [], "Which map?") : "",
+    mode: open(f.mode) ? pick("mode", f.mode, state.game?.modes || [], "Which mode?") : "",
+    end: askEnd || (fix && !f.twin) ? `<div class="im-q" role="group" aria-label="How it ended"><span>${askEnd ? "The end couldn't be read. Did you win?" : "How did it end?"}</span>${[["won", "Won"], ["lost", "Lost"], ["cut", "It's not the whole match"]].map(([k, t]) => `<button class="btn small" data-end="${k}" data-id="${esc(f.id)}" aria-pressed="${s.video.said.end === k}">${t}</button>`).join("")}</div>` : "",
+    fix: f.twin ? "" : `<button class="btn small" data-fix="${esc(f.id)}" aria-pressed="${!!fix}">${fix ? `${ico("check")}Done` : `${ico("pencil")}Correct`}</button>`,
+  };
+}
+const toClip = (v) => `<button class="btn small" data-place="clip" data-v="${esc(v.id)}" title="Keep it for highlights only">${ico("arrow-right")}It's a clip</button>`;
+const toMatch = (v) => `<button class="btn small" data-place="match" data-v="${esc(v.id)}" title="Put it in your matches and stats">${ico("arrow-left")}It's a match</button>`;
+const TWIN = { recorded: "You already have this one: the app recorded it too. It counts once." };
+function wireAsks(el, send) {
+  $$("[data-say]", el).forEach((x) => (x.onchange = () => { if (x.value) send("say_old_match", { id: x.dataset.id, said: { [x.dataset.say]: x.value } }, null, `[data-fix="${x.dataset.id}"]`); }));
+  $$("[data-end]", el).forEach((b) => (b.onclick = () => send("say_old_match", { id: b.dataset.id, said: { end: b.dataset.end } }, null, `[data-fix="${b.dataset.id}"]`)));
+  $$("[data-place]", el).forEach((b) => (b.onclick = () => send("place_old_video", { id: b.dataset.v, to: b.dataset.place }, b.dataset.place === "clip" ? "Moved to your clips. It's out of your matches and stats." : "Moved to your matches.")));
+}
+
+// The same on the match's own page, under its title.
+async function videoAsks(id) {
+  if (!state.old) await loadOld();
+  const box = $("#from-video"); if (!box || state.report?.view.session.id !== id) return;
+  const v = state.old?.videos.find((x) => x.found.some((f) => f.id === id)), f = v?.found.find((x) => x.id === id);
+  if (!f) return;
+  const r = state.report, a = f.is_match ? matchAsks({ v, f }, r.fix) : null;
+  const note = !a ? "This one is in your clips, so it's not in your matches and stats." : f.twin ? TWIN[f.twin] || "This match is in another of your videos too. It counts once." : f.summary.video.said.end === "cut" ? "Not a whole match, so it stays out of your stats." : a.map || a.mode ? r.fix ? "Pick what's right." : "The app couldn't read all of this one." : a.askEnd ? "" : "Is something wrong here? You can correct it.";
+  box.innerHTML = `<section class="fv${a?.askEnd || (a && imAsks({ v, f })) ? " ask" : ""}" aria-label="About this match">${ico("video")}<div class="fv-b">${note ? `<span>${note}</span>` : ""}${a && (a.map || a.mode) ? `<div class="im-m">${a.map}${a.mode}</div>` : ""}${a?.end || ""}</div><div class="fv-d">${a ? a.fix + toClip(v) : toMatch(v)}</div></section>`;
+  if ($("[data-fix]", box)) $("[data-fix]", box).onclick = () => { r.fix = !r.fix; videoAsks(id).then(() => $("[data-fix]", box)?.focus()); };
+  wireAsks(box, async (cmd, args, done, focus) => {
+    let view; try { state.old = await invoke(cmd, args); view = blueVsRed(await invoke("get_session", { id })); } catch (e) { toast(esc(e)); return; }
+    if (state.report !== r) return;
+    r.view = view; drawReport("edit"); await videoAsks(id);
+    if (focus) $(focus)?.focus(); if (done) toast(done);
+  });
+}
+
 function matchRow({ v, f }) {
-  const s = f.summary, said = s.video.said, fix = imState.fix === f.id, askEnd = !f.twin && !s.result && !said.end;
-  const pick = (what, now, list, none) => `<select data-say="${what}" data-id="${esc(f.id)}" aria-label="${none}"><option value="">${none}</option>${list.map((x) => `<option value="${esc(x)}" ${x === now ? "selected" : ""}>${esc(MAP_TITLE[x] || x)}</option>`).join("")}</select>`;
-  const map = !f.twin && (!f.map || fix) ? pick("map", f.map, Object.keys(MAP_PICTURE), "Which map?") : `<b>${esc(mapLook(f.map)?.title || "Unknown map")}</b>`;
-  const mode = !f.twin && (!f.mode || fix) ? pick("mode", f.mode, imState.modes, "Which mode?") : `<span>${f.mode ? modeName(s) : "Unknown mode"}</span>`;
-  const note = f.twin === "recorded" ? "You already have this one: the app recorded it too. It counts once." : f.twin ? "This match is in another of your videos too. It counts once." : said.end === "cut" ? "Not a whole match, so it stays out of your stats." : askEnd ? "" : v.moved ? "You put it here." : `Known by ${andList(v.signs.map((k) => SIGNS[k]).filter(Boolean))}.`;
+  const s = f.summary, said = s.video.said, fix = imState.fix === f.id, a = matchAsks({ v, f }, fix), askEnd = a.askEnd;
+  const map = a.map || `<b>${esc(mapLook(f.map)?.title || "Unknown map")}</b>`, mode = a.mode || `<span>${f.mode ? modeName(s) : "Unknown mode"}</span>`;
+  const note = f.twin ? TWIN[f.twin] || "This match is in another of your videos too. It counts once." : said.end === "cut" ? "Not a whole match, so it stays out of your stats." : askEnd ? "" : v.moved ? "You put it here." : `Known by ${andList(v.signs.map((k) => SIGNS[k]).filter(Boolean))}.`;
   return `<div class="im-r ${f.twin ? "twin" : ""}" data-fk="v:${esc(v.id)}${f === v.found[0] ? "" : esc(f.id)}">
     <button class="im-t" data-game="${esc(f.id)}" aria-label="Open this match">${thumb({ id: f.id, map: f.map })}</button>
     <div class="im-n"><div class="im-m">${map}${mode}</div><small>${videoDay(f.started_ms)}, ${plural(s.totals.elims, "elim")}, ${plural(s.totals.deaths, "death")}</small>${note ? `<small>${note}</small>` : ""}
-      ${askEnd || fix ? `<div class="im-q" role="group" aria-label="How it ended"><span>${askEnd ? "The end couldn't be read. Did you win?" : "How did it end?"}</span>${[["won", "Won"], ["lost", "Lost"], ["cut", "It's not the whole match"]].map(([k, t]) => `<button class="btn small" data-end="${k}" data-id="${esc(f.id)}">${t}</button>`).join("")}</div>` : ""}</div>
+      ${a.end}</div>
     ${askEnd ? "" : resultBadge(s)}
-    <div class="im-do">${f.twin ? "" : `<button class="btn small" data-fix="${esc(f.id)}" aria-pressed="${fix}">${fix ? `${ico("check")}Done` : `${ico("pencil")}Correct`}</button>`}<button class="btn small" data-place="clip" data-v="${esc(v.id)}" title="Keep it for highlights only">${ico("arrow-right")}It's a clip</button></div></div>`;
+    <div class="im-do">${a.fix}${toClip(v)}</div></div>`;
 }
 function clipRow(v) {
   const f = v.found[0], m = f && [...f.moments].sort((a, b) => b.score - a.score)[0], long = v.signs.some((k) => k !== "short");
   const why = v.moved ? "You put it here" : NO_MATCH[v.signs[0]] || "";
   return `<div class="im-r" data-fk="v:${esc(v.id)}"><span class="im-s">${m ? stillTag(m.path, m.still_ms) : stillTag(v.path, v.length_ms / 2)}<i>${clock(v.length_ms)}</i></span>
     <div class="im-n"><b>${esc(m ? momentName({ ...m, s: f }) : "No highlights found")}</b><small>${[f?.map && mapLook(f.map).title, videoDay(v.at_ms)].filter(Boolean).map(esc).join(", ")}</small>${long || v.moved ? `<small>${why}.</small>` : ""}</div>
-    <div class="im-do"><button class="btn small" data-place="match" data-v="${esc(v.id)}" title="Put it in your matches and stats">${ico("arrow-left")}It's a match</button></div></div>`;
+    <div class="im-do">${toMatch(v)}</div></div>`;
 }
 
 function wireImport(el) {
@@ -133,9 +191,7 @@ function wireImport(el) {
   $$("[data-game]", el).forEach((b) => (b.onclick = () => { location.hash = `#/game/${encodeURIComponent(b.dataset.game)}`; }));
   $$("[data-to]", el).forEach((a) => (a.onclick = () => { if (a.dataset.to === "old") state.hlFrom = "old"; else state.maFrom = "video"; }));
   $$("[data-fix]", el).forEach((b) => (b.onclick = () => { imState.fix = imState.fix === b.dataset.fix ? null : b.dataset.fix; paintImport(); $(`[data-fix="${b.dataset.fix}"]`)?.focus(); }));
-  $$("[data-say]", el).forEach((x) => (x.onchange = () => { if (x.value) send("say_old_match", { id: x.dataset.id, said: { [x.dataset.say]: x.value } }, null, `[data-fix="${x.dataset.id}"]`); }));
-  $$("[data-end]", el).forEach((b) => (b.onclick = () => send("say_old_match", { id: b.dataset.id, said: { end: b.dataset.end } }, null, `[data-fix="${b.dataset.id}"]`)));
-  $$("[data-place]", el).forEach((b) => (b.onclick = () => send("place_old_video", { id: b.dataset.v, to: b.dataset.place }, b.dataset.place === "clip" ? "Moved to your clips. It's out of your matches and stats." : "Moved to your matches.")));
+  wireAsks(el, send);
 }
 
 // How far each video being read is, without drawing the page again.

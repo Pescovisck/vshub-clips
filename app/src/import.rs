@@ -8,10 +8,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
-use parking_lot::{Condvar, Mutex};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::bucket::{self, Bucket, Said, Sign};
+use crate::crew::{Costs, Crew, Kind, Work};
 use crate::highlights;
 use crate::hud::HudProfile;
 use crate::netread::NetReader;
@@ -25,7 +26,7 @@ use crate::vod::{self, Analysis};
 
 /// Raised when more can be made of what was read: quick, the videos aren't
 /// gone through again.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 /// Raised when the videos have to be read again.
 const READS: u32 = 1;
 /// Raised when the graphics card reads better than it did: the videos are read
@@ -129,6 +130,21 @@ impl Video {
     fn is_clip(&self) -> bool {
         self.length_ms <= CLIP_MS
     }
+    fn kind(&self) -> Kind {
+        if self.is_clip() { Kind::Clip } else { Kind::Match }
+    }
+    /// The videos that were read once are only gone through.
+    fn work(&self, left_ms: i64, readers: usize) -> Work {
+        const AGAIN_MS: i64 = 1_000;
+        if self.reads == READS { Work { kind: None, ms: AGAIN_MS, readers: 1 } } else { Work { kind: Some(self.kind()), ms: left_ms, readers } }
+    }
+    fn turn(&self) -> (bool, i64, i64) {
+        (self.reads != READS, self.length_ms, self.at_ms)
+    }
+    /// How many readers it can use.
+    fn readers(&self) -> usize {
+        if self.is_clip() || self.reads == READS { 1 } else { ((self.length_ms / vod::PART_MS) as usize).clamp(1, PARTS) }
+    }
     fn name(&self) -> String {
         self.path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
@@ -152,6 +168,9 @@ struct List {
     /// The `CARD` this PC's graphics card was last tried with.
     #[serde(default)]
     card: u32,
+    /// How fast videos were read before.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    costs: Costs,
     videos: Vec<Video>,
 }
 
@@ -257,7 +276,7 @@ struct Inner {
 }
 
 #[derive(Default)]
-pub struct Library(Mutex<Inner>);
+pub struct Library(Mutex<Inner>, pub Crew);
 
 impl Library {
     /// Uses the list kept in this recordings folder.
@@ -270,6 +289,7 @@ impl Library {
                 v.state = State::Waiting;
             }
         }
+        self.1.remember(&list.costs);
         *self.0.lock() = Inner { root, list, made: HashMap::new(), busy: HashSet::new() };
     }
 
@@ -282,13 +302,14 @@ impl Library {
         self.0.lock().list.videos.iter().any(|v| v.path == path)
     }
 
-    /// Every video on the list.
+    /// Every video on the list that's still there.
     pub fn count(&self) -> usize {
-        self.0.lock().list.videos.len()
+        self.0.lock().list.videos.iter().filter(|v| v.path.exists()).count()
     }
 
+    /// Those of them that are still to be read.
     pub fn waiting(&self) -> usize {
-        self.0.lock().list.videos.iter().filter(|v| v.state == State::Waiting).count()
+        self.0.lock().list.videos.iter().filter(|v| v.state == State::Waiting && v.path.exists()).count()
     }
 
     pub fn paused(&self) -> bool {
@@ -486,9 +507,26 @@ impl Library {
     /// until it was read.
     pub fn next(&self) -> Option<Video> {
         let mut i = self.0.lock();
-        let v = i.list.videos.iter().filter(|v| v.state == State::Waiting && !i.busy.contains(&v.id) && v.path.exists()).min_by_key(|v| (v.reads != READS, v.length_ms, v.at_ms)).cloned()?;
+        let v = i.list.videos.iter().filter(|v| v.state == State::Waiting && !i.busy.contains(&v.id) && v.path.exists()).min_by_key(|v| v.turn()).cloned()?;
         i.busy.insert(v.id.clone());
         Some(v)
+    }
+
+    /// How long the rest takes at the speed it goes now, once that's known.
+    /// `going`: the ones being read, and how far each is.
+    pub fn left(&self, going: &[(String, f32)]) -> Option<std::time::Duration> {
+        let i = self.0.lock();
+        let most = self.1.most();
+        let (mut now, mut then) = (Vec::new(), Vec::new());
+        for v in i.list.videos.iter().filter(|v| v.state == State::Waiting) {
+            match going.iter().find(|g| g.0 == v.id) {
+                Some(g) => now.push(v.work((v.length_ms as f32 * (1.0 - g.1)) as i64, v.readers().min(most))),
+                None => then.push(v),
+            }
+        }
+        then.sort_by_key(|v| v.turn());
+        let then: Vec<Work> = then.into_iter().map(|v| v.work(v.length_ms, v.readers())).collect();
+        self.1.left(&now, &then)
     }
 
     /// It won't be read now after all.
@@ -539,29 +577,23 @@ impl Library {
         i.save()
     }
 
-    /// Reads what's waiting, up to `most` videos and as many side by side as
-    /// `slots` readers allow, until `stop`. `told` gets how far each is.
-    pub fn read_waiting(&self, player: &str, prof: &HudProfile, slots: usize, most: usize, net: Option<&NetReader>, stop: &(dyn Fn() -> bool + Sync), told: &(dyn Fn(&[(String, f32)]) + Sync)) -> Result<()> {
-        let (free, back) = (Mutex::new(slots), Condvar::new());
+    /// Reads what's waiting, as many side by side as the crew allows, until
+    /// `stop`, or until `enough` says that no more should be started. `told`
+    /// gets how far each is.
+    pub fn read_waiting(&self, player: &str, prof: &HudProfile, enough: &dyn Fn() -> bool, net: Option<&NetReader>, stop: &(dyn Fn() -> bool + Sync), told: &(dyn Fn(&[(String, f32)]) + Sync)) -> Result<()> {
+        let crew = &self.1;
         let going: Mutex<Vec<(String, f32)>> = Default::default();
         let failed: Mutex<Option<anyhow::Error>> = Default::default();
         std::thread::scope(|sc| {
-            for _ in 0..most {
-                if stop() || failed.lock().is_some() {
-                    break;
-                }
+            let done = || stop() || enough() || failed.lock().is_some();
+            while !done() {
                 let Some(v) = self.next() else { break };
-                let want = if v.is_clip() || v.reads == READS { 1 } else { ((v.length_ms / vod::PART_MS) as usize).clamp(1, PARTS.min(slots)) };
-                let n = {
-                    let mut f = free.lock();
-                    while *f < want {
-                        back.wait(&mut f);
-                    }
-                    *f -= want;
-                    want
+                let Some(n) = crew.give(v.readers(), &done) else {
+                    self.put_back(&v);
+                    break;
                 };
                 going.lock().push((v.id.clone(), 0.0));
-                let (free, back, going, failed) = (&free, &back, &going, &failed);
+                let (going, failed) = (&going, &failed);
                 sc.spawn(move || {
                     let progress = |ms: i64| {
                         let mut g = going.lock();
@@ -577,8 +609,7 @@ impl Library {
                     g.retain(|x| x.0 != v.id);
                     told(&g);
                     drop(g);
-                    *free.lock() += n;
-                    back.notify_all();
+                    crew.take_back(n);
                 });
             }
         });
@@ -638,6 +669,7 @@ impl Library {
             }
         }
         i.made.remove(&v.id);
+        i.list.costs = self.1.costs();
         i.save()?;
         Ok(true)
     }
@@ -657,9 +689,11 @@ impl Library {
                 crate::health::mf_start()?;
                 let layout = Default::default();
                 // Telling takes a while, and before the redesign there was one kind.
+                let begun = std::time::Instant::now();
                 let told = if v.at_ms < oldfeed::SURELY_TILTED { Some(Feed::Tilted) } else { vod::feed_of(&v.path, prof, &layout, stop)? };
                 let feed = told.or_else(|| self.feed_around(v.at_ms)).unwrap_or_else(|| Feed::likely(v.at_ms));
-                let job = vod::Job { file: &v.path, player: names[0], prof, layout, feed, base: v.at_ms, from: 0, to: i64::MAX, threads, net };
+                self.1.note(v.kind(), 0, begun.elapsed() * threads as u32);
+                let job = vod::Job { file: &v.path, player: names[0], prof, layout, feed, base: v.at_ms, from: 0, to: i64::MAX, threads, net, crew: Some(&self.1), kind: v.kind() };
                 let got = vod::read(&job, stop, progress)?;
                 let k = Kept { feed: told, last_t: got.last_t, observations: got.observations };
                 save_kept(&kept, &k)?;
@@ -801,7 +835,11 @@ fn reports(v: &Video, mut found: Vec<Session>, player: &str) -> Vec<Session> {
         s.chunks = vec![v.chunk()];
         // Names of event modes are read off the scoreboard as they are, and a
         // compressed old video gives nonsense there.
-        s.mode = s.mode.take().filter(|m| crate::detector::is_known_mode(m));
+        s.mode = s.mode.take().filter(|m| crate::modes::is_known(m));
+        // An event has a map of its own, if its name wasn't read.
+        if s.map.is_none() {
+            s.map = s.mode.as_deref().and_then(crate::modes::only_map).map(String::from);
+        }
         // Not part of the rank kept from match to match.
         s.ranked = None;
     }

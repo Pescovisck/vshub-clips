@@ -28,7 +28,7 @@ pub enum RecordFilter {
 
 /// Game modes as the game's playlist menu lists them (named as `detector`
 /// stores them: Ranked Cashout is "Ranked").
-pub const GAME_MODES: [&str; 11] = ["Ranked", "Cashout", "Cashout (Bots)", "Quick Cash (Bots)", "Quick Cash", "Solo Showdown", "Point Break", "Power Shift", "Team Deathmatch", "Practice Range", "Private Match"];
+pub const GAME_MODES: [&str; 12] = ["Ranked", "Cashout", "Cashout (Bots)", "Quick Cash (Bots)", "Quick Cash", "Solo Showdown", "Point Break", "Power Shift", "Team Deathmatch", "Practice Range", "Private Match", crate::modes::ANY_LIMITED];
 
 /// Which capture/encode pipeline records footage.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -126,6 +126,8 @@ pub struct Settings {
     /// When the game closes, make a video of the best moments of the matches
     /// played (see ui/night.js).
     pub reel_of_night: bool,
+    /// How much of the PC importing videos may take.
+    pub import_level: crate::crew::Level,
     /// Look for a newer release on GitHub now and then.
     #[serde(default = "yes")]
     pub check_updates: bool,
@@ -169,7 +171,7 @@ impl Settings {
         match self.record_filter {
             RecordFilter::All => true,
             RecordFilter::Ranked => ranked,
-            RecordFilter::Custom => self.record_modes.iter().any(|m| m.eq_ignore_ascii_case(mode) || (ranked && m.eq_ignore_ascii_case("Ranked"))),
+            RecordFilter::Custom => self.record_modes.iter().any(|m| m.eq_ignore_ascii_case(mode) || (ranked && m.eq_ignore_ascii_case("Ranked")) || (m.eq_ignore_ascii_case(crate::modes::ANY_LIMITED) && crate::modes::is_limited(mode))),
         }
     }
 }
@@ -204,6 +206,7 @@ impl Default for Settings {
             start_with_windows: true,
             setup_done: false,
             reel_of_night: false,
+            import_level: Default::default(),
             check_updates: true,
         }
     }
@@ -378,6 +381,8 @@ mod tests {
         s.record_modes = vec!["Quick Cash".into()];
         assert!(s.wants_mode(Some("Quick Cash"), false) && !s.wants_mode(Some("Ranked"), false) && !s.wants_mode(Some("Bank It"), false));
         assert!(!s.wants_mode(Some("Quick Cash"), true), "private matches go by Private Match");
+        s.record_modes = vec![crate::modes::ANY_LIMITED.into()];
+        assert!(s.wants_mode(Some("Blast Off"), false) && !s.wants_mode(Some("Quick Cash"), false));
         s.record_modes = vec!["Private Match".into()];
         assert!(s.wants_mode(Some("Ranked"), true) && s.wants_mode(None, true) && !s.wants_mode(Some("Ranked"), false));
     }

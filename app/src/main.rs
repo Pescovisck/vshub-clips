@@ -8,6 +8,7 @@ use finals_core::confirm::{self, Answered, Question, Reply};
 use finals_core::export::Part;
 use finals_core::import::{self, Library};
 use finals_core::clock::now_ms;
+use finals_core::crew::Level;
 use finals_core::leaderboard::{Leaderboard, Point};
 use finals_core::music::Track;
 use finals_core::netread::{self, NetReader};
@@ -325,6 +326,7 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
         taught::open(&s.recordings_dir);
         state.old.open(&s.recordings_dir);
     }
+    crew_now(&state);
     let _ = state.engine.tx.send(Command::SettingsChanged(s.clone()));
     Ok(s)
 }
@@ -1117,6 +1119,10 @@ struct OldProgress {
     total: usize,
     /// Each of them, and how far it is.
     reading: Vec<(String, f32)>,
+    /// How much of the PC it may take.
+    level: Level,
+    /// How long the rest takes, once that's known.
+    left_ms: Option<u64>,
     /// Why none is being read, if some are waiting: "paused", "game" or "viewer".
     held: Option<&'static str>,
 }
@@ -1144,7 +1150,9 @@ fn old_progress(app: &AppHandle) -> OldProgress {
     } else {
         None
     };
-    OldProgress { id: reading.first().map(|r| r.0.clone()), at_once: reading.len(), progress: reading.iter().map(|r| r.1).sum(), waiting: st.old.waiting(), total: st.old.count(), reading, held }
+    let left_ms = held.is_none().then(|| st.old.left(&reading)).flatten().map(|d| d.as_millis() as u64);
+    let level = st.settings.lock().import_level;
+    OldProgress { level, left_ms, id: reading.first().map(|r| r.0.clone()), at_once: reading.len(), progress: reading.iter().map(|r| r.1).sum(), waiting: st.old.waiting(), total: st.old.count(), reading, held }
 }
 
 fn old_view(app: &AppHandle) -> Result<OldView, String> {
@@ -1206,18 +1214,31 @@ fn place_old_video(app: AppHandle, id: String, to: finals_core::bucket::Bucket) 
 /// What you say about a match in a video: its mode, map or how it ended.
 #[tauri::command(async)]
 fn say_old_match(app: AppHandle, id: String, said: finals_core::bucket::Said) -> Result<OldView, String> {
-    let known = |m: &String| finals_core::detector::mode_names().iter().any(|x| x == m);
-    if said.mode.as_ref().is_some_and(|m| !known(m)) {
+    if said.mode.as_ref().is_some_and(|m| !finals_core::modes::is_known(m)) {
         return Err("That isn't one of the game's modes.".into());
     }
     app.state::<AppState>().old.say(&id, said).map_err(|e| format!("{e:#}"))?;
     old_view(&app)
 }
 
-/// The game's modes, to pick from.
+#[derive(Serialize)]
+struct GameLists {
+    /// The game's modes, to pick from: each group's title and modes.
+    modes: Vec<(&'static str, Vec<&'static str>)>,
+    /// The same for the maps.
+    maps: Vec<(&'static str, Vec<String>)>,
+    /// Modes with one side against the other.
+    sides: Vec<&'static str>,
+}
+
 #[tauri::command]
-fn list_modes() -> Vec<String> {
-    finals_core::detector::mode_names()
+fn game_lists() -> GameLists {
+    use finals_core::modes;
+    let event = |m: &str| modes::EVENT_MAPS.iter().any(|e| e.0 == m);
+    let mut maps = finals_core::hud::HudProfile::default_profile().def.rules.maps;
+    maps.retain(|m| !event(m));
+    maps.sort();
+    GameLists { modes: modes::groups(), maps: vec![("Maps", maps), ("Event maps", modes::EVENT_MAPS.iter().map(|m| m.0.into()).collect())], sides: modes::two_sided() }
 }
 
 /// Takes a folder off the list. The videos in it stay as they are.
@@ -1233,13 +1254,32 @@ fn pause_old(app: AppHandle, on: bool) -> Result<OldView, String> {
     old_view(&app)
 }
 
-/// Reads old recordings while THE FINALS is closed, as fast as the PC can and
-/// still give way to anything else. Tells how it goes with "old" events.
+/// How much of the PC importing takes from now on.
+#[tauri::command(async)]
+fn set_old_level(app: AppHandle, level: Level) -> Result<OldProgress, String> {
+    let st = app.state::<AppState>();
+    let s = {
+        let mut s = st.settings.lock();
+        s.import_level = level;
+        s.clone()
+    };
+    s.save().map_err(|e| format!("{e:#}"))?;
+    crew_now(&st);
+    let _ = st.engine.tx.send(Command::SettingsChanged(s));
+    Ok(old_progress(&app))
+}
+
+/// As many readers as the level and the free memory allow now.
+fn crew_now(st: &AppState) {
+    let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+    st.old.1.set(st.settings.lock().import_level, cores, finals_core::crew::free_memory());
+}
+
+/// Reads old recordings while THE FINALS is closed, with as much of the PC as
+/// the player lets it. Tells how it goes with "old" events.
 fn read_old_recordings(app: AppHandle) {
     use std::time::{Duration, Instant};
     let run = move || {
-        // More than there are processors: some always wait for the disk.
-        let slots = std::thread::available_parallelism().map_or(2, |n| n.get() * 3 / 2);
         // Not while the app is starting.
         std::thread::sleep(Duration::from_secs(5));
         app.state::<AppState>().old.look_again();
@@ -1298,8 +1338,10 @@ fn read_old_recordings(app: AppHandle) {
                     let _ = app.emit("old", old_progress(&app));
                 }
             };
-            // A few at a time, to see in between what else is going on.
-            let res = st.old.read_waiting(&player, &prof, slots, slots * 2, net.as_ref().and_then(Option::as_ref), &stop, &told);
+            crew_now(&st);
+            // A video being made gets the PC once those at it are done.
+            let enough = || st.exporting.lock().is_some();
+            let res = st.old.read_waiting(&player, &prof, &enough, net.as_ref().and_then(Option::as_ref), &stop, &told);
             st.reading.lock().clear();
             if let Err(e) = res {
                 // The disk is full or the like: not again and again.
@@ -1933,12 +1975,13 @@ fn main() {
             add_old_folder,
             remove_old_folder,
             set_old_names,
+            set_old_level,
             say_old_name,
             fix_old_elim,
             pause_old,
             place_old_video,
             say_old_match,
-            list_modes
+            game_lists
         ])
         .run(tauri::generate_context!())
         .expect("error while running VSHUB Clips");
