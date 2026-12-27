@@ -1,6 +1,6 @@
 // The Stats pages: how you're doing over time, and your record by map, mode,
 // build, weapon, teammate and opponent. Every number opens the matches behind it.
-const STAT_CUTS = [["", "Overview", "chart-column"], ["rank", "Rank", "medal"], ["maps", "Maps", "map"], ["modes", "Modes", "gamepad-2"], ["builds", "Builds", "wrench"], ["weapons", "Weapons", "crosshair"], ["teammates", "Teammates", "users"], ["opponents", "Opponents", "swords"]];
+const STAT_CUTS = [["", "Overview", "chart-column"], ["patterns", "Patterns", "trending-up"], ["rank", "Rank", "medal"], ["maps", "Maps", "map"], ["modes", "Modes", "gamepad-2"], ["builds", "Builds", "wrench"], ["weapons", "Weapons", "crosshair"], ["teammates", "Teammates", "users"], ["opponents", "Opponents", "swords"]];
 const statCuts = (on) => `<nav class="cuts" aria-label="Stats">${STAT_CUTS.map(([k, l, i]) => `<a href="#/stats${k ? "/" + k : ""}" class="${k === on ? "active" : ""}" ${k === on ? 'aria-current="page"' : ""}>${ico(i)}${l}</a>`).join("")}</nav>`;
 const FEW = 5; // fewer matches than this say little about a win rate
 const DAY_MS = 24 * 3600e3;
@@ -17,11 +17,11 @@ const periodPick = () => `<div class="seg" id="st-days" role="radiogroup" aria-l
 function wirePeriod(redraw) {
   $$("#st-days button").forEach((b) => (b.onclick = () => { statPick.days = +b.dataset.d; redraw(); $(`#st-days [data-d="${statPick.days}"]`)?.focus(); }));
 }
-function statFilters(all) {
+function statFilters(all, sources = true) {
   const modes = [...new Set(all.map(statMode).filter(Boolean))].sort();
   if (statPick.mode && !modes.includes(statPick.mode)) statPick.mode = "";
   return `<div class="st-filters">${periodPick()}
-    <select id="st-mode" aria-label="Mode"><option value="">Every mode</option>${modes.map((m) => `<option ${m === statPick.mode ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>${anyVideo(state.sessions) ? sourceSelect("st-src", statPick.src) : ""}</div>`;
+    <select id="st-mode" aria-label="Mode"><option value="">Every mode</option>${modes.map((m) => `<option ${m === statPick.mode ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>${sources && anyVideo(state.sessions) ? sourceSelect("st-src", statPick.src) : ""}</div>`;
 }
 function wireFilters(redraw) {
   wirePeriod(redraw);
@@ -43,17 +43,19 @@ async function renderStats(cut) {
     const k = JSON.stringify([statPick, all]);
     if (k === key) return;
     key = k;
-    const now = all.filter(inMode).filter(fromSource(statPick.src)).filter(since(statPick.days));
+    // Patterns are of recorded matches only (see patterns.js).
+    const from = fromSource(cut === "patterns" ? "app" : statPick.src), now = all.filter(inMode).filter(from).filter(since(statPick.days));
     const body = !all.length ? `<h1>Your stats</h1><div class="empty">No matches yet.</div>`
       : !now.length ? `<h1>Your stats</h1><div class="empty">No matches here. Pick a longer period, or change the other filters.</div>`
-      : cut ? recordPage(cut, now) : overview(now, statPick.days ? all.filter(inMode).filter(fromSource(statPick.src)).filter(since(statPick.days, 1)) : []);
-    const html = `${statCuts(cut)}${all.length ? statFilters(all) : ""}${body}`;
+      : cut === "patterns" ? patternsPage(now, all.filter(from))
+      : cut ? recordPage(cut, now) : overview(now, statPick.days ? all.filter(inMode).filter(from).filter(since(statPick.days, 1)) : []);
+    const html = `${statCuts(cut)}${all.length ? statFilters(all, cut !== "patterns") : ""}${body}`;
     if ($("#stats")) $("#stats").innerHTML = html; else setPage(`<div class="page wide" id="stats">${html}</div>`);
     if (!all.length) return;
     wireFilters(draw);
     if (!now.length) return;
     openGame($("#stats"));
-    if (cut) wireRecords(now, cut, draw); else wireOverview(now, draw);
+    if (cut === "patterns") wirePatterns(draw); else if (cut) wireRecords(now, cut, draw); else wireOverview(now, draw);
   };
   $("#stats")?.removeAttribute("id"); // another cut's page: this one replaces it
   draw();

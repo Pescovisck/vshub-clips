@@ -176,6 +176,20 @@ h1, h2 { font-family: var(--font-title); font-weight: 400; }
 .bh > b { color: var(--text); }
 .bh > :last-child { text-align: right; }
 .bh:hover { background: var(--panel-2); }
+.pt { margin-bottom: 14px; }
+.page .pt h2 { margin: 0 0 14px; }
+.pt > p { margin: 14px 0; }
+.pt > .btn { margin-top: 4px; }
+.pt-bar { display: grid; grid-template-columns: 210px 1fr 150px; gap: 16px; align-items: center; min-height: 40px; }
+.pt-bar > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pt-bar b small { margin-left: 8px; color: var(--muted); font-weight: 400; white-space: nowrap; }
+.rec-bar i.low { background: var(--death); }
+.pt-avg { margin-bottom: 14px; }
+.pt-avg .rec { grid-template-columns: minmax(150px, 1fr) 110px 110px 150px; }
+.pt-avg .rec > :nth-child(2) { text-align: right; font-variant-numeric: tabular-nums; }
+.recs.pt-near > button.rec { grid-template-columns: minmax(150px, 1fr) 1.4fr; }
+.pt-wrong .rec { grid-template-columns: 260px 1fr 60px 60px 76px; }
+.pt-near > p { margin: 0 0 10px; }
 .st-filters { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 20px; }
 .stiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 14px; }
 .stile { padding: 16px 18px; border-radius: 2px; background: var(--panel); }

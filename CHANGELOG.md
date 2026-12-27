@@ -6,6 +6,14 @@ one for fixes and small changes. Every build has its own number, also the ones
 only made for testing, so some numbers are skipped here: what was new in those
 is under the version that was published after them.
 
+## 0.22.0 (2026-12-27)
+
+- Stats > Patterns: what repeats over many matches. It compares the matches you win with the ones you lose, shows
+  what keeps going wrong, and tells you when a map, weapon, build, teammate or moment in a session clearly makes
+  a difference. Differences that could still be luck are said to be just that. Each pattern opens the matches
+  behind it, at the moment itself when there's video.
+- Matches from videos aren't in the patterns: people keep the ones they won, so they can't show what wins.
+
 ## 0.21.4 (2026-12-27)
 
 - Tonight compares your session with your usual: K/D, win rate, elims and revives, against your own earlier
