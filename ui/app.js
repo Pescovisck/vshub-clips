@@ -1494,6 +1494,7 @@ function drawReport(hint) {
       <button class="tab ${tab === "replay" ? "active" : ""}" data-tab="replay">${ico("square-play")}Replay</button>
       <button class="tab ${tab === "stats" ? "active" : ""}" data-tab="stats">${ico("chart-column")}Stats</button>
       <span class="tab-ind"></span>
+      ${view.live ? "" : `<button class="btn small card-btn" id="card-btn" title="A picture of this match to share">${ico("image")}Match card</button>`}
       ${state.records && !view.live && !s.id.startsWith("old_") && view.chunks.some((c) => c.exists) ? `<button class="btn small keep-btn" id="keep-btn" aria-pressed="${!!view.kept}" title="${view.kept ? KEPT_WHY : KEEP_WHY}">${keepBtn(view.kept)}</button>` : ""}
       ${!view.live && view.chunks.some((c) => c.exists) ? `<button class="btn small export-btn" id="export-btn" data-id="${esc(s.id)}">${EXPORT_BTN(s.id)}</button>` : ""}
     </div>
@@ -1511,6 +1512,7 @@ function drawReport(hint) {
   };
   fitHead(); document.fonts.ready.then(fitHead);
   $$(".tab").forEach((b) => (b.onclick = () => { if (state.report.tab === b.dataset.tab) return; state.report.tab = b.dataset.tab; drawReport("tab"); }));
+  if ($("#card-btn")) $("#card-btn").onclick = () => showCard(view.session);
   const hold = $("#keep-btn");
   if (hold) hold.onclick = async () => {
     const on = !view.kept;
@@ -2843,6 +2845,9 @@ var MockBackend = (() => {
           }, 300);
           return null;
         }
+        // Dev hook: ?card=busy = the clipboard is taken
+        case "copy_card": window.__lastCard = args; if (new URLSearchParams(location.search).get("card") === "busy") throw "another program is using the clipboard"; return null;
+        case "save_card": window.__lastCard = args; return `C:\\Users\\you\\Videos\\Finals Replay\\cards\\${decodeURIComponent(options.headers.name)}.png`;
         // Dev hooks: ?yt = can publish, &on = connected, &drop = the connection drops, &ytfail = YouTube refuses
         case "youtube_status": return mockYt ? { ...mockYt } : null;
         case "youtube_connect": await new Promise((ok, no) => { window.__stopYt = () => no("cancelled"); setTimeout(ok, 1500); }); mockYt.connected = true; return null;

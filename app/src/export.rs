@@ -23,8 +23,13 @@ fn file_name(parts: &[Option<&str>], t_ms: i64, time_format: &str) -> String {
 
 fn join_name(parts: &[Option<&str>]) -> String {
     let parts: Vec<&str> = parts.iter().copied().flatten().map(str::trim).filter(|p| !p.is_empty()).collect();
-    let name: String = parts.join(" - ").chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
-    format!("{}.mp4", name.trim().trim_end_matches('.'))
+    format!("{}.mp4", file_safe(&parts.join(" - ")))
+}
+
+/// `name` without what Windows doesn't take in the name of a file.
+pub fn file_safe(name: &str) -> String {
+    let name: String = name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
+    name.trim().trim_end_matches('.').into()
 }
 
 /// File name for an exported game: mode, map and start time.
