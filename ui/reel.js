@@ -80,6 +80,11 @@ async function makeStills() {
   }
   letGo(v); STILLS.players--;
 }
+function allBlack(c) {
+  const s = document.createElement("canvas"), g = s.getContext("2d"); s.width = 32; s.height = 18;
+  g.drawImage(c, 0, 0, 32, 18);
+  return g.getImageData(0, 0, 32, 18).data.every((x, i) => i % 4 === 3 || x < 8);
+}
 async function makeStill(v, src) {
   const at = src.lastIndexOf("#t="), done = (ev) => new Promise((ok, no) => {
     const end = (f, x) => { clearTimeout(late); v.removeEventListener(ev, good); v.removeEventListener("error", bad); f(x); };
@@ -87,14 +92,19 @@ async function makeStill(v, src) {
     v.addEventListener(ev, good); v.addEventListener("error", bad);
   });
   const open = done("loadedmetadata"); v.src = src.slice(0, at); await open;
-  const there = done("seeked"); v.currentTime = Math.min(+src.slice(at + 3), v.duration || 0); await there;
-  for (let n = 0; v.readyState < 2; n++) { // it's there, but its picture isn't yet
-    if (n > 100) throw new Error("no picture");
-    await new Promise((ok) => setTimeout(ok, 50));
-  }
+  const to = Math.min(+src.slice(at + 3), v.duration || 0), wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  // The video says it's there a moment before its picture is, and then draws
+  // black. In a hidden window it never tells, so not for long.
+  const shown = new Promise((ok) => { const look = (_, f) => (Math.abs(f.mediaTime - to) < 0.5 ? ok() : v.requestVideoFrameCallback(look)); v.requestVideoFrameCallback(look); });
+  const there = done("seeked"); v.currentTime = to; await there;
+  await Promise.race([shown, wait(1000)]);
   const c = document.createElement("canvas"), k = Math.min(1, 640 / Math.min(v.videoWidth, v.videoHeight * 16 / 9));
   c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
-  c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+  for (let n = 0; ; n++) {
+    c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+    if (n === 3 || !allBlack(c)) break; // some moments are black
+    await wait(100);
+  }
   const b = await new Promise((ok) => c.toBlob(ok, "image/jpeg", 0.85));
   if (!b) throw new Error("no picture");
   return { url: URL.createObjectURL(b), size: `${v.videoWidth}x${v.videoHeight}` };

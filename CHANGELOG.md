@@ -6,7 +6,7 @@ one for fixes and small changes. Every build has its own number, also the ones
 only made for testing, so some numbers are skipped here: what was new in those
 is under the version that was published after them.
 
-## 0.21.2 (2026-12-27)
+## 0.21.3 (2026-12-27)
 
 - Tonight compares your session with your usual: K/D, win rate, elims and revives, against your own earlier
   matches in the same modes. If something went wrong clearly more often than usual, it gives you one thing to
@@ -14,7 +14,7 @@ is under the version that was published after them.
 - Videos you imported stay imported after an update. When a new version sorts them better, it goes through what
   it already read quietly in the background, without showing it as a new import. The same goes for another
   name you add, and for trying a video again that couldn't be read.
-- A small picture of a video that couldn't be made at once is tried again. It stayed black.
+- Small pictures of videos no longer turn out black now and then.
 
 ## 0.20.1 (2026-12-27)
 
