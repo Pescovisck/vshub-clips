@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::bucket::{self, Bucket, Said, Sign};
 use crate::highlights;
 use crate::hud::HudProfile;
+use crate::netread::NetReader;
 use crate::oldfeed::{self, Feed};
 use crate::ownrows;
 use crate::session::{ChunkRef, Event, EventKind, EventStatus, Match, Session};
@@ -482,9 +483,14 @@ impl Library {
         i.save()
     }
 
+    /// Whether anything is waiting that isn't read yet.
+    pub fn unread(&self) -> bool {
+        self.0.lock().list.videos.iter().any(|v| v.state == State::Waiting && v.reads != READS)
+    }
+
     /// Reads what's waiting, up to `most` videos and as many side by side as
     /// `slots` readers allow, until `stop`. `told` gets how far each is.
-    pub fn read_waiting(&self, player: &str, prof: &HudProfile, slots: usize, most: usize, stop: &(dyn Fn() -> bool + Sync), told: &(dyn Fn(&[(String, f32)]) + Sync)) -> Result<()> {
+    pub fn read_waiting(&self, player: &str, prof: &HudProfile, slots: usize, most: usize, net: Option<&NetReader>, stop: &(dyn Fn() -> bool + Sync), told: &(dyn Fn(&[(String, f32)]) + Sync)) -> Result<()> {
         let (free, back) = (Mutex::new(slots), Condvar::new());
         let going: Mutex<Vec<(String, f32)>> = Default::default();
         let failed: Mutex<Option<anyhow::Error>> = Default::default();
@@ -513,7 +519,7 @@ impl Library {
                         }
                         told(&g);
                     };
-                    if let Err(e) = self.read(&v, player, prof, n, stop, &progress) {
+                    if let Err(e) = self.read(&v, player, prof, n, net, stop, &progress) {
                         failed.lock().get_or_insert(e);
                     }
                     let mut g = going.lock();
@@ -530,17 +536,17 @@ impl Library {
 
     /// Reads one video and keeps what's in it. False when `stop` ended it
     /// first: it is still to be read then.
-    pub fn read(&self, v: &Video, player: &str, prof: &HudProfile, threads: usize, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<bool> {
-        let res = self.read_one(v, player, prof, threads, stop, progress);
+    pub fn read(&self, v: &Video, player: &str, prof: &HudProfile, threads: usize, net: Option<&NetReader>, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<bool> {
+        let res = self.read_one(v, player, prof, threads, net, stop, progress);
         self.put_back(v);
         res
     }
 
-    fn read_one(&self, v: &Video, player: &str, prof: &HudProfile, threads: usize, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<bool> {
+    fn read_one(&self, v: &Video, player: &str, prof: &HudProfile, threads: usize, net: Option<&NetReader>, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<bool> {
         let store = self.store()?;
         let others = self.0.lock().list.names.clone();
         let names: Vec<&str> = std::iter::once(player).chain(others.iter().map(String::as_str)).collect();
-        let res = self.sessions(v, &names, prof, threads, stop, progress);
+        let res = self.sessions(v, &names, prof, threads, net, stop, progress);
         if stop() {
             return Ok(false);
         }
@@ -584,7 +590,7 @@ impl Library {
         self.0.lock().list.videos.iter().filter(|v| v.feed.is_some() && (v.at_ms - at_ms).abs() < AROUND).min_by_key(|v| (v.at_ms - at_ms).abs()).and_then(|v| v.feed)
     }
 
-    fn sessions(&self, v: &Video, names: &[&str], prof: &HudProfile, threads: usize, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<(Option<Feed>, Vec<Session>)> {
+    fn sessions(&self, v: &Video, names: &[&str], prof: &HudProfile, threads: usize, net: Option<&NetReader>, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<(Option<Feed>, Vec<Session>)> {
         let kept = self.0.lock().kept(&v.id);
         let got = match (v.reads == READS).then(|| load_kept(&kept)).transpose() {
             Ok(Some(k)) => k,
@@ -594,7 +600,7 @@ impl Library {
                 // Telling takes a while, and before the redesign there was one kind.
                 let told = if v.at_ms < oldfeed::SURELY_TILTED { Some(Feed::Tilted) } else { vod::feed_of(&v.path, prof, &layout, stop)? };
                 let feed = told.or_else(|| self.feed_around(v.at_ms)).unwrap_or_else(|| Feed::likely(v.at_ms));
-                let job = vod::Job { file: &v.path, player: names[0], prof, layout, feed, base: v.at_ms, from: 0, to: i64::MAX, threads };
+                let job = vod::Job { file: &v.path, player: names[0], prof, layout, feed, base: v.at_ms, from: 0, to: i64::MAX, threads, net };
                 let got = vod::read(&job, stop, progress)?;
                 let k = Kept { feed: told, last_t: got.last_t, observations: got.observations };
                 save_kept(&kept, &k)?;

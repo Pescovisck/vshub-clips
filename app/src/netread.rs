@@ -245,6 +245,52 @@ fn words(p: &[f32], all: usize, letters: &[(usize, char)]) -> Vec<(String, f32, 
     if n == 0 || sure / (n as f32) < SURE { Vec::new() } else { out }
 }
 
+/// The files this needs, next to the app.
+pub const FOLDER: &str = "textnet";
+/// Slower than this for one kill feed picture, Windows' own reader on all the
+/// processor's cores is the better one.
+const SLOW_MS: f32 = 15.0;
+
+/// The graphics card with the most memory of its own.
+#[cfg(windows)]
+fn best_card() -> Option<i32> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1};
+    unsafe {
+        let f: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        let cards = (0..).map_while(|i| f.EnumAdapters1(i).ok()?.GetDesc1().ok().map(|d| (i as i32, d)));
+        cards.filter(|(_, d)| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0).max_by_key(|(_, d)| d.DedicatedVideoMemory).map(|c| c.0)
+    }
+}
+#[cfg(not(windows))]
+fn best_card() -> Option<i32> {
+    None
+}
+
+/// The reader on this PC's best graphics card, if the files are in `dir` and
+/// the card is fast enough.
+pub fn on_the_card(dir: &Path) -> Option<NetReader> {
+    if !dir.join(FIND).exists() {
+        return None;
+    }
+    let card = best_card()?;
+    // Windows has an older DirectML of its own, which would be taken instead.
+    let _ = ort::util::preload_dylib(dir.join("DirectML.dll"));
+    let started = std::time::Instant::now();
+    let net = NetReader::start(dir.join("onnxruntime.dll"), dir.to_path_buf(), Some(card)).and_then(|net| {
+        let ms = net.pace()?;
+        log::info!("text on graphics card {card}: {ms:.1} ms a picture, ready in {:.1} s", started.elapsed().as_secs_f32());
+        Ok((net, ms))
+    });
+    match net {
+        Ok((net, ms)) if ms <= SLOW_MS => Some(net),
+        Ok(_) => None,
+        Err(e) => {
+            log::warn!("no text reading on the graphics card: {e:#}");
+            None
+        }
+    }
+}
+
 type Ask = (Image, Sender<Result<Vec<Piece>>>);
 
 /// The graphics card reader, for any number of threads.
@@ -266,6 +312,26 @@ impl NetReader {
         })?;
         started.recv().context("the text reader stopped")??;
         Ok(Self { ask })
+    }
+
+    /// How long a kill feed picture takes, eight at a time, in milliseconds.
+    fn pace(&self) -> Result<f32> {
+        // Bars about as long as names, so there is something to read.
+        let (w, h) = (1459u32, 336u32);
+        let mut pic = Image { width: w, height: h, bgra: vec![40; (w * h * 4) as usize] };
+        for (x, y) in [(500, 40), (1100, 40), (500, 110), (1100, 110), (500, 180), (1100, 180)] {
+            for yy in y..y + 26 {
+                for xx in (x..x + 160).filter(|xx| xx % 16 < 9) {
+                    pic.bgra[((yy * w + xx) * 4) as usize..][..3].fill(230);
+                }
+            }
+        }
+        let round = || -> Result<()> { std::thread::scope(|s| (0..8).map(|_| s.spawn(|| self.read(pic.clone()).map(drop))).collect::<Vec<_>>().into_iter().try_for_each(|h| h.join().map_err(|_| anyhow!("the text reader stopped"))?)) };
+        // The first ones set the card up.
+        (0..3).try_for_each(|_| round())?;
+        let t = std::time::Instant::now();
+        (0..4).try_for_each(|_| round())?;
+        Ok(t.elapsed().as_secs_f32() * 1000.0 / 32.0)
     }
 
     pub fn read(&self, pic: Image) -> Result<Vec<Piece>> {

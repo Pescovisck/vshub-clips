@@ -473,6 +473,13 @@ pub fn observe_feed(ocr: &Ocr, prof: &crate::hud::HudProfile, r: &crate::hud::Re
     Ok(crate::types::Observation { t_ms, region: "killfeed".into(), lines, icons })
 }
 
+/// `observe_feed`, read on the graphics card.
+pub fn observe_feed_on(net: &crate::netread::NetReader, r: &crate::hud::RegionDef, img: &Image, t_ms: i64, feed: crate::oldfeed::Feed) -> Result<crate::types::Observation> {
+    let lines = net.lines(hud_crop(img, r.rect, r.scale, hud_anchor("killfeed")), r.rect)?;
+    let icons = crate::weapon::read_icons(img, r.rect, feed.icon_left(), &lines);
+    Ok(crate::types::Observation { t_ms, region: "killfeed".into(), lines, icons })
+}
+
 /// Regions in OCR order: the scoreboard helper crops first, so a frame's
 /// full-screen read can use them.
 pub fn region_order(prof: &crate::hud::HudProfile) -> Vec<(String, crate::hud::RegionDef)> {

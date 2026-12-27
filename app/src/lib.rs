@@ -72,6 +72,7 @@ pub mod mic_test;
 pub mod logging;
 pub mod mp4info;
 pub mod music;
+pub mod netread;
 pub mod ocr;
 pub mod oldfeed;
 pub mod overhead;

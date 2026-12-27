@@ -10,6 +10,7 @@ use finals_core::import::{self, Library};
 use finals_core::clock::now_ms;
 use finals_core::leaderboard::{Leaderboard, Point};
 use finals_core::music::Track;
+use finals_core::netread::{self, NetReader};
 use finals_core::scene::Scene;
 use finals_core::session::{EventKind, EventStatus, Session};
 use finals_core::settings::{Settings, config_dir};
@@ -1227,11 +1228,15 @@ fn read_old_recordings(app: AppHandle) {
         // Not while the app is starting.
         std::thread::sleep(Duration::from_secs(5));
         app.state::<AppState>().old.look_again();
+        // The graphics card's memory is only taken while there's something to
+        // read. None: not looked at yet.
+        let mut net: Option<Option<NetReader>> = None;
         loop {
             std::thread::sleep(Duration::from_secs(2));
             let st = app.state::<AppState>();
             let busy = || st.old.paused() || st.exporting.lock().is_some() || st.updating.load(Ordering::Relaxed) || game_open(&app);
             if st.old.waiting() == 0 || busy() {
+                net = None;
                 continue;
             }
             let player = st.settings.lock().player_name.clone();
@@ -1259,7 +1264,11 @@ fn read_old_recordings(app: AppHandle) {
                 }
             };
             // A few at a time, to see in between what else is going on.
-            let res = st.old.read_waiting(&player, &prof, slots, slots * 2, &stop, &told);
+            if net.is_none() && st.old.unread() {
+                let dir = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join(netread::FOLDER)));
+                net = Some(dir.and_then(|d| netread::on_the_card(&d)));
+            }
+            let res = st.old.read_waiting(&player, &prof, slots, slots * 2, net.as_ref().and_then(Option::as_ref), &stop, &told);
             st.reading.lock().clear();
             if let Err(e) = res {
                 // The disk is full or the like: not again and again.
