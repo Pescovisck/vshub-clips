@@ -5,8 +5,11 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
-## Unreleased
+## 0.20.0 (2026-12-27)
 
+- Importing videos no longer leaves the app holding gigabytes of memory. The small pictures on the import
+  page, Highlights and Videos each kept a video open; now they're only pictures.
+- The app uses less memory while it's in the tray or minimized.
 - Match card: a picture of a match with the result, your numbers, the score and your best weapon. Open a match
   and press Match card, then copy it into a chat or save it. Your name can be left off, and your teammates'
   names are only on it if you add them.

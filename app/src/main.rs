@@ -328,7 +328,7 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
     let s = settings.sanitized();
     std::fs::create_dir_all(&s.recordings_dir).map_err(|e| format!("Recordings folder: {e}"))?;
     s.save().map_err(|e| e.to_string())?;
-    if let Err(e) = finals_core::autostart::apply(engine::records() && s.start_with_windows) {
+    if !on_trial() && let Err(e) = finals_core::autostart::apply(engine::records() && s.start_with_windows) {
         log::warn!("start with Windows: {e}");
     }
     let _ = app.asset_protocol_scope().allow_directory(&s.recordings_dir, true);
@@ -739,6 +739,7 @@ fn stop_engine(state: &AppState) {
 fn close_window(app: AppHandle, window: tauri::WebviewWindow, state: State<AppState>) {
     if engine::records() && state.settings.lock().close_to_tray {
         let _ = window.hide();
+        rest_window(&window);
     } else {
         stop_engine(&state);
         app.exit(0);
@@ -1399,7 +1400,10 @@ fn read_old_recordings(app: AppHandle) {
             }
             if st.old.waiting() == 0 {
                 // Kept when it can't be had, not to ask for it all the time.
-                net = net.filter(Option::is_none);
+                if matches!(net, Some(Some(_))) {
+                    net = None;
+                    log::info!("old recordings: all read, the graphics card's text reader is closed");
+                }
                 continue;
             }
             let player = st.settings.lock().player_name.clone();
@@ -1429,8 +1433,10 @@ fn read_old_recordings(app: AppHandle) {
             crew_now(&st);
             // A video being made gets the PC once those at it are done.
             let enough = || st.exporting.lock().is_some();
+            log::info!("old recordings: {} to read, PC use {:?}", st.old.waiting(), st.settings.lock().import_level);
             let res = st.old.read_waiting(&player, &prof, &enough, net.as_ref().and_then(Option::as_ref), &stop, &told);
             st.reading.lock().clear();
+            log::info!("old recordings: stopped with {} left to read", st.old.waiting());
             if let Err(e) = res {
                 // The disk is full or the like: not again and again.
                 log::warn!("old recordings: {e:#}");
@@ -1730,7 +1736,17 @@ fn open_release_notes(version: String) -> Result<(), String> {
 /// Set for the new process when the app restarts itself.
 const RESTARTED: &str = "VSHUB_CLIPS_RESTARTED";
 
+/// Set to try a build next to the installed app, with APPDATA and
+/// WEBVIEW2_USER_DATA_FOLDER pointing to folders of its own. It doesn't record,
+/// and leaves what starts with Windows alone.
+fn on_trial() -> bool {
+    std::env::var_os("VSHUB_CLIPS_TRIAL").is_some()
+}
+
 fn single_instance() -> bool {
+    if on_trial() {
+        return true;
+    }
     use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::core::w;
@@ -1757,6 +1773,31 @@ fn window_logo(w: &tauri::WebviewWindow) {
     }
 }
 
+/// Tells the window's page whether it's seen. In the tray or minimized it's
+/// asked to draw nothing and to use as little memory as it can; it still hears
+/// everything, so it's up to date when it's back.
+fn rest_window(w: &tauri::WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    use windows::core::Interface;
+    static RESTING: AtomicBool = AtomicBool::new(false);
+    let rest = !w.is_visible().unwrap_or(true) || w.is_minimized().unwrap_or(false);
+    if RESTING.swap(rest, Ordering::Relaxed) == rest {
+        return;
+    }
+    let told = w.with_webview(move |v| unsafe {
+        let level = if rest { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
+        let c = v.controller();
+        let _ = c.SetIsVisible(!rest);
+        // Not in older versions of the web view.
+        if let Ok(page) = c.CoreWebView2().and_then(|p| p.cast::<ICoreWebView2_19>()) {
+            let _ = page.SetMemoryUsageTargetLevel(level);
+        }
+    });
+    if let Err(e) = told {
+        log::warn!("the window's memory: {e}");
+    }
+}
+
 /// Shows the main window, creating it first if the app started in the tray
 /// (the web view isn't loaded until someone opens it). Returns true if it
 /// already existed.
@@ -1764,6 +1805,7 @@ fn show_main(app: &AppHandle) -> bool {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
+        rest_window(&w);
         let _ = w.set_focus();
         return true;
     }
@@ -1827,7 +1869,9 @@ fn main() {
         return;
     }
     log::info!("VSHUB Clips {} starting", env!("CARGO_PKG_VERSION"));
-    if engine::claim_recording() {
+    if on_trial() {
+        log::info!("a trial: recording is off");
+    } else if engine::claim_recording() {
         log::info!("recording is on");
     } else {
         log::info!("Finals Replay is running: it records, this app only shows the games");
@@ -1838,7 +1882,7 @@ fn main() {
         let _ = settings.save();
     }
     // Keeps the Run entry pointing at this executable (or removes it).
-    if let Err(e) = finals_core::autostart::apply(engine::records() && settings.start_with_windows) {
+    if !on_trial() && let Err(e) = finals_core::autostart::apply(engine::records() && settings.start_with_windows) {
         log::warn!("start with Windows: {e}");
     }
     // From the Run entry: stay in the tray (setup still shows on a first run).
@@ -1926,11 +1970,15 @@ fn main() {
             app.manage(AppState { settings: Mutex::new(settings.clone()), engine: eng, open_game: Mutex::new(None), exporting: Arc::new(Mutex::new(None)), stop_export: Default::default(), update: Mutex::new(None), updating: Default::default(), mic_test: Mutex::new(None), check: Mutex::new(None), youtube: Default::default(), old: Default::default(), reading: Default::default() });
             app.state::<AppState>().old.open(&settings.recordings_dir);
             finals_core::share::clear_old(&finals_core::share::folder());
-            if engine::records() {
+            if engine::records() || on_trial() {
                 read_old_recordings(handle.clone());
+            }
+            if engine::records() {
                 clear_old_footage(handle.clone());
             }
-            listen_for_show(handle.clone());
+            if !on_trial() {
+                listen_for_show(handle.clone());
+            }
             if updates_on(&handle) {
                 watch_for_updates(handle.clone());
             }
@@ -1979,11 +2027,18 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // Minimizing is a change of size too, and so is coming back.
+            if let WindowEvent::Resized(_) = event && let Some(w) = window.get_webview_window(window.label()) {
+                rest_window(&w);
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let st = window.state::<AppState>();
                 if engine::records() && st.settings.lock().close_to_tray {
                     api.prevent_close();
                     let _ = window.hide();
+                    if let Some(w) = window.get_webview_window(window.label()) {
+                        rest_window(&w);
+                    }
                 } else {
                     stop_engine(&st);
                 }

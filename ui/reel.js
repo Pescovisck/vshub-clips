@@ -35,14 +35,61 @@ const momentMs = (m) => m.to_ms - m.from_ms;
 // Every moment of these matches, with the match it's from.
 const momentsOf = (list) => (list || []).flatMap((s) => (s.moments || []).map((m) => ({ ...m, s })));
 
-// A still from a video, loaded once it scrolls into view.
-const stillTag = (path, ms) => `<video muted playsinline preload="none" tabindex="-1" aria-hidden="true" data-still="${esc(`${fileSrc(path)}#t=${(ms / 1000).toFixed(2)}`)}"></video>`;
+// Lets go of a video: one that's only taken off the page keeps its decoder and
+// pictures, which added up to gigabytes on the import page.
+function letGo(v) { v.pause(); v.removeAttribute("src"); v.load(); }
+
+// Stills from videos. A few players make them, for as long as there are any to
+// make, and the page only holds small pictures, kept for the next time.
+const STILLS = { made: new Map(), wanted: [], players: 0, most: 3, kept: 400 };
+// `made` tells a video from an earlier one with the same name.
+function stillTag(path, ms, made = "") {
+  const key = `${fileSrc(path)}#t=${(ms / 1000).toFixed(2)}|${made}`, s = STILLS.made.get(key);
+  return `<img alt="" draggable="false" ${s ? `src="${s.url}" data-size="${s.size}"` : `data-still="${esc(key)}"`}>`;
+}
+// Makes the ones that scroll into view.
 function loadStills(el) {
   const seen = new IntersectionObserver((es) => es.forEach((e) => {
     if (!e.isIntersecting) return;
-    seen.unobserve(e.target); e.target.preload = "metadata"; e.target.src = e.target.dataset.still;
+    seen.unobserve(e.target); wantStill(e.target);
   }), { root: document.querySelector("main"), rootMargin: "200px" });
   $$("[data-still]", el).forEach((v) => seen.observe(v));
+}
+function wantStill(img) {
+  STILLS.wanted.push(img);
+  if (STILLS.players < STILLS.most) makeStills();
+}
+async function makeStills() {
+  STILLS.players++;
+  const v = document.createElement("video");
+  v.muted = true; v.preload = "metadata"; v.crossOrigin = "anonymous";
+  for (let img; (img = STILLS.wanted.shift());) {
+    const key = img.dataset.still;
+    if (!img.isConnected || !key) continue; // drawn again since: that one asks too
+    let s = STILLS.made.get(key);
+    if (!s) {
+      try { s = await makeStill(v, key.slice(0, key.lastIndexOf("|"))); } catch { continue; } // can't be read: stays black
+      STILLS.made.set(key, s);
+      if (STILLS.made.size > STILLS.kept) { const [k, old] = STILLS.made.entries().next().value; STILLS.made.delete(k); URL.revokeObjectURL(old.url); }
+    }
+    $$("img[data-still]").forEach((i) => { if (i.dataset.still === key) { i.src = s.url; i.dataset.size = s.size; i.removeAttribute("data-still"); } });
+  }
+  letGo(v); STILLS.players--;
+}
+async function makeStill(v, src) {
+  const at = src.lastIndexOf("#t="), done = (ev) => new Promise((ok, no) => {
+    const end = (f, x) => { clearTimeout(late); v.removeEventListener(ev, good); v.removeEventListener("error", bad); f(x); };
+    const good = () => end(ok), bad = () => end(no, v.error), late = setTimeout(bad, 15e3);
+    v.addEventListener(ev, good); v.addEventListener("error", bad);
+  });
+  const open = done("loadedmetadata"); v.src = src.slice(0, at); await open;
+  const there = done("seeked"); v.currentTime = Math.min(+src.slice(at + 3), v.duration || 0); await there;
+  const c = document.createElement("canvas"), k = Math.min(1, 640 / Math.min(v.videoWidth, v.videoHeight * 16 / 9));
+  c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
+  c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+  const b = await new Promise((ok) => c.toBlob(ok, "image/jpeg", 0.85));
+  if (!b) throw new Error("no picture");
+  return { url: URL.createObjectURL(b), size: `${v.videoWidth}x${v.videoHeight}` };
 }
 
 // Opens a match with the moment picked in the clip tool.
@@ -335,7 +382,9 @@ async function wireReel() {
 // The layouts, drawn over the first clip of the reel.
 function reelThumbs() {
   if (!$("#rl-lays")) return;
-  const { items } = getReel(), v = $("#rl-list video"), mode = items[0]?.mode, src = v?.videoWidth && v.readyState > 1 ? v : standIn(hudOf(mode));
+  const { items } = getReel(), v = $("#rl-list img"), mode = items[0]?.mode;
+  if (v?.naturalWidth) { v.videoWidth = v.naturalWidth; v.videoHeight = v.naturalHeight; } // what a video says
+  const src = v?.naturalWidth ? v : standIn(hudOf(mode));
   $$("#rl-lays button").forEach((b) => { const x = layoutOf(b.dataset.to); if (x) layThumb($("canvas", b), x.look, src, mode, reelName() || "Your title"); });
 }
 // What the video is called: a single clip has a name already.
@@ -372,9 +421,8 @@ function paintReel(focus) {
   el.scrollTop = more ? el.scrollHeight : top;
   if (focus != null) $(`[data-n="${focus}"]`, el)?.focus();
   // The layouts are drawn over the first clip, also from the step that doesn't show it.
-  const first = $("video", el); if (first) { first.preload = "metadata"; first.src = first.dataset.still; first.removeAttribute("data-still"); }
+  const first = $("img", el); if (first) { first.onload = reelThumbs; if (first.dataset.still) wantStill(first); }
   loadStills(el); reelSaving(); paintName(); reelThumbs();
-  if (first) first.onloadeddata = first.onseeked = reelThumbs;
 }
 // Dragging a row up or down; the others make room. A press that goes nowhere is a click. It's done with the pointer
 // because the app's window keeps the browser's own drag and drop to itself.
@@ -492,7 +540,7 @@ async function saveReel() {
   state.exporting = { id: "reel", clip: true, reel: true, p: 0, about: videoAbout(r) }; reelSaving();
   try {
     // The layout is worked out for the shape of the footage: the first still that loaded knows it.
-    const v = $$("#rl-list video").find((x) => x.videoWidth), [vw, vh] = v ? [v.videoWidth, v.videoHeight] : await footageSize(on) || [1920, 1080];
+    const v = $("#rl-list [data-size]"), [vw, vh] = v ? v.dataset.size.split("x").map(Number) : await footageSize(on) || [1920, 1080];
     await sendReel(r, reelLayout().look, reelName(), [vw, vh]);
   } catch (e) { state.exporting = null; reelSaving(); toast(esc(e?.message || e)); }
 }

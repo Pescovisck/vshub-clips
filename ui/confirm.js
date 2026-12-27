@@ -71,6 +71,7 @@ function drawAsk(r) {
   const el = $("#ask"), box = $(".feedbox"); if (!el) return;
   const list = askShown(r), open = r.ask && !r.view.live;
   box.classList.toggle("asking", !!open);
+  $$("video", el).forEach((v) => { v.onerror = null; letGo(v); });
   if (!open) {
     el.innerHTML = askBar(r);
     if ($("#ask-open")) $("#ask-open").onclick = () => { r.ask = { done: 0, view: "ask" }; drawAsk(r); };

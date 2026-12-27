@@ -1,6 +1,6 @@
 [package]
 name = "vshub-clips"
-version = "0.19.2"
+version = "0.20.0"
 edition = "2024"
 description = "Clips, replays and match reports for THE FINALS, by Versus Hub"
 default-run = "vshub-clips"
@@ -57,6 +57,7 @@ tauri = { version = "2", features = ["tray-icon", "protocol-asset", "image-png"]
 windows-capture = "2.0.1"
 windows-future = "0.3"
 windows-core = "0.62"
+webview2-com = "0.39"
 tauri-plugin-updater = "2"
 url = "2"
 
