@@ -242,7 +242,7 @@ impl Image {
 
 /// Average colour of the most saturated bright pixels in a word box: the text
 /// colour for coloured HUD text (team colours in the killfeed), else None.
-fn word_colour(img: &Image, x: f32, y: f32, w: f32, h: f32) -> Option<[u8; 3]> {
+pub(crate) fn word_colour(img: &Image, x: f32, y: f32, w: f32, h: f32) -> Option<[u8; 3]> {
     let x0 = x.max(0.0) as u32;
     let y0 = y.max(0.0) as u32;
     let x1 = ((x + w) as u32).min(img.width);

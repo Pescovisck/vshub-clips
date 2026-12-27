@@ -3,7 +3,8 @@
 //! A row stays up for about seven seconds and is read twenty times. Over a
 //! busy picture the other player's name comes out differently each time, and
 //! by name alone that looks like one elim after another. But a row never
-//! changes width, so your name in it starts at the same place all the time, and
+//! changes width, so your name in it starts and ends at the same place all the
+//! time (of a name read only in part, one of the two is right), and
 //! it only ever moves down, when a newer row comes in above it. That is enough
 //! to tell the rows apart without reading the other name at all.
 
@@ -17,6 +18,8 @@ const ME: f32 = 0.55;
 /// start of another name can pass for the start of yours.
 const SURELY_ME: f32 = 0.7;
 const LONG_ENOUGH: f32 = 0.6;
+/// Two reads of a name this much alike are of the same one.
+const SAME_NAME: f32 = 0.7;
 /// How far your name may move sideways within a row.
 const SIDEWAYS: f32 = 0.0045;
 /// Two words this close in height are in the same row; half of what's between
@@ -26,10 +29,16 @@ const HALF_ROW: f32 = 0.017;
 /// A row is on screen for at most this long, and unread in between for less.
 const LIFE_MS: i64 = 9_500;
 const UNREAD_MS: i64 = 6_000;
+/// A row up in a video's first moments, and gone this soon, is an older one: a
+/// new one stays for about seven seconds.
+const START_MS: i64 = 700;
+const OLD_MS: i64 = 5_000;
 /// An icon that is surely a known one.
 const SURE: f32 = 0.75;
 /// The colours of two teams are at least this far apart, of one team less.
 const OTHER_TEAM: f32 = 70.0;
+/// Your team keeps its color at least this long.
+const SAME_COLOUR_MS: i64 = 60_000;
 /// The popup in the middle of the screen comes with the row, or this long
 /// before it could be read.
 const POPUP_MS: i64 = 3_500;
@@ -44,22 +53,31 @@ pub struct Row {
     pub weapon: Option<String>,
     /// Whether it's an elim; false for a revive. None: no telling.
     pub kill: Option<bool>,
+    /// It was up already when the video began, and for a while: what it shows
+    /// happened before.
+    pub before: bool,
     pub reads: usize,
     x: f32,
+    /// Where your name ends.
+    end: f32,
     /// Its height in the last two reads.
     y: [f32; 2],
     mine: bool,
     icons: Vec<String>,
-    apart: Vec<f32>,
+    /// The colors of your name and of the other's.
+    me_in: Vec<[u8; 3]>,
+    other_in: Vec<[u8; 3]>,
 }
 
 struct Seen {
     x: f32,
+    end: f32,
     y: f32,
     mine: bool,
     name: String,
     icon: Option<String>,
-    apart: Vec<f32>,
+    me_in: Option<[u8; 3]>,
+    other_in: Vec<[u8; 3]>,
 }
 
 fn middle(w: &OcrWord) -> f32 {
@@ -73,39 +91,53 @@ fn seen(o: &Observation, me: &str) -> Vec<Seen> {
         // On the right it's you who went down.
         .filter(|w| w.x + w.w < 0.93 && name_similarity(&w.text, me) >= ME)
         .map(|w| {
-            let mut other: Vec<&OcrWord> = words().filter(|x| (middle(x) - middle(w)).abs() < SAME_ROW && x.x > w.x + w.w + 0.01 && x.w > 0.012).collect();
+            let mut other: Vec<&OcrWord> = words().filter(|x| (middle(x) - middle(w)).abs() < SAME_ROW && x.x > w.x + w.w + 0.01 && (x.w > 0.012 || x.text.chars().filter(|c| c.is_alphanumeric()).count() > 1)).collect();
             other.sort_by(|a, b| a.x.total_cmp(&b.x));
-            let apart = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).map(|(p, q)| (*p as f32 - q as f32).powi(2)).sum::<f32>().sqrt();
             Seen {
                 x: w.x,
+                end: w.x + w.w,
                 y: middle(w),
                 mine: name_similarity(&w.text, me) >= SURELY_ME && w.text.chars().count() as f32 >= LONG_ENOUGH * long,
                 name: other.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join(" "),
                 icon: o.icons.iter().filter(|i| (i.y - middle(w)).abs() < 0.014).find_map(|i| i.best.first().filter(|b| b.1 >= SURE)).map(|b| b.0.clone()),
-                apart: w.rgb.map(|a| other.iter().filter_map(|x| x.rgb).map(|b| apart(a, b)).collect()).unwrap_or_default(),
+                me_in: w.rgb,
+                other_in: other.iter().filter_map(|x| x.rgb).collect(),
             }
         })
         .collect();
     out.sort_by(|a, b| b.y.total_cmp(&a.y));
+    // Read in two pieces, your name is still there only once.
+    out.dedup_by(|b, a| {
+        let same = (a.y - b.y).abs() < SAME_ROW;
+        if same && (b.mine, b.end - b.x) > (a.mine, a.end - a.x) {
+            std::mem::swap(a, b);
+        }
+        same
+    });
     out
 }
 
 impl Row {
     fn new(t: i64, s: &Seen) -> Self {
-        Row { first_ms: t, last_ms: t, names: Vec::new(), weapon: None, kill: None, reads: 0, x: s.x, y: [s.y; 2], mine: false, icons: Vec::new(), apart: Vec::new() }
+        Row { first_ms: t, last_ms: t, names: Vec::new(), weapon: None, kill: None, before: false, reads: 0, x: s.x, end: s.end, y: [s.y; 2], mine: false, icons: Vec::new(), me_in: Vec::new(), other_in: Vec::new() }
     }
     fn add(&mut self, t: i64, s: Seen) {
         (self.last_ms, self.y, self.reads) = (t, [self.y[1], s.y], self.reads + 1);
         self.mine |= s.mine;
         self.names.extend(Some(s.name).filter(|n| !n.is_empty()));
         self.icons.extend(s.icon);
-        self.apart.extend(s.apart);
+        self.me_in.extend(s.me_in);
+        self.other_in.extend(s.other_in);
+    }
+    /// How far sideways a name there is from this row's.
+    fn beside(&self, x: f32, end: f32) -> f32 {
+        (self.x - x).abs().min((self.end - end).abs())
     }
     fn likeness(&self, name: &str) -> f32 {
         self.names.iter().map(|n| name_similarity(n, name)).fold(0.0, f32::max)
     }
-    /// What its reads make of it together.
-    fn weigh(&mut self) {
+    /// What its reads make of it together; `team`: your team's color.
+    fn weigh(&mut self, team: Option<[u8; 3]>) {
         let mut count: Vec<(&String, usize)> = Vec::new();
         for i in &self.icons {
             match count.iter_mut().find(|(n, _)| *n == i) {
@@ -116,13 +148,24 @@ impl Row {
         let icon = count.iter().rev().max_by_key(|c| c.1).map(|c| c.0.clone());
         let revive = |i: &String| i == "Defibrillator";
         self.weapon = icon.clone().filter(|i| !i.is_empty());
-        self.apart.sort_by(f32::total_cmp);
-        self.kill = match (self.apart.get(self.apart.len() / 2), &icon) {
+        let apart = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).map(|(p, q)| (*p as f32 - q as f32).powi(2)).sum::<f32>().sqrt();
+        let mut far: Vec<f32> = team.map(|a| self.other_in.iter().map(|b| apart(a, *b)).collect()).unwrap_or_default();
+        far.sort_by(f32::total_cmp);
+        self.kill = match (far.get(far.len() / 2), &icon) {
             (Some(d), _) => Some(*d >= OTHER_TEAM),
             (None, Some(i)) if !i.is_empty() => Some(!revive(i)),
             _ => None,
         };
     }
+}
+
+fn middle_colour(seen: Vec<[u8; 3]>) -> Option<[u8; 3]> {
+    let mid = |c: usize| {
+        let mut v: Vec<u8> = seen.iter().map(|s| s[c]).collect();
+        v.sort_unstable();
+        v.get(v.len() / 2).copied()
+    };
+    Some([mid(0)?, mid(1)?, mid(2)?])
 }
 
 /// Your rows in these reads, in order.
@@ -135,8 +178,10 @@ pub fn rows(reads: &[Observation], me: &str) -> Vec<Row> {
         let mut used: Vec<usize> = Vec::new();
         // The lowest is the oldest.
         for s in seen(o, me) {
-            let fits = |r: &Row| t - r.first_ms <= LIFE_MS && t - r.last_ms <= UNREAD_MS && s.y >= r.y[0].min(r.y[1]) - HALF_ROW && (r.x - s.x).abs() <= SIDEWAYS;
-            let k = (0..all.len()).rev().take_while(|&k| t - all[k].first_ms <= LIFE_MS).filter(|k| !used.contains(k) && fits(&all[*k])).last();
+            let fits = |r: &Row| t - r.first_ms <= LIFE_MS && t - r.last_ms <= UNREAD_MS && s.y >= r.y[0].min(r.y[1]) - HALF_ROW && r.beside(s.x, s.end) <= SIDEWAYS;
+            // The one with that other name, or else the oldest.
+            let fit: Vec<usize> = (0..all.len()).rev().take_while(|&k| t - all[k].first_ms <= LIFE_MS).filter(|k| !used.contains(k) && fits(&all[*k])).collect();
+            let k = fit.iter().rev().copied().find(|&k| !s.name.is_empty() && all[k].likeness(&s.name) >= SAME_NAME).or(fit.last().copied());
             let k = k.unwrap_or_else(|| {
                 all.push(Row::new(t, &s));
                 all.len() - 1
@@ -157,7 +202,7 @@ pub fn rows(reads: &[Observation], me: &str) -> Vec<Row> {
             }
             let a = into[a];
             let (p, q) = (&all[a], &all[b]);
-            let same = a != b && p.last_ms.max(q.last_ms) - p.first_ms <= LIFE_MS && !together.contains(&(a.min(b), a.max(b))) && q.names.iter().any(|n| p.likeness(n) >= 0.6);
+            let same = a != b && p.last_ms.max(q.last_ms) - p.first_ms <= LIFE_MS && !together.contains(&(a.min(b), a.max(b))) && (q.names.iter().any(|n| p.likeness(n) >= 0.6) || ((p.names.is_empty() || q.names.is_empty()) && p.beside(q.x, q.end) <= 2.0 * SIDEWAYS));
             if same {
                 let q = all[b].clone();
                 let p = &mut all[a];
@@ -166,7 +211,8 @@ pub fn rows(reads: &[Observation], me: &str) -> Vec<Row> {
                 p.mine |= q.mine;
                 p.names.extend(q.names);
                 p.icons.extend(q.icons);
-                p.apart.extend(q.apart);
+                p.me_in.extend(q.me_in);
+                p.other_in.extend(q.other_in);
                 into[b] = a;
                 let more: Vec<_> = together.iter().filter(|(x, y)| *x == b || *y == b).map(|&(x, y)| if x == b { y } else { x }).map(|o| (a.min(o), a.max(o))).collect();
                 together.extend(more);
@@ -179,8 +225,20 @@ pub fn rows(reads: &[Observation], me: &str) -> Vec<Row> {
         n += 1;
         into[n - 1] == n - 1 && r.mine
     });
-    all.iter_mut().for_each(Row::weigh);
+    // What's behind your name shines through a single read of it, so its color
+    // is taken from all your rows around that time.
+    for k in 0..all.len() {
+        let near = |r: &&Row| (r.first_ms - all[k].first_ms).abs() <= SAME_COLOUR_MS;
+        let team = middle_colour(all.iter().filter(near).flat_map(|r| r.me_in.iter().copied()).collect());
+        all[k].weigh(team);
+    }
     all.sort_by_key(|r| r.first_ms);
+    let feed = || reads.iter().filter(|o| o.region == "killfeed").map(|o| o.t_ms);
+    if let (Some(a), Some(z)) = (feed().min(), feed().max()) {
+        for r in &mut all {
+            r.before = r.first_ms - a <= START_MS && r.last_ms - r.first_ms < OLD_MS && z - r.last_ms > START_MS * 2;
+        }
+    }
     all
 }
 
@@ -216,6 +274,10 @@ pub fn settle(found: &mut [Session], rows: &[Row]) {
                 continue;
             };
             let r = &rows[k];
+            if r.before {
+                e.status = EventStatus::Duplicate;
+                continue;
+            }
             if r.kill == Some(false) && e.source == Source::Killfeed {
                 e.status = EventStatus::Misread;
                 continue;
@@ -236,7 +298,7 @@ pub fn settle(found: &mut [Session], rows: &[Row]) {
     }
     // Elims the names were never read well enough for.
     let mut next = found.iter().flat_map(|s| &s.matches).flat_map(|m| &m.events).map(|e| e.id).max().unwrap_or(0) + 1;
-    for (k, r) in rows.iter().enumerate().filter(|(_, r)| r.kill == Some(true)) {
+    for (k, r) in rows.iter().enumerate().filter(|(_, r)| r.kill == Some(true) && !r.before) {
         if taken[k] || (r.reads < 3 && r.names.is_empty()) || (r.reads < 2 && r.weapon.is_none()) {
             continue;
         }
