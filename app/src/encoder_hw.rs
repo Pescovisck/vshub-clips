@@ -534,6 +534,10 @@ fn run_writer(
         }
         return Err(e);
     }
+    // Made ahead of time and not needed: there's nothing to finish.
+    if consumed.load(Ordering::Relaxed) == 0 {
+        return Ok(());
+    }
     // The encoder's header now it has encoded: it may differ from the one the
     // MP4 sink took at BeginWriting.
     let late = unsafe { encoder_header(&wr.w, wr.video) };

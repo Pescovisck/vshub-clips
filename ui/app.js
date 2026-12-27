@@ -2170,7 +2170,7 @@ function micOptions(list, chosen, chosenName) {
 // that depend on a toggle sit nested under it and fold away when it's off.
 const QUALITIES = [["low", "Low", "720p30", 1.2], ["medium", "Medium", "900p30", 2.3], ["high", "High", "1080p60", 4.5], ["max", "Max", "1440p120", 18]];
 // An AV1 recording next to an H.264 one (AV1_SIZE in settings.rs).
-const AV1_SIZE = 0.6;
+const AV1_SIZE = 0.7;
 const gbPerHour = (q, av1) => (QUALITIES.find((x) => x[0] === q)?.[3] ?? 1.2) * (av1 ? AV1_SIZE : 1);
 const gbLabel = (q, av1) => { const n = gbPerHour(q, av1); return `~${n < 10 ? +n.toFixed(1) : Math.round(n)} GB/h`; };
 const SET_ICONS = { play: ico("play", "solid"), stop: ico("square", "solid"), chev: ico("chevron-right"), check: ico("check") };
@@ -2306,7 +2306,7 @@ async function renderSettings() {
     $("#av1-row").hidden = av1 === "no" || engine !== "hardware";
     $("#av1-get").hidden = !needs; $("#av1-sw").hidden = needs;
     $("#av1-why").textContent = needs ? "Your graphics card can, but Windows needs Microsoft's free AV1 Video Extension to play them"
-      : "About 40% less space. Videos you save are converted so they play anywhere, which takes longer. Your older recordings stay as they are.";
+      : "About 30% less space. Videos you save are converted so they play anywhere, which takes longer. Your older recordings stay as they are.";
   };
   const av1Ask = () => invoke("av1_support").then((v) => { if (document.body.contains(page)) { av1 = v || "no"; av1Show(); } }).catch(() => {});
   av1Ask();

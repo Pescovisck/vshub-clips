@@ -7,8 +7,8 @@ and 1.0.0 is the first public release.
 
 ## 0.18.0 (2026-12-27)
 
-- Smaller recordings: with a graphics card that can record in AV1, you can turn it on in Settings, under
-  Recording. It's off until you do. If it doesn't work on your PC, recording goes on in H.264.
+- Smaller recordings: with a graphics card that can record in AV1, matches take about 30% less space and
+  look about the same. Turn it on in Settings, under Recording. It's off until you do. If it doesn't work on your PC, recording goes on in H.264.
 - Whole matches and clips you save from AV1 recordings are converted to H.264, so they play anywhere. That
   also goes for videos from other recorders that aren't H.264.
 - While your videos are imported, a bar on every page shows how far it is. Click it to watch them being
