@@ -68,7 +68,11 @@ async function makeStills() {
     if (!img.isConnected || !key) continue; // drawn again since: that one asks too
     let s = STILLS.made.get(key);
     if (!s) {
-      try { s = await makeStill(v, key.slice(0, key.lastIndexOf("|"))); } catch { continue; } // can't be read: stays black
+      try { s = await makeStill(v, key.slice(0, key.lastIndexOf("|"))); } catch {
+        // The disk may have been busy: once more, after the others. Then it stays black.
+        if (!img.dataset.again) { img.dataset.again = "1"; STILLS.wanted.push(img); }
+        continue;
+      }
       STILLS.made.set(key, s);
       if (STILLS.made.size > STILLS.kept) { const [k, old] = STILLS.made.entries().next().value; STILLS.made.delete(k); URL.revokeObjectURL(old.url); }
     }
@@ -84,6 +88,10 @@ async function makeStill(v, src) {
   });
   const open = done("loadedmetadata"); v.src = src.slice(0, at); await open;
   const there = done("seeked"); v.currentTime = Math.min(+src.slice(at + 3), v.duration || 0); await there;
+  for (let n = 0; v.readyState < 2; n++) { // it's there, but its picture isn't yet
+    if (n > 100) throw new Error("no picture");
+    await new Promise((ok) => setTimeout(ok, 50));
+  }
   const c = document.createElement("canvas"), k = Math.min(1, 640 / Math.min(v.videoWidth, v.videoHeight * 16 / 9));
   c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
   c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
