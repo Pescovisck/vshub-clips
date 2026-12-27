@@ -5,6 +5,37 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.20.1 (2026-12-27)
+
+Everything since 0.19.1:
+
+- Importing videos no longer leaves the app holding gigabytes of memory. The small pictures on the import
+  page, Highlights and Videos each kept a video open; now they're only pictures.
+- The app uses less memory while it's in the tray or minimized.
+- Match card: a picture of a match with the result, your numbers, the score and your best weapon. Open a match
+  and press Match card, then copy it into a chat or save it. Your name can be left off, and your teammates'
+  names are only on it if you add them.
+- Settings > Storage: let the app delete the videos of matches older than 7 to 180 days. It's off unless you
+  turn it on, and tells you first how many matches lose their video. Results and stats stay, and so do saved
+  clips, reels and videos you imported.
+- Keep a match with the pin in Matches, or "Keep video" on its page: its video isn't deleted to free up space,
+  by age or by the storage limit.
+- When the oldest match lost its video to the storage limit, the next one could lose its first minutes. Not
+  anymore.
+- The contracts next to the scoreboard no longer decide a match's mode. A Heavy Hitters clip came out as
+  Power Shift because of one.
+- More videos from World Tour are recognized as Cashout, also when half of the title is covered.
+- Modes such as Team Deathmatch and Heavy Hitters no longer say "tournament".
+- "What went wrong": a death is counted in one team wipe, not in two that follow each other closely.
+- The window's own buttons stay on screen in a small window, also beside the update button.
+- The import bar shows the time left first, so a small window doesn't cut it off, and no longer counts
+  videos that were deleted.
+- "Correct" on a match from a video shows how the match ended as the app read it.
+- Choosing an event mode by hand also puts the match on that event's map.
+- Graphs show the year when they cover more than one.
+
+Videos you already added are sorted again once. That's quick: they aren't read again.
+
 ## 0.20.0 (2026-12-27)
 
 - Importing videos no longer leaves the app holding gigabytes of memory. The small pictures on the import
