@@ -1413,7 +1413,24 @@ fn feed_rows(lines: &[OcrLine]) -> Vec<OcrLine> {
         .filter(|ws| !ws.is_empty())
         .map(OcrLine::from_words)
         .collect();
-    regroup_rows(&names)
+    let mut rows = regroup_rows(&names);
+    // Smaller ones: far in front of a row that has both of its names.
+    for r in &mut rows {
+        if let Some(i) = (1..r.words.len()).find(|&i| r.words[i].x - (r.words[i - 1].x + r.words[i - 1].w) > FAR && !r.words[..i].iter().any(|w| w.text.contains('>')) && both_names(&r.words[i..])) {
+            *r = OcrLine::from_words(r.words.split_off(i));
+        }
+    }
+    rows
+}
+
+/// Wider than a weapon icon.
+const FAR: f32 = 0.06;
+
+/// Whether these are a whole row: a name on either side, in two teams' colours.
+fn both_names(words: &[OcrWord]) -> bool {
+    let Some((a, b)) = split_at_arrow(words).or_else(|| split_at_icon_gap(words)) else { return false };
+    let rgb = |ws: &[OcrWord]| side_name(ws).and_then(|n| n.1).filter(|c| crate::text::hsv(*c).1 > 0.3);
+    matches!((rgb(&a), rgb(&b)), (Some(a), Some(b)) if !same_team_colour(a, b))
 }
 
 /// Split a killfeed row at the ">" separator (it may be glued to a name).
@@ -3321,6 +3338,11 @@ mod tests {
         assert!(!all.iter().any(|s| matches!(s, Signal::Death { .. })), "{all:?}");
         assert!(!all.iter().any(|s| matches!(s, Signal::Kill { killer, .. } if killer.to_uppercase().contains("EZE"))), "{all:?}");
         assert!(all.iter().any(|s| matches!(s, Signal::Elim { .. })), "{all:?}");
+        // A smaller one, 2025-06-22.
+        let row = |x: f32| line(vec![word("AlaacA", x, 0.026, 0.05, 0.035, [200, 40, 40]), word("SHANKY", 0.838, 0.03, 0.05, 0.022, blue), word(">", 0.905, 0.03, 0.006, 0.02, blue), word("RIVAL_ONE", 0.924, 0.03, 0.045, 0.022, pink)]);
+        assert_eq!(feed_rows(&[row(0.671)])[0].words.len(), 3);
+        // Beside the weapon it's a name.
+        assert_eq!(feed_rows(&[row(0.77)])[0].words.len(), 4);
     }
 
     /// No heading without a scoreboard, unless it's a known mode's (the screen

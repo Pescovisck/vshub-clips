@@ -157,11 +157,12 @@ impl Crew {
     /// Waits until a video that can use `want` of them gets its readers, and
     /// says how many. None when `stop` came first.
     pub fn give(&self, want: usize, stop: &dyn Fn() -> bool) -> Option<usize> {
-        let mut i = self.inner.lock();
         loop {
+            // Without the lock: it may ask something that waits for this crew.
             if stop() {
                 return None;
             }
+            let mut i = self.inner.lock();
             let n = want.clamp(1, i.most.max(1));
             if i.given + n <= i.most.max(1) {
                 i.given += n;
@@ -178,15 +179,18 @@ impl Crew {
 
     /// Waits for this reader's turn. None when `stop` came first.
     pub fn start(&self, stop: &dyn Fn() -> bool) -> Option<Shift<'_>> {
-        let mut i = self.inner.lock();
-        while i.working >= i.most.max(1) {
+        loop {
+            let mut i = self.inner.lock();
+            if i.working < i.most.max(1) {
+                i.working += 1;
+                return Some(Shift(self, Cell::new(true)));
+            }
+            self.change.wait_for(&mut i, Duration::from_millis(500));
+            drop(i);
             if stop() {
                 return None;
             }
-            self.change.wait_for(&mut i, Duration::from_millis(500));
         }
-        i.working += 1;
-        Some(Shift(self, Cell::new(true)))
     }
 
     /// `video_ms` of a video took a reader this long.
@@ -304,6 +308,26 @@ mod tests {
         drop(shifts);
         assert_eq!(c.give(3, &no), Some(1));
         assert!(c.start(&no).is_some());
+    }
+
+    /// Asking whether to stop may need what another thread holds while it
+    /// waits for the crew.
+    #[test]
+    fn asks_to_stop_without_holding_the_crew() {
+        let c = Crew::default();
+        c.set_most(Level::Full, 1);
+        let free = || c.inner.try_lock().is_some();
+        assert_eq!(c.give(1, &|| !free()), Some(1));
+        let _at = c.start(&|| false).unwrap();
+        let asked = Cell::new(0);
+        let stop = || {
+            assert!(free());
+            asked.set(asked.get() + 1);
+            asked.get() > 1
+        };
+        assert!(c.start(&stop).is_none());
+        asked.set(0);
+        assert!(c.give(1, &stop).is_none());
     }
 
     #[test]

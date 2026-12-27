@@ -646,6 +646,7 @@ impl Library {
         for s in &sessions {
             store.save_session(s)?;
         }
+        let costs = self.1.costs();
         let mut i = self.0.lock();
         let reports: Vec<String> = sessions.iter().map(|s| s.id.clone()).collect();
         let Some(x) = i.list.videos.iter_mut().find(|x| x.id == v.id) else {
@@ -669,7 +670,7 @@ impl Library {
             }
         }
         i.made.remove(&v.id);
-        i.list.costs = self.1.costs();
+        i.list.costs = costs;
         i.save()?;
         Ok(true)
     }
@@ -826,6 +827,7 @@ fn reports(v: &Video, mut found: Vec<Session>, player: &str) -> Vec<Session> {
         if found.is_empty() {
             found.push(Session::new(v.at_ms, player));
         }
+        found.iter_mut().for_each(only_seen);
     } else {
         found.retain(|s| own(s) > 0 || !crate::session::is_empty_game(s));
     }
@@ -844,6 +846,18 @@ fn reports(v: &Video, mut found: Vec<Session>, player: &str) -> Vec<Session> {
         s.ranked = None;
     }
     found
+}
+
+/// A clip starts in the middle of a match, and its scoreboard counts what came
+/// before too: only what was seen in it is in it.
+fn only_seen(s: &mut Session) {
+    for m in &mut s.matches {
+        m.events.retain(|e| e.status != EventStatus::Inferred || e.user_locked);
+        let n = m.events.iter().filter(|e| e.kind == EventKind::Assist && matches!(e.status, EventStatus::Confirmed | EventStatus::Unverified)).count() as i64;
+        s.totals.assists += n - m.stats.assists;
+        (m.stats.assists, m.stats.calibrated) = (n, false);
+    }
+    bucket::tally(s);
 }
 
 impl Found {
