@@ -3,9 +3,11 @@
 //! better than Windows' own reader does, but only a fast card keeps up.
 //!
 //! One model finds where text is, the other reads each piece. Both belong to a
-//! single thread: two of them running at once on DirectML crash. The readers
-//! hand it their pictures and it works on whatever is waiting together.
+//! single thread: two of them running at once on DirectML crash. Whoever wants
+//! something read does everything else, and that thread only gives the card
+//! whatever is waiting, together.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -32,10 +34,11 @@ const LEAST: usize = 3;
 /// The reader's picture height, and the widths it is given: a graphics card
 /// sets itself up anew for every new size.
 const READ_H: u32 = 48;
-const READ_W: [u32; 4] = [160, 320, 480, 960];
-/// A picture of the reader's height gives one letter, or none, per this many
-/// pixels across.
-const TOGETHER: [usize; 5] = [1, 2, 4, 8, 16];
+const READ_W: [u32; 3] = [192, 320, 800];
+/// How many go at once. For every size and number there's a copy of the model
+/// made for just that: DirectML sets itself up anew for each change.
+const FIND_N: [usize; 2] = [1, 8];
+const READ_N: [usize; 2] = [4, 16];
 /// Letters further apart than this many steps (of 8 pixels, at the reader's
 /// height) aren't of one word: a weapon's icon is between them.
 const APART: usize = 7;
@@ -50,9 +53,32 @@ pub struct Piece {
     pub words: Vec<(String, f32, f32)>,
 }
 
-pub struct Net {
-    find: Session,
-    read: Session,
+/// Something for the card: numbers for one picture, and who wants the answer.
+struct Ask {
+    kind: Kind,
+    x: Vec<f32>,
+    answer: Sender<Result<Answer>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Kind {
+    /// A picture this wide and high.
+    Find(u32, u32),
+    /// A piece of this width.
+    Read(u32),
+}
+
+enum Answer {
+    /// How likely each pixel is text.
+    Map(Vec<f32>),
+    /// The words, with the steps they start and end at, and all the steps.
+    Words(Vec<(String, f32, f32)>, usize),
+}
+
+struct Net {
+    models: PathBuf,
+    card: Option<i32>,
+    made: HashMap<(Kind, usize), Session>,
     /// The letters the reader may answer with: their place in its answer.
     letters: Vec<(usize, char)>,
 }
@@ -63,9 +89,13 @@ fn runtime(dll: &Path) -> Result<()> {
     DONE.get_or_init(|| ort::init_from(dll).map(|b| drop(b.commit())).map_err(|e| e.to_string())).clone().map_err(|e| anyhow!("ONNX Runtime: {e}"))
 }
 
-fn session(path: &Path, card: Option<i32>) -> Result<Session> {
+/// The model for one size: `sizes` are the numbers it leaves open.
+fn session(path: &Path, card: Option<i32>, sizes: &[usize]) -> Result<Session> {
     let e = |e: String| anyhow!("{}: {e}", path.display());
     let mut b = Session::builder().map_err(|x| e(x.to_string()))?.with_optimization_level(GraphOptimizationLevel::Level3).map_err(|x| e(x.to_string()))?;
+    for (i, n) in sizes.iter().enumerate() {
+        b = b.with_dimension_override(format!("DynamicDimension.{i}"), *n as i64).map_err(|x| e(x.to_string()))?;
+    }
     if let Some(id) = card {
         // DirectML takes neither of the two.
         b = b.with_memory_pattern(false).map_err(|x| e(x.to_string()))?.with_parallel_execution(false).map_err(|x| e(x.to_string()))?;
@@ -76,89 +106,55 @@ fn session(path: &Path, card: Option<i32>) -> Result<Session> {
 
 impl Net {
     /// `card`: the graphics card's number; None: the processor.
-    pub fn load(dll: &Path, models: &Path, card: Option<i32>) -> Result<Self> {
+    fn load(dll: &Path, models: &Path, card: Option<i32>) -> Result<Self> {
         runtime(dll)?;
-        let find = session(&models.join(FIND), card)?;
-        let read = session(&models.join(READ), card)?;
-        let all = read.metadata().map_err(|e| anyhow!("{e}"))?.custom("character").context("the text model has no letters")?;
+        let mut net = Self { models: models.to_path_buf(), card, made: HashMap::new(), letters: Vec::new() };
+        let first = (Kind::Read(READ_W[1]), READ_N[1]);
+        let all = net.model(first)?.metadata().map_err(|e| anyhow!("{e}"))?.custom("character").context("the text model has no letters")?;
         // Its first answer is "nothing", its last a space.
-        let mut letters: Vec<(usize, char)> = all.split('\n').enumerate().filter_map(|(i, s)| Some((i + 1, s.chars().next().filter(|c| c.is_ascii_graphic())?))).collect();
-        letters.push((all.trim_end_matches('\n').split('\n').count() + 1, ' '));
-        Ok(Self { find, read, letters })
+        net.letters = all.split('\n').enumerate().filter_map(|(i, s)| Some((i + 1, s.chars().next().filter(|c| c.is_ascii_graphic())?))).collect();
+        net.letters.push((all.trim_end_matches('\n').split('\n').count() + 1, ' '));
+        Ok(net)
     }
 
-    /// The text in each picture; they're all of one size.
-    pub fn read(&mut self, pics: &[&Image]) -> Result<Vec<Vec<Piece>>> {
-        let mut out: Vec<Vec<Piece>> = pics.iter().map(|_| Vec::new()).collect();
-        let mut found: Vec<(usize, [f32; 4])> = Vec::new();
-        for (k, group) in pics.chunks(8).enumerate() {
-            for (i, boxes) in self.find(group)?.into_iter().enumerate() {
-                found.extend(boxes.into_iter().map(|b| (k * 8 + i, b)));
-            }
-        }
-        for (w, width) in READ_W.iter().enumerate() {
-            let fits = |b: &[f32; 4]| READ_W.iter().position(|w| (b[2] - b[0]) / (b[3] - b[1]) * READ_H as f32 <= *w as f32).unwrap_or(READ_W.len() - 1);
-            let these: Vec<&(usize, [f32; 4])> = found.iter().filter(|f| fits(&f.1) == w).collect();
-            for group in these.chunks(TOGETHER[TOGETHER.len() - 1]) {
-                for ((i, at), words) in group.iter().zip(self.pieces(pics, group, *width)?) {
-                    if !words.is_empty() {
-                        out[*i].push(Piece { at: *at, words });
-                    }
+    fn model(&mut self, (kind, n): (Kind, usize)) -> Result<&mut Session> {
+        use std::collections::hash_map::Entry;
+        Ok(match self.made.entry((kind, n)) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(match kind {
+                Kind::Find(w, h) => session(&self.models.join(FIND), self.card, &[n, h as usize, w as usize])?,
+                Kind::Read(w) => session(&self.models.join(READ), self.card, &[n, w as usize])?,
+            }),
+        })
+    }
+
+    /// Up to as many of one kind as the biggest model takes.
+    fn run(&mut self, kind: Kind, group: &[Ask]) -> Result<Vec<Answer>> {
+        let (sizes, w, h) = match kind {
+            Kind::Find(w, h) => (FIND_N, w as usize, h as usize),
+            Kind::Read(w) => (READ_N, w as usize, READ_H as usize),
+        };
+        let n = sizes.into_iter().find(|n| *n >= group.len()).unwrap_or(sizes[1]);
+        let mut x = Vec::with_capacity(n * 3 * w * h);
+        group.iter().for_each(|a| x.extend_from_slice(&a.x));
+        x.resize(n * 3 * w * h, 0.0);
+        let input = Tensor::from_array(([n, 3, h, w], x)).map_err(|e| anyhow!("{e}"))?;
+        // Taken along: `model` holds on to all of this.
+        let letters = std::mem::take(&mut self.letters);
+        let out = self.model((kind, n)).and_then(|m| {
+            let got = m.run(ort::inputs![input]).map_err(|e| anyhow!("{e}"))?;
+            let (shape, p) = got[0].try_extract_tensor::<f32>().map_err(|e| anyhow!("{e}"))?;
+            Ok(match kind {
+                Kind::Find(..) => p.chunks_exact(w * h).take(group.len()).map(|m| Answer::Map(m.to_vec())).collect(),
+                Kind::Read(_) => {
+                    let (steps, all) = (shape[1] as usize, shape[2] as usize);
+                    p.chunks_exact(steps * all).take(group.len()).map(|p| Answer::Words(words(p, all, &letters), steps)).collect()
                 }
-            }
-        }
-        for p in &mut out {
-            p.sort_by(|a, b| (a.at[1], a.at[0]).partial_cmp(&(b.at[1], b.at[0])).unwrap_or(std::cmp::Ordering::Equal));
-        }
-        Ok(out)
-    }
-
-    fn find(&mut self, pics: &[&Image]) -> Result<Vec<Vec<[f32; 4]>>> {
-        let (pw, ph) = (pics[0].width as f32, pics[0].height as f32);
-        // Big pictures were enlarged for reading; finding needs less.
-        let shrink = (1088.0 / pw).min(1.0);
-        let side = |v: f32| ((v * shrink / STEP as f32).round() as u32).max(1) * STEP;
-        let (w, h) = (side(pw), side(ph));
-        let n = together(pics.len());
-        let mut x = vec![0f32; n * 3 * (w * h) as usize];
-        for (pic, x) in pics.iter().zip(x.chunks_exact_mut(3 * (w * h) as usize)) {
-            fill(pic, [0.0, 0.0, pw, ph], w, h, w, x);
-        }
-        let input = Tensor::from_array(([n, 3, h as usize, w as usize], x)).map_err(|e| anyhow!("{e}"))?;
-        let got = self.find.run(ort::inputs![input]).map_err(|e| anyhow!("finding text: {e}"))?;
-        let (_, map) = got[0].try_extract_tensor::<f32>().map_err(|e| anyhow!("{e}"))?;
-        let (sx, sy) = (pw / w as f32, ph / h as f32);
-        Ok(map.chunks_exact((w * h) as usize).take(pics.len()).map(|m| boxes(m, w as usize, h as usize).into_iter().map(|b| [b[0] * sx, b[1] * sy, (b[2] * sx).min(pw), (b[3] * sy).min(ph)]).collect()).collect())
-    }
-
-    fn pieces(&mut self, pics: &[&Image], group: &[&(usize, [f32; 4])], width: u32) -> Result<Vec<Vec<(String, f32, f32)>>> {
-        let n = together(group.len());
-        let len = (3 * READ_H * width) as usize;
-        let mut x = vec![0f32; n * len];
-        let wide: Vec<u32> = group.iter().map(|(_, b)| (((b[2] - b[0]) / (b[3] - b[1]) * READ_H as f32).ceil() as u32).clamp(8, width)).collect();
-        for (((i, b), w), x) in group.iter().zip(&wide).zip(x.chunks_exact_mut(len)) {
-            fill(pics[*i], *b, *w, READ_H, width, x);
-        }
-        let input = Tensor::from_array(([n, 3, READ_H as usize, width as usize], x)).map_err(|e| anyhow!("{e}"))?;
-        let got = self.read.run(ort::inputs![input]).map_err(|e| anyhow!("reading text: {e}"))?;
-        let (shape, p) = got[0].try_extract_tensor::<f32>().map_err(|e| anyhow!("{e}"))?;
-        let (steps, all) = (shape[1] as usize, shape[2] as usize);
-        Ok(group
-            .iter()
-            .zip(&wide)
-            .zip(p.chunks_exact(steps * all))
-            .map(|(((_, b), w), p)| {
-                // One step is this much of the picture.
-                let step = width as f32 / steps as f32 / *w as f32 * (b[2] - b[0]);
-                words(p, all, &self.letters).into_iter().map(|(t, a, z)| (t, b[0] + a * step, (b[0] + z * step).min(b[2]))).collect()
             })
-            .collect())
+        });
+        self.letters = letters;
+        out
     }
-}
-
-/// The next size there is for so many at once.
-fn together(n: usize) -> usize {
-    TOGETHER.into_iter().find(|t| *t >= n).unwrap_or(n)
 }
 
 /// `rect` of the picture (in pixels) drawn `w` by `h` into a plane `stride`
@@ -348,8 +344,6 @@ pub fn on_the_card(dir: &Path) -> Result<Option<NetReader>> {
     })
 }
 
-type Ask = (Image, Sender<Result<Vec<Piece>>>);
-
 /// The graphics card reader, for any number of threads.
 #[derive(Clone)]
 pub struct NetReader {
@@ -358,7 +352,7 @@ pub struct NetReader {
 
 impl NetReader {
     pub fn start(dll: PathBuf, models: PathBuf, card: Option<i32>) -> Result<Self> {
-        let (ask, asked) = bounded::<Ask>(64);
+        let (ask, asked) = bounded::<Ask>(1024);
         let (up, started) = bounded(1);
         std::thread::Builder::new().name("text-net".into()).spawn(move || match Net::load(&dll, &models, card) {
             Ok(net) => {
@@ -371,7 +365,8 @@ impl NetReader {
         Ok(Self { ask })
     }
 
-    /// How long a kill feed picture takes, eight at a time, in milliseconds.
+    /// How long a kill feed picture takes with many readers at it, in
+    /// milliseconds.
     fn pace(&self) -> Result<f32> {
         // Bars about as long as names, so there is something to read.
         let (w, h) = (1459u32, 336u32);
@@ -383,25 +378,69 @@ impl NetReader {
                 }
             }
         }
-        let round = || -> Result<()> { std::thread::scope(|s| (0..8).map(|_| s.spawn(|| self.read(pic.clone()).map(drop))).collect::<Vec<_>>().into_iter().try_for_each(|h| h.join().map_err(|_| anyhow!("the text reader stopped"))?)) };
-        // The first ones set the card up.
-        (0..3).try_for_each(|_| round())?;
-        let t = std::time::Instant::now();
-        (0..4).try_for_each(|_| round())?;
-        Ok(t.elapsed().as_secs_f32() * 1000.0 / 32.0)
+        // An idle card runs at a fraction of its speed, and takes a moment to
+        // wake up: the best round counts.
+        const EACH: usize = 3;
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let mut best = f32::MAX;
+        for round in 0..8 {
+            let t = std::time::Instant::now();
+            std::thread::scope(|s| {
+                let all: Vec<_> = (0..threads).map(|_| s.spawn(|| (0..EACH).try_for_each(|_| self.read(&pic).map(drop)))).collect();
+                all.into_iter().try_for_each(|h| h.join().map_err(|_| anyhow!("the text reader stopped"))?)
+            })?;
+            let ms = t.elapsed().as_secs_f32() * 1000.0 / (threads * EACH) as f32;
+            log::info!("graphics card, round {round}: {ms:.1} ms a picture");
+            best = best.min(ms);
+        }
+        Ok(best)
     }
 
-    pub fn read(&self, pic: Image) -> Result<Vec<Piece>> {
-        let (tx, rx) = bounded(1);
-        self.ask.send((pic, tx)).map_err(|_| anyhow!("the text reader stopped"))?;
-        rx.recv().context("the text reader stopped")?
+    fn give(&self, kind: Kind, x: Vec<f32>) -> Result<Receiver<Result<Answer>>> {
+        let (answer, rx) = bounded(1);
+        self.ask.send(Ask { kind, x, answer }).map_err(|_| anyhow!("the text reader stopped"))?;
+        Ok(rx)
+    }
+
+    /// The text in a picture.
+    pub fn read(&self, pic: &Image) -> Result<Vec<Piece>> {
+        let (pw, ph) = (pic.width as f32, pic.height as f32);
+        // Big pictures were enlarged for reading; finding needs less.
+        let shrink = (1088.0 / pw).min(1.0);
+        let side = |v: f32| ((v * shrink / STEP as f32).round() as u32).max(1) * STEP;
+        let (w, h) = (side(pw), side(ph));
+        let mut x = vec![0f32; 3 * (w * h) as usize];
+        fill(pic, [0.0, 0.0, pw, ph], w, h, w, &mut x);
+        let Answer::Map(map) = self.give(Kind::Find(w, h), x)?.recv().context("the text reader stopped")?? else { return Ok(Vec::new()) };
+        let (sx, sy) = (pw / w as f32, ph / h as f32);
+        let mut asked = Vec::new();
+        for b in boxes(&map, w as usize, h as usize) {
+            let at = [b[0] * sx, b[1] * sy, (b[2] * sx).min(pw), (b[3] * sy).min(ph)];
+            let wide = ((at[2] - at[0]) / (at[3] - at[1]) * READ_H as f32).ceil() as u32;
+            let width = READ_W.into_iter().find(|w| *w >= wide).unwrap_or(READ_W[READ_W.len() - 1]);
+            let wide = wide.clamp(8, width);
+            let mut x = vec![0f32; (3 * READ_H * width) as usize];
+            fill(pic, at, wide, READ_H, width, &mut x);
+            asked.push((at, width as f32 / wide as f32, self.give(Kind::Read(width), x)?));
+        }
+        let mut out = Vec::new();
+        for (at, part, rx) in asked {
+            let Answer::Words(words, steps) = rx.recv().context("the text reader stopped")?? else { continue };
+            // One step is this much of the picture.
+            let step = part / steps as f32 * (at[2] - at[0]);
+            if !words.is_empty() {
+                out.push(Piece { at, words: words.into_iter().map(|(t, a, z)| (t, at[0] + a * step, (at[0] + z * step).min(at[2]))).collect() });
+            }
+        }
+        out.sort_by(|a, b| (a.at[1], a.at[0]).partial_cmp(&(b.at[1], b.at[0])).unwrap_or(std::cmp::Ordering::Equal));
+        Ok(out)
     }
 
     /// Reads a crop of the frame at `rect` (fractions of it), as lines of
     /// words placed on the frame.
     pub fn lines(&self, crop: Image, rect: [f32; 4]) -> Result<Vec<OcrLine>> {
         let (w, h) = (crop.width as f32, crop.height as f32);
-        let pieces = self.read(crop.clone())?;
+        let pieces = self.read(&crop)?;
         Ok(pieces
             .into_iter()
             .map(|p| {
@@ -428,14 +467,19 @@ fn serve(mut net: Net, asked: Receiver<Ask>) {
             waiting.push(a);
         }
         waiting.extend(asked.try_iter());
-        let size = (waiting[0].0.width, waiting[0].0.height);
-        let (mut now, later): (Vec<Ask>, Vec<Ask>) = waiting.into_iter().partition(|a| (a.0.width, a.0.height) == size);
+        // What most are waiting for; of the same number, who came first.
+        let count = |k: Kind| waiting.iter().filter(|a| a.kind == k).count();
+        let kind = waiting.iter().rev().map(|a| a.kind).max_by_key(|k| count(*k)).unwrap_or(waiting[0].kind);
+        let most = if matches!(kind, Kind::Find(..)) { FIND_N[1] } else { READ_N[1] };
+        let mut now: Vec<Ask> = Vec::new();
+        let mut later: Vec<Ask> = Vec::new();
+        for a in waiting {
+            if a.kind == kind && now.len() < most { now.push(a) } else { later.push(a) }
+        }
         waiting = later;
-        waiting.extend(now.split_off(now.len().min(8)));
-        let pics: Vec<&Image> = now.iter().map(|a| &a.0).collect();
-        match net.read(&pics) {
-            Ok(all) => now.iter().zip(all).for_each(|(a, p)| drop(a.1.send(Ok(p)))),
-            Err(e) => now.iter().for_each(|a| drop(a.1.send(Err(anyhow!("{e:#}"))))),
+        match net.run(kind, &now) {
+            Ok(all) => now.into_iter().zip(all).for_each(|(a, p)| drop(a.answer.send(Ok(p)))),
+            Err(e) => now.into_iter().for_each(|a| drop(a.answer.send(Err(anyhow!("{e:#}"))))),
         }
     }
 }
