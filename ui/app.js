@@ -31,7 +31,7 @@ function when(ms) {
   const d = new Date(ms);
   const today = new Date(); const yest = new Date(Date.now() - 864e5);
   const day = d.toDateString() === today.toDateString() ? "Today" : d.toDateString() === yest.toDateString() ? "Yesterday"
-    : d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+    : d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", ...(d.getFullYear() !== today.getFullYear() && { year: "numeric" }) });
   return { day, time: d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) };
 }
 const money = (v) => (v == null ? "—" : "$" + Number(v).toLocaleString());
@@ -48,7 +48,7 @@ const DIV = 2500;
 // Private Match covers scrims on any ruleset.
 const MODE_GROUPS = [
   ["Core modes", "core", [["Ranked", "Ranked Cashout"], ["Cashout", "Cashout"], ["Cashout (Bots)", "Cashout (Bots)"], ["Quick Cash (Bots)", "Quick Cash (Bots)"]]],
-  ["Quickplay", "quick", [["Quick Cash", "Quick Cash"], ["Solo Showdown", "Solo Showdown"], ["Point Break", "Point Break"], ["Power Shift", "Power Shift"], ["Team Deathmatch", "Team Deathmatch"]]],
+  ["Quickplay", "quick", [["Quick Cash", "Quick Cash"], ["Solo Showdown", "Solo Showdown"], ["Point Break", "Point Break"], ["Power Shift", "Power Shift"], ["Team Deathmatch", "Team Deathmatch"], ["Limited-time modes", "Limited-time modes"]]],
   ["Practice", "practice", [["Practice Range", "Practice Range"], ["Private Match", "Private Match"]]],
 ];
 const MODE_ICONS = { core: ico("coins"), quick: ico("zap"), practice: ico("target"), private: ico("lock") };
@@ -471,15 +471,17 @@ function renderPill() {
 }
 
 // ------------------------------------------------------------- routing
-const ROUTES = [["#/settings", "settings"], ["#/ranked", "stats"], ["#/stats", "stats"], ["#/highlights", "highlights"], ["#/reel", "highlights"], ["#/layouts", "highlights"], ["#/videos", "videos"], ["#/community", "community"], ["#/matches", "matches"], ["#/game", "matches"]];
+const ROUTES = [["#/settings", "settings"], ["#/ranked", "stats"], ["#/stats", "stats"], ["#/highlights", "highlights"], ["#/reel", "highlights"], ["#/layouts", "highlights"], ["#/videos", "videos"], ["#/community", "community"], ["#/matches", "matches"], ["#/import", "import"], ["#/game", "matches"]];
 function route() {
   const h = location.hash || "#/";
   const at = ROUTES.find(([p]) => h.startsWith(p))?.[1] || "tonight";
   $$(".topbar [data-route]").forEach((a) => { const on = a.dataset.route === at; a.classList.toggle("active", on); if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
+  importBar();
   const m = h.match(/^#\/game\/([^/?]+)/);
   if (m) return renderReport(decodeURIComponent(m[1]));
   if (at !== "highlights") state.hlBack = null;
   if (h.startsWith("#/layouts")) return renderLayouts(); // a step of making a reel
+  if (h.startsWith("#/import")) return renderImport();
   switch (at) {
     case "settings": return renderSettings();
     case "stats": return renderStats(h.startsWith("#/ranked") ? "rank" : h.slice(8).replace(/[/?].*/, ""));
@@ -513,6 +515,7 @@ const plural = (n, one, many = one + "s") => `${fmt(n)} ${n === 1 ? one : many}`
 function sumUp(list) {
   const t = { n: list.length, won: 0, decided: 0, elims: 0, deaths: 0, assists: 0, revives: 0, rs: null };
   for (const s of list) {
+    if (uncounted(s)) continue;
     const w = won(s); if (w != null) { t.decided++; if (w) t.won++; }
     for (const k of ["elims", "deaths", "assists", "revives"]) t[k] += s.totals[k] || 0;
     if (s.ranked?.total != null) t.rs = (t.rs ?? 0) + s.ranked.total;
@@ -572,7 +575,7 @@ function paintTonight() {
   const key = JSON.stringify([done, Object.keys(state.mapArt || {}), state.ranked?.length, reel, making]);
   if (el._key === key) return; el._key = key;
   if (!done.length) {
-    el.innerHTML = `<div class="empty">${ico("gamepad-2", "big")}<h2>No matches yet</h2>Play THE FINALS with VSHUB Clips running and your matches show up here.</div>`;
+    el.innerHTML = `<div class="empty">${ico("gamepad-2", "big")}<h2>No matches yet</h2>Play THE FINALS with VSHUB Clips running and your matches show up here.<p>Have videos of older matches? <a class="st-link" href="#/import">Import them</a> and start with your history.</p></div>`;
     return;
   }
   const g = playSessions(done)[0], t = sumUp(g), name = sessionName(g), last = g[0], look = mapLook(last.map, last.id);
@@ -613,7 +616,7 @@ function rankCard(g, t) {
 
 // ------------------------------------------------------------- matches
 async function renderMatches() {
-  setPage(`<div class="page wide"><h1>Every match you've played</h1><p class="sub lead">Grouped by session, newest first</p><div id="matches"></div></div>`);
+  setPage(`<div class="page wide"><div class="ma-top"><div><h1>Every match you've played</h1><p class="sub lead">Grouped by session, newest first</p></div><span id="ma-src"></span>${importLink()}</div><div id="matches"></div></div>`);
   if (state.sessions) paintMatches();
   await loadSessions();
   paintMatches();
@@ -621,22 +624,25 @@ async function renderMatches() {
 function paintMatches() {
   const el = $("#matches"); if (!el) return;
   const liveId = state.status?.live?.id;
-  const key = JSON.stringify([state.sessions, Object.keys(state.mapArt || {}), liveId]);
+  if (!state.sessions) return;
+  const src = anyVideo(state.sessions) ? state.maFrom || "" : "", list = state.sessions.filter(fromSource(src));
+  if (anyVideo(state.sessions)) { $("#ma-src").innerHTML = sourceSelect("ma-from", src); $("#ma-from").onchange = (e) => { state.maFrom = e.target.value; paintMatches(); $("#ma-from")?.focus(); }; } else $("#ma-src").innerHTML = "";
+  const key = JSON.stringify([list, Object.keys(state.mapArt || {}), liveId]);
   if (el._key === key) return;
   const cap = el._key ? Motion.capture(el) : null;
   el._key = key;
-  if (!state.sessions.length) { el.innerHTML = `<div class="empty">No matches yet.</div>`; return; }
-  el.innerHTML = playSessions(state.sessions).map((g) => {
+  if (!list.length) { el.innerHTML = `<div class="empty">${state.sessions.length ? "No matches from there." : "No matches yet. Play with VSHUB Clips running, or import videos you already have."}</div>`; return; }
+  el.innerHTML = playSessions(list).map((g) => {
     const t = sumUp(g), n = sessionName(g);
-    return `<section class="night"><div class="night-h"><h2>${esc(n.day)}</h2><span class="sub">${n.span}</span>${rsText(t.rs)}<span class="sub">${t.won} of ${t.decided} won, ${kd(t.elims, t.deaths)} K/D</span></div>
+    return `<section class="night"><div class="night-h"><h2>${esc(n.day)}</h2><span class="sub">${n.span}</span>${rsText(t.rs)}<span class="sub">${g.every(uncounted) ? "Not in your stats" : `${t.won} of ${t.decided} won, ${kd(t.elims, t.deaths)} K/D`}</span></div>
       ${g.map((s) => { const live = s.id === liveId, dur = s.ended_ms ? clock(s.ended_ms - s.started_ms) : "";
         return `<div class="mrow" role="link" tabindex="0" data-fk="${esc(s.id)}" data-open="${esc(s.id)}">${thumb(s)}
-          <span class="mr-n"><b>${esc(mapLook(s.map, s.id)?.title || "Unknown map")}</b><small>${modeOnly(s)}</small></span>
+          <span class="mr-n"><b>${esc(mapLook(s.map, s.id)?.title || "Unknown map")}</b><small>${modeOnly(s)}</small>${videoTag(s)}</span>
           <span class="mr-r">${resultBadge(s, live)}</span>
           <span class="mr-s">${plural(s.totals.elims, "elim")}, ${plural(s.totals.deaths, "death")}, ${plural(s.totals.assists, "assist")}</span>
           <span class="mr-rs">${rsText(s.ranked?.total)}</span>
-          <span class="mr-w">${hhmm(s.started_ms)}<small>${s.footage_deleted ? "video expired" : dur}</small></span>
-          ${state.records ? `<button class="icon-btn del" title="Delete this match" aria-label="Delete this match">${ico("trash-2")}</button>` : ""}</div>`; }).join("")}</section>`;
+          <span class="mr-w">${hhmm(s.started_ms)}<small>${s.footage_deleted ? (s.video ? "video is gone" : "video expired") : dur}</small></span>
+          ${state.records ? `<button class="icon-btn del" title="${s.video ? "Take it out of your matches" : "Delete this match"}" aria-label="${s.video ? "Take it out of your matches" : "Delete this match"}">${ico(s.video ? "x" : "trash-2")}</button>` : ""}</div>`; }).join("")}</section>`;
   }).join("");
   Motion.flip(cap);
   openGame(el);
@@ -645,6 +651,11 @@ function paintMatches() {
     const del = $(".del", row);
     if (del) del.onclick = async (e) => {
       e.stopPropagation();
+      const video = state.sessions?.find((s) => s.id === row.dataset.open)?.video;
+      if (video) {
+        try { state.old = await invoke("place_old_video", { id: video.id, to: "clip" }); toast(`Out of your matches and stats. Its highlights stay. <a class="btn small" href="#/import">Undo it in Import</a>`); } catch (err) { toast(esc(err)); }
+        refreshLists(); return;
+      }
       if (!confirm("Delete this match's report and footage? This can't be undone.")) return;
       try { await invoke("delete_session", { id: row.dataset.open }); } catch (err) { toast(esc(err)); }
       refreshLists();
@@ -672,12 +683,13 @@ function paintMoments(all = false) {
   const el = $("#moments"); if (!el) return;
   if (state.hlFrom === "old") return paintOld(el, all);
   // Only the weapons these moments have, and only when there's a choice.
-  const arms = [...new Set(momentsOf(state.sessions).flatMap((m) => m.weapons || []).filter(Boolean))].sort();
+  const mine = (state.sessions || []).filter((s) => !s.video);
+  const arms = [...new Set(momentsOf(mine).flatMap((m) => m.weapons || []).filter(Boolean))].sort();
   if (!arms.includes(state.arm)) state.arm = "";
-  const groups = playSessions(withWeapon(state.sessions || [], state.arm)).filter((g) => momentsOf(g).length);
-  if (!groups.length) { el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Your best moments show up here after a match: multiple elims, team wipes, paybacks and wins. With your microphone in the recording, also when you laugh or shout.</p></div></div>${sourcePicker()}`; wireSource(el); return; }
+  const groups = playSessions(withWeapon(mine, state.arm)).filter((g) => momentsOf(g).length);
+  if (!groups.length) { el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Your best moments show up here after a match: multiple elims, team wipes, paybacks and wins. With your microphone in the recording, also when you laugh or shout.</p></div>${importLink()}</div>${sourcePicker()}`; wireSource(el); return; }
   const shown = groups.slice(0, all ? groups.length : 2);
-  el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Click the ones you want in your reel.</p></div>${arms.length > 1 ? `<select id="mo-arm" aria-label="Weapon"><option value="">Every weapon</option>${arms.map((w) => `<option ${w === state.arm ? "selected" : ""}>${esc(w)}</option>`).join("")}</select>` : ""}</div>${sourcePicker()}` + shown.map((g, i) => `<section class="night" data-g="${i}"><div class="night-h"><h2>${esc(sessionName(g).day)}</h2><span class="sub">${plural(momentsOf(g).length, "moment")}</span>${bestOf(g).length > 1 ? `<button class="btn small" data-best="${i}">${ico("sparkles")}Pick the best ${bestOf(g).length}</button>` : ""}</div><div class="clip-grid"></div></section>`).join("")
+  el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Click the ones you want in your reel.</p></div>${arms.length > 1 ? `<select id="mo-arm" aria-label="Weapon"><option value="">Every weapon</option>${arms.map((w) => `<option ${w === state.arm ? "selected" : ""}>${esc(w)}</option>`).join("")}</select>` : ""}${importLink()}</div>${sourcePicker()}` + shown.map((g, i) => `<section class="night" data-g="${i}"><div class="night-h"><h2>${esc(sessionName(g).day)}</h2><span class="sub">${plural(momentsOf(g).length, "moment")}</span>${bestOf(g).length > 1 ? `<button class="btn small" data-best="${i}">${ico("sparkles")}Pick the best ${bestOf(g).length}</button>` : ""}</div><div class="clip-grid"></div></section>`).join("")
     + (groups.length > shown.length ? `<div class="row more"><button class="btn" id="mo-more">${ico("chevron-down")}Show older moments</button></div>` : "");
   shown.forEach((g, i) => {
     momentGrid($(`[data-g="${i}"] .clip-grid`, el), momentsOf(g).sort((a, b) => b.score - a.score));
@@ -764,7 +776,7 @@ function updateDashboardLive() {
 
   const used = s?.footage_gb ?? 0, cap = s?.cap_gb ?? state.settings?.storage_cap_gb ?? 40;
   const q = state.settings?.quality ?? "low";
-  const perHour = { low: 1.2, medium: 2.3, high: 4.5, max: 18.1 }[q] ?? 1.2;
+  const perHour = gbPerHour(q, state.settings?.av1);
   $("#dash-storage").innerHTML = `<h2>Storage</h2>
     <div class="row"><span class="num" style="font-size:20px;font-weight:650">${gb(used * 1e9)}</span><span class="sub">of ${cap} GB</span></div>
     <div class="meter"><div style="width:${Math.min(100, (used / cap) * 100).toFixed(1)}%"></div></div>
@@ -1054,7 +1066,7 @@ function makeClipTool(r, { origin, pct, items }) {
         <button class="btn small" id="ct-reel">${ico("list-plus")}Add to reel</button>
         <button class="btn small primary" id="ct-save" ${state.exporting ? "disabled" : ""}>${CLIP_BTN()}</button>
       </div>
-      <div class="note">Saving copies the original quality. To do that quickly, a clip can start up to 2 seconds before the point you pick. Videos you create from the reel are cut exactly.</div>`;
+      <div class="note">Saving copies the original quality. To do that quickly, a clip can start up to 2 seconds before the point you pick. Videos you create from the reel are cut exactly.${state.settings?.av1 ? " Clips from AV1 recordings are converted and cut exactly too, which takes a little longer." : ""}</div>`;
     const strip = $(".ct-strip", el);
     const at = (ev) => { const b = strip.getBoundingClientRect(); return win[0] + ((ev.clientX - b.left) / b.width) * (win[1] - win[0]); };
     strip.onclick = (ev) => { if (!ev.target.closest(".ct-h")) { preview = false; footage.seek(at(ev)); } };
@@ -1443,7 +1455,7 @@ function drawReport(hint) {
     <div class="report-head ${look?.rgb ? "styled" : ""} ${look?.img ? "has-art" : ""}" style="${mapVars(look)}">
       <a class="btn ghost" href="#/matches">${ico("arrow-left")}Matches</a>
       <div><h1>${modeLabel(s)}</h1>
-        <div class="sub">${resultBadge(s, view.live)} &nbsp;${w.day}, ${w.time} · ${s.matches.length} round${s.matches.length === 1 ? "" : "s"}${s.ended_ms ? " · " + clock(s.ended_ms - s.started_ms) : ""}</div></div>
+        <div class="sub">${resultBadge(s, view.live)} &nbsp;${w.day}, ${w.time} · ${s.matches.length} round${s.matches.length === 1 ? "" : "s"}${s.ended_ms ? " · " + clock(s.ended_ms - s.started_ms) : ""}${s.id.startsWith("old_") ? ` &nbsp;<span class="v-tag">${ico("video")}From a video</span>` : ""}</div></div>
       <div class="totals">
         ${s.ranked && !view.live ? `<button class="rs-edit" id="rs-edit" title="Edit RS">${rsHtml(s.ranked, true) || `<div class="total rs"><b>?</b><small>RS</small></div>`}</button>` : rsHtml(s.ranked, true)}
         <div class="total e"><b data-tick="h-e">${t.elims}</b><small>Elims</small></div>
@@ -1453,6 +1465,7 @@ function drawReport(hint) {
         <div class="total"><b data-tick="h-kd">${kd(t.elims, t.deaths)}</b><small>K/D</small></div>
       </div>
     </div>
+    <div id="from-video"></div>
     ${s.ranked && !view.live ? rsEditor(s) : ""}
     <div class="tabs">
       <button class="tab ${tab === "replay" ? "active" : ""}" data-tab="replay">${ico("square-play")}Replay</button>
@@ -1484,6 +1497,7 @@ function drawReport(hint) {
   };
   if (tab === "replay") drawReplay(keep, hint); else drawStats();
   if (s.ranked && !view.live) wireRsEditor(s);
+  if (s.id.startsWith("old_")) videoAsks(s.id);
   // After: put things back where they were and move them on.
   main.scrollTop = scroll;
   placeTabInd(same ? ind : null);
@@ -2157,6 +2171,10 @@ function micOptions(list, chosen, chosenName) {
 // committed, so a half-typed storage limit never deletes footage). Controls
 // that depend on a toggle sit nested under it and fold away when it's off.
 const QUALITIES = [["low", "Low", "720p30", 1.2], ["medium", "Medium", "900p30", 2.3], ["high", "High", "1080p60", 4.5], ["max", "Max", "1440p120", 18]];
+// An AV1 recording next to an H.264 one (AV1_SIZE in settings.rs).
+const AV1_SIZE = 0.7;
+const gbPerHour = (q, av1) => (QUALITIES.find((x) => x[0] === q)?.[3] ?? 1.2) * (av1 ? AV1_SIZE : 1);
+const gbLabel = (q, av1) => { const n = gbPerHour(q, av1); return `~${n < 10 ? +n.toFixed(1) : Math.round(n)} GB/h`; };
 const SET_ICONS = { play: ico("play", "solid"), stop: ico("square", "solid"), chev: ico("chevron-right"), check: ico("check") };
 
 async function renderSettings() {
@@ -2171,9 +2189,13 @@ async function renderSettings() {
     sec("rec", "video", "Recording", `<div class="slist">
       ${state.records ? row(key("Check recording", "Records 6 seconds and tells you if anything needs fixing"), `<button class="btn" id="run-check">${ico("video")}Check recording</button>`) : ""}
       ${row(key("In-game name", "", "f-name"), `<input id="f-name" type="text" placeholder="Name#1234" value="${esc(s.player_name)}"/>`)}
-      <div class="srow stack">${key("Quality")}<div class="qlist" role="radiogroup" aria-label="Quality">${QUALITIES.map(([v, l, res, gb]) => `<label><input type="radio" name="f-q" value="${v}" ${s.quality === v ? "checked" : ""}/><span class="n">${l}</span><span>${res}${v === "max" ? `<span class="w" id="f-qwarn" ${s.quality === "max" ? "" : "hidden"}>FPS cost, very large files</span>` : ""}</span><span class="gb">~${gb} GB/h</span></label>`).join("")}</div></div>
+      <div class="srow stack">${key("Quality")}<div class="qlist" role="radiogroup" aria-label="Quality">${QUALITIES.map(([v, l, res]) => `<label><input type="radio" name="f-q" value="${v}" ${s.quality === v ? "checked" : ""}/><span class="n">${l}</span><span>${res}${v === "max" ? `<span class="w" id="f-qwarn" ${s.quality === "max" ? "" : "hidden"}>FPS cost, very large files</span>` : ""}</span><span class="gb" data-gb="${v}">${gbLabel(v, s.av1)}</span></label>`).join("")}</div></div>
+      <div class="srow" id="av1-row" hidden>${key("Smaller recordings (AV1)", `<span id="av1-why"></span>`)}<div class="c"><button class="btn" id="av1-get" hidden>${ico("download")}Get it</button><span id="av1-sw">${sw("f-av1", s.av1, "Smaller recordings")}</span></div></div>
       <div class="srow stack"><div class="srow-top">${key("Games to record")}<div class="seg" id="f-rf" role="radiogroup" aria-label="Games to record">${["all", "ranked", "custom"].map((v) => `<button type="button" data-rf="${v}" role="radio" aria-checked="${rf === v}" class="${rf === v ? "active" : ""}">${{ all: "All", ranked: "Ranked only", custom: "Custom" }[v]}</button>`).join("")}</div></div>
         <div class="modes" id="f-modes" ${rf === "custom" ? "" : "hidden"}>${MODE_GROUPS.map(([title, kind, modes]) => `<div class="mgroup ${kind}"><div class="mg-h">${title}</div>${modes.map(([v, l]) => `<label class="mpick"><span class="mi">${MODE_ICONS[v === "Private Match" ? "private" : kind]}</span><span class="mn">${esc(l)}</span><input type="checkbox" value="${esc(v)}" ${(s.record_modes || ["Ranked", "Cashout"]).some((m) => m === v || (v === "Cashout" && m === "World Tour")) ? "checked" : ""}/><span class="mc" aria-hidden="true"></span></label>`).join("")}</div>`).join("")}</div></div>
+    </div>`),
+    sec("import", "folder-open", "Importing videos", `<div class="slist">
+      ${row(key("How much of your PC it uses", "You can also change this while videos are being read. It always waits while THE FINALS is open."), `<select id="f-level" aria-label="How much of your PC importing uses">${LEVELS.map(([v, t, why]) => `<option value="${v}" ${v === (s.import_level || "balanced") ? "selected" : ""}>${t}: ${why[0].toLowerCase()}${why.slice(1)}</option>`).join("")}</select>`)}
     </div>`),
     sec("audio", "volume-2", "Audio", `<div class="slist">
       ${row(key("Game audio"), sw("f-audio", s.record_audio, "Game audio"))}
@@ -2219,7 +2241,7 @@ async function renderSettings() {
       </div>`),
   ];
   setPage(`<div class="page sc"><div class="sc-head"><h1>Settings</h1><span class="ver"></span></div>
-    <nav class="sidx" aria-label="Settings sections"><div class="sidx-in" id="sidx">${[["rec", "Recording"], ["audio", "Audio"], ["storage", "Storage"], ["reports", "Reports"], ["app", "App"], ["adv", "Advanced"]].map(([id, l], i) => `<a href="#s-${id}" class="${i ? "" : "on"}">${l}</a>`).join("")}<span class="ind" id="sidx-ind"></span></div><span class="saved-tag" id="saved" role="status"></span></nav>
+    <nav class="sidx" aria-label="Settings sections"><div class="sidx-in" id="sidx">${[["rec", "Recording"], ["import", "Importing"], ["audio", "Audio"], ["storage", "Storage"], ["reports", "Reports"], ["app", "App"], ["adv", "Advanced"]].map(([id, l], i) => `<a href="#s-${id}" class="${i ? "" : "on"}">${l}</a>`).join("")}<span class="ind" id="sidx-ind"></span></div><span class="saved-tag" id="saved" role="status"></span></nav>
     ${state.records ? "" : `<div class="banner"><div><b>Finals Replay is running, so it does the recording.</b> <span class="sub">VSHUB Clips shows its games and leaves its settings alone. To record with VSHUB Clips and the settings here, close Finals Replay and open VSHUB Clips again.</span></div></div>`}
     ${sections.join("")}</div>`);
 
@@ -2230,7 +2252,7 @@ async function renderSettings() {
   const flash = (html, err) => { savedTag.innerHTML = html; savedTag.classList.toggle("err", !!err); savedTag.classList.add("show"); clearTimeout(flash.t); if (!err) flash.t = setTimeout(() => savedTag.classList.remove("show"), 1600); };
   const collect = () => {
     const dev = $("#f-mic-dev");
-    return { ...state.settings, player_name: $("#f-name").value.trim(), quality, storage_cap_gb: Number($("#f-cap").value) || 40, recordings_dir: $("#f-dir").value.trim(), record_audio: $("#f-audio").checked, record_mic: $("#f-mic").checked, mic_device: dev.value, mic_device_name: dev.value ? dev.selectedOptions[0]?.textContent || "" : "", mic_volume: Number($("#f-mic-vol").value), voice_highlights: $("#f-voice").checked, reel_of_night: $("#f-night").checked, diagnostics: $("#f-diag").checked, close_to_tray: $("#f-tray").checked, start_with_windows: $("#f-startup").checked, check_updates: $("#f-updates").checked, top500: $("#f-top500").checked, lead_in_s: Math.max(0, Math.min(30, Number($("#f-lead").value) || 0)), game_process: $("#f-proc").value.trim() || "Discovery*.exe", chunk_seconds: Number($("#f-chunk").value) || 120, capture_engine: engine, record_filter: recordFilter, record_modes: $$("#f-modes input:checked").map((i) => i.value) };
+    return { ...state.settings, player_name: $("#f-name").value.trim(), quality, import_level: $("#f-level").value, storage_cap_gb: Number($("#f-cap").value) || 40, recordings_dir: $("#f-dir").value.trim(), record_audio: $("#f-audio").checked, av1: $("#f-av1").checked, record_mic: $("#f-mic").checked, mic_device: dev.value, mic_device_name: dev.value ? dev.selectedOptions[0]?.textContent || "" : "", mic_volume: Number($("#f-mic-vol").value), voice_highlights: $("#f-voice").checked, reel_of_night: $("#f-night").checked, diagnostics: $("#f-diag").checked, close_to_tray: $("#f-tray").checked, start_with_windows: $("#f-startup").checked, check_updates: $("#f-updates").checked, top500: $("#f-top500").checked, lead_in_s: Math.max(0, Math.min(30, Number($("#f-lead").value) || 0)), game_process: $("#f-proc").value.trim() || "Discovery*.exe", chunk_seconds: Number($("#f-chunk").value) || 120, capture_engine: engine, record_filter: recordFilter, record_modes: $$("#f-modes input:checked").map((i) => i.value) };
   };
   // Saves run one at a time, the latest form winning.
   let saving = null, again = false;
@@ -2278,8 +2300,26 @@ async function renderSettings() {
     if (engine === b.dataset.v) return;
     engine = b.dataset.v;
     $$("#f-engine button").forEach((x) => { x.classList.toggle("active", x === b); x.setAttribute("aria-checked", String(x === b)); });
-    save();
+    av1Show(); save();
   }));
+
+  // AV1: only where it works, and only the Hardware engine does it. Without
+  // Windows' decoder it says where to get that.
+  let av1 = "no";
+  const av1Show = () => {
+    const needs = av1 === "needs_decoder";
+    $("#av1-row").hidden = av1 === "no" || engine !== "hardware";
+    $("#av1-get").hidden = !needs; $("#av1-sw").hidden = needs;
+    $("#av1-why").textContent = needs ? "Your graphics card can, but Windows needs Microsoft's free AV1 Video Extension to play them"
+      : "About 30% less space. Videos you save are converted so they play anywhere, which takes longer. Your older recordings stay as they are.";
+  };
+  const av1Ask = () => invoke("av1_support").then((v) => { if (document.body.contains(page)) { av1 = v || "no"; av1Show(); } }).catch(() => {});
+  av1Ask();
+  $("#av1-get").onclick = () => {
+    window.addEventListener("focus", av1Ask, { once: true });
+    invoke("open_windows_settings", { page: "av1" }).catch((e) => toast(esc(e)));
+  };
+  $("#f-av1").addEventListener("change", () => { $$("[data-gb]").forEach((x) => (x.textContent = gbLabel(x.dataset.gb, $("#f-av1").checked))); usage(); });
 
   const check = $("#run-check");
   if (check) check.onclick = () => { micTest.stop(); showCheck(); };
@@ -2358,7 +2398,7 @@ async function renderSettings() {
   // Storage: footage held against the limit, and about how many hours fit.
   const usage = () => {
     if (!document.body.contains(page)) return;
-    const cap = Math.max(2, Number($("#f-cap").value) || 0), used = state.status?.footage_gb ?? 0, gb = QUALITIES.find((x) => x[0] === quality)?.[3] || 1.2;
+    const cap = Math.max(2, Number($("#f-cap").value) || 0), used = state.status?.footage_gb ?? 0, gb = gbPerHour(quality, $("#f-av1").checked);
     $("#f-ubar").style.width = `${Math.min(100, (used / cap) * 100)}%`;
     $("#f-ulab").textContent = `${used.toFixed(1)} of ${cap} GB used`;
     $("#f-uhrs").textContent = `≈ ${Math.floor(cap / gb)} h at ${QUALITIES.find((x) => x[0] === quality)?.[1] || ""}`;
@@ -2455,7 +2495,6 @@ function showUpdate() {
 // The recording check (check.js) comes after it.
 function showSetup() {
   const s = state.settings;
-  const perHour = { low: 1.2, medium: 2.3, high: 4.5, max: 18.1 };
   const pick = { quality: s.quality || "low", filter: s.record_filter === "ranked" ? "ranked" : "all" };
   const seg = (id, key, opts) => `<div class="seg" id="${id}" role="radiogroup">${opts.map(([v, l, sub]) => `<button type="button" role="radio" data-v="${v}" aria-checked="${pick[key] === v}" class="${pick[key] === v ? "active" : ""}">${l}${sub ? `<small>${sub}</small>` : ""}</button>`).join("")}</div>`;
   const el = document.createElement("div");
@@ -2481,7 +2520,7 @@ function showSetup() {
     <div class="row setup-actions"><button class="btn ghost" id="su-skip">Skip</button><span class="spacer"></span><button class="btn primary" id="su-done">${ico("chevron-right")}Next: check recording</button></div>
   </div>`;
   document.body.appendChild(el);
-  const est = () => { const cap = Number($("#su-cap").value) || 0; $("#su-est").textContent = `≈ ${Math.max(0, Math.floor(cap / perHour[pick.quality]))} h of footage`; };
+  const est = () => { const cap = Number($("#su-cap").value) || 0; $("#su-est").textContent = `≈ ${Math.max(0, Math.floor(cap / gbPerHour(pick.quality, s.av1)))} h of footage`; };
   const wire = (id, key) => $$(`#${id} button`).forEach((b) => (b.onclick = () => {
     pick[key] = b.dataset.v;
     $$(`#${id} button`).forEach((x) => { x.classList.toggle("active", x === b); x.setAttribute("aria-checked", String(x === b)); });
@@ -2532,6 +2571,8 @@ async function boot() {
   // False while Finals Replay does the recording and this app shows it.
   try { state.records = (await invoke("records")) !== false; } catch { state.records = true; }
   try { state.status = await invoke("get_status"); } catch {}
+  try { state.game = await invoke("game_lists"); } catch {}
+  invoke("old_now").then(importBar).catch(() => {});
   await checkRecorder();
   if (!state.records) setInterval(() => { if (!document.hidden) checkRecorder(); }, 5000);
   renderPill();
@@ -2646,14 +2687,34 @@ var MockBackend = (() => {
     summaries[1].moments = [mo("elims", 4, s0 - 0.5 * 3600e3, 21e3, 90, 2, { weapons: ["Sword", "Sword", "Throwing Knives", "Sword"] }), mo("winner", 1, s0 - 0.4 * 3600e3, 0, 50, 3), mo("revives", 2, s0 - 0.45 * 3600e3, 7e3, 35, 1)];
     summaries[6].moments = [mo("elims", 3, now - 29.9 * 3600e3, 11e3, 70, 1)];
   }
-  const oldAt = new Date(2025, 5, 7, 21, 30).getTime(), oldSample = { folders: ["D:\\Videos\\Captures\\THE FINALS - TO EDIT"], paused: false, names: [], now: { id: "v9", progress: 0.4, at_once: 1, waiting: 2, held: null }, videos: [
+  const oldAt = new Date(2025, 5, 7, 21, 30).getTime(), oldSample = { folders: ["D:\\Videos\\Captures\\THE FINALS - TO EDIT"], paused: false, names: [], maybe: [["Marigold", 9]], now: { id: "v9", progress: 0.4, at_once: 1, waiting: 2, held: null, level: "balanced", left_ms: 27 * 60e3 }, videos: [
     ...[["RED CANISTER", "clip", 0, []], ["MINIGUN", "elims", 3, ["M134 Minigun", "M134 Minigun", "M134 Minigun"]], ["MINIGUN", "elim", 1, ["M134 Minigun"]], ["Full Matches / QC", "team_wipe", 3, ["ARN-220", "ARN-220", null]], ["Full Matches / QC", "elim", 1, ["ARN-220"], 5], ["", "winner", 1, ["FCAR"]]].map(([group, kind, count, weapons, score = 40 + count], i) => ({
       id: `v${i}`, name: `clip_2073850_2025060${i + 1}_213045`, group: group || "THE FINALS - TO EDIT", at_ms: oldAt + i * 86400e3, length_ms: 30e3, clip: true, state: "done", error: null,
       found: [{ id: `old_${i}_1`, started_ms: oldAt + i * 86400e3, mode: null, map: i % 2 ? "Monaco" : null, moments: [{ kind, count, wipes: 0, span_ms: 6e3, who: null, also: [], weapons, from_ms: oldAt + i * 86400e3, to_ms: oldAt + i * 86400e3 + 30e3, score, path: `/devtest/recordings/chunks/c${i % 3 + 1}.webm`, still_ms: 4e3 }], elims: weapons.map((weapon, k) => ({ at_ms: oldAt + i * 86400e3 + 4e3 + k * 5e3, weapon, who: null, sure: k < 2, gone: false })) }] })),
     { id: "v8", name: "broken", group: "MINIGUN", at_ms: oldAt, length_ms: 3e4, clip: true, state: "failed", error: "no video", found: [] },
     ...["v9", "v10"].map((id) => ({ id, name: `The Finals - 2024-12-07 1-23-45 AM ${id}`, group: "Full Matches / QC", at_ms: oldAt, length_ms: 9e5, clip: false, state: "waiting", error: null, found: [] }))] };
-  const mockOld = { folders: [], paused: false, names: [], videos: [], now: { id: null, progress: 0, waiting: 0, held: null } };
-  if (new URLSearchParams(location.search).has("old")) Object.assign(mockOld, oldSample);
+  // Dev hook: ?import = as ?old, with full matches, and the waiting ones read one after another (&still = they stay)
+  const mockMatch = (i, map, mode, result, e, d, more = {}, said = {}) => {
+    const at = oldAt - i * 5 * 86400e3, id = `old_m${i}_1`;
+    return { id: `m${i}`, name: `The Finals - match ${i}`, path: "/devtest/recordings/chunks/c1.webm", folder: oldSample.folders[0], group: "Full Matches / QC", at_ms: at, length_ms: 8e5, clip: false, state: "done", error: null, bucket: "match", signs: ["result", "scoreboard", "clock"].slice(result ? 0 : 1), moved: false,
+      found: [{ id, started_ms: at, mode, map, moments: [], elims: [], is_match: true, twin: null, summary: { id, started_ms: at, ended_ms: at + 78e4, mode, map, tournament: mode === "Cashout", private: false, result, matches: 1, totals: st(e, d, 4, 2, true, 9000), footage_deleted: false, footage_bytes: 0, ranked: null, moments: [], company: { build: "L", mates: [], foes: [], weapons: { SH1900: e } }, video: { id: `m${i}`, name: `The Finals - match ${i}`, counts: !!result, said } }, ...more }] };
+  };
+  const mockVideoMatches = () => mockOld.videos.filter((v) => v.bucket === "match").flatMap((v) => v.found.filter((f) => f.is_match && !f.twin).map((f) => f.summary));
+  if (new URLSearchParams(location.search).has("import")) {
+    oldSample.videos.forEach((v) => { v.path = "/devtest/recordings/chunks/c2.webm"; v.folder = oldSample.folders[0]; v.moved = false; v.signs = ["short"]; if (v.state === "done") v.bucket = "clip"; v.found.forEach((f) => (f.summary = { ...mockMatch(99, null, null, null, 1, 0).found[0].summary, id: f.id, started_ms: v.at_ms, ended_ms: v.at_ms + v.length_ms })); });
+    oldSample.videos.push(mockMatch(1, "Seoul", "Quick Cash", "victory", 21, 8), mockMatch(2, "SYS$HORIZON", "Power Shift", "victory", 19, 2), mockMatch(3, "Skyway Stadium", null, null, 35, 14), mockMatch(4, "Monaco", "Quick Cash", null, 15, 7), mockMatch(5, "Bernal", null, "victory", 14, 1), mockMatch(6, "Kyoto 1568", "Cashout", "advance", 11, 1, { twin: "recorded" }));
+    oldSample.now = { ...oldSample.now, reading: [["v9", 0.4], ["v10", 0.1]], at_once: 2 };
+    if (!new URLSearchParams(location.search).has("still")) setInterval(() => {
+      const now = mockOld.now, go = now.reading?.[0]; if (!go || mockOld.paused) return;
+      go[1] += 0.1;
+      if (go[1] >= 1) { const k = mockOld.videos.findIndex((v) => v.id === go[0]); mockOld.videos[k] = { ...mockMatch(7 + k, "Las Vegas", "Quick Cash", "victory", 23, 9), id: go[0] }; now.reading.shift(); now.waiting--; now.at_once = now.reading.length; }
+      now.progress = now.reading.reduce((n, r) => n + r[1], 0);
+      (mockListeners.old || []).forEach((cb) => cb({ payload: structuredClone(now) }));
+    }, 400);
+  }
+  const mockOld = { folders: [], paused: false, names: [], videos: [], now: { id: null, progress: 0, waiting: 0, total: 0, held: null, level: "balanced", left_ms: null } };
+  oldSample.now.total = oldSample.videos.length;
+  if (["old", "import"].some((k) => new URLSearchParams(location.search).has(k))) Object.assign(mockOld, oldSample);
   // Dev hook: ?night = THE FINALS just closed, with the reel of the night on. __game(true) opens it again.
   if (new URLSearchParams(location.search).has("night")) {
     settings.reel_of_night = true; Object.assign(status, { game_running: false, capturing: false, recording: false, phase: "idle", live: null, tidying: false });
@@ -2664,6 +2725,8 @@ var MockBackend = (() => {
     invoke: async (cmd, args, options) => {
       switch (cmd) {
         case "get_settings": return settings;
+        // Dev hook: ?av1 = this PC can, ?av1=needs_decoder = without the decoder
+        case "av1_support": { const v = new URLSearchParams(location.search).get("av1"); return v === null ? "no" : v || "yes"; }
         case "save_settings": settings = args.settings; status.player_name_missing = !settings.player_name; return settings;
         case "get_status": return status;
         case "start_overhead_test": status.overhead_test = "Measuring: recording only (no OCR) (9:12 left)"; status.overhead_measuring = true; return null;
@@ -2671,7 +2734,7 @@ var MockBackend = (() => {
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
         case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;
-        case "app_version": return "0.15.2-dev";
+        case "app_version": return "0.19.1-dev";
         case "mic_test_start": mockMic = { volume: args.volume, t0: performance.now() }; return null;
         case "mic_test_stop": mockMic = null; return null;
         case "mic_test_volume": if (mockMic) mockMic.volume = args.volume; return null;
@@ -2758,15 +2821,17 @@ var MockBackend = (() => {
         case "list_clips": return new URLSearchParams(location.search).has("noclips") ? [] : mockClips.map((c) => ({ ...c }));
         case "rename_clip": { const c = mockClips.find((x) => x.path === args.path); c.title = args.title; return c.path; }
         case "delete_clip": mockClips.splice(mockClips.findIndex((x) => x.path === args.path), 1); return null;
-        case "list_sessions": return summaries;
+        case "list_sessions": return [...summaries, ...mockVideoMatches()].sort((a, b) => b.started_ms - a.started_ms);
         // Dev hook: ?board = scores saved from the leaderboard
         case "leaderboard_points": return mockBoard;
         case "save_leaderboard_point": mockBoard.push({ at_ms: Date.now(), season: args.season, place: args.place, score: args.score }); return mockBoard;
         case "ranked_history": return new URLSearchParams(location.search).has("norank") ? [] : history;
         // Dev hook: ?old = a folder of old recordings, being read
         case "old_recordings": return structuredClone(mockOld);
+        case "old_now": return structuredClone(mockOld.now);
         case "add_old_folder": Object.assign(mockOld, oldSample); return mockOld.videos.length;
         case "remove_old_folder": Object.assign(mockOld, { folders: [], videos: [] }); return structuredClone(mockOld);
+        case "say_old_name": mockOld.maybe = []; if (args.mine) mockOld.names.push(args.name); return structuredClone(mockOld);
         case "set_old_names": mockOld.names = args.names.map((n) => n.trim()).filter(Boolean); return structuredClone(mockOld);
         case "fix_old_elim": {
           const f = mockOld.videos.flatMap((v) => v.found).find((x) => x.id === args.id), e = f.elims.find((x) => Math.abs(x.at_ms - args.atMs) < 1200);
@@ -2775,11 +2840,20 @@ var MockBackend = (() => {
           f.elims.sort((a, b) => a.at_ms - b.at_ms); const m = f.moments[0], left = f.elims.filter((x) => !x.gone); m.count = left.length; m.weapons = left.map((x) => x.weapon); m.kind = ["clip", "elim"][m.count] || "elims";
           return structuredClone(mockOld);
         }
+        case "set_old_level": mockOld.now.level = settings.import_level = args.level; mockOld.now.left_ms = mockOld.now.waiting ? { light: 52, balanced: 27, full: 14 }[args.level] * 60e3 : null; return structuredClone(mockOld.now);
+        case "game_lists": return { modes: [["Core modes", ["Ranked", "Cashout"]], ["Quickplay", ["Quick Cash", "Point Break", "Power Shift", "Team Deathmatch"]], ["Limited-time and past modes", ["Bank It", "Blast Off", "Heavy Hitters"]]], maps: [["Maps", Object.keys(MAP_PICTURE)], ["Event maps", ["Final Stage", "Pop Drop Stadium"]]], sides: ["Point Break", "Power Shift", "Team Deathmatch", "Blast Off", "Heavy Hitters"] };
+        case "place_old_video": { const v = mockOld.videos.find((x) => x.id === args.id); v.bucket = args.to; v.moved = !v.moved; v.found.forEach((f) => (f.is_match = args.to === "match")); return structuredClone(mockOld); }
+        case "say_old_match": {
+          const f = mockOld.videos.flatMap((v) => v.found).find((x) => x.id === args.id), s = f.summary; Object.assign(s.video.said, args.said);
+          for (const k of ["map", "mode"]) if (args.said[k]) f[k] = s[k] = args.said[k];
+          if (args.said.end) { s.result = { won: "victory", lost: "out", cut: null }[args.said.end]; s.video.counts = !!s.result; }
+          return structuredClone(mockOld);
+        }
         case "pause_old": mockOld.paused = args.on; mockOld.now.held = args.on ? "paused" : null; return structuredClone(mockOld);
         case "map_art": return ({ "Fangwai City": { images: [], colour: [186, 23, 68] }, "Galaxy Estates": { images: [], colour: [214, 127, 35] } });
         case "get_session": {
           const oldOne = mockOld.videos.flatMap((v) => v.found.map((f) => [f, v])).find(([f]) => f.id === args.id);
-          if (oldOne) return { session: { id: args.id }, chunks: [{ path: oldOne[0].moments[0].path, start_ms: oldOne[1].at_ms, end_ms: oldOne[1].at_ms + oldOne[1].length_ms, exists: true }] };
+          if (oldOne && oldOne[0].moments.length) return { session: { id: args.id }, chunks: [{ path: oldOne[0].moments[0].path, start_ms: oldOne[1].at_ms, end_ms: oldOne[1].at_ms + oldOne[1].length_ms, exists: true }] };
           // Dev hook: ?real=<served recordings dir> loads a real report + chunks over HTTP.
           const real = new URLSearchParams(location.search).get("real");
           if (real) {
@@ -2797,6 +2871,7 @@ var MockBackend = (() => {
           const icon = btoa(Array.from({ length: 38 * 32 }, (_, i) => { const x = (i % 38) - 19, y = Math.floor(i / 38) - 16; return String.fromCharCode(Math.abs(x + y) < 4 || Math.abs(x - y) < 3 ? 240 : 0); }).join(""));
           const ask = (id, ask, t_ms, guesses, more = {}) => ({ id, ask, round: 1, t_ms, yours: true, event: null, rows: [], read: null, team: null, guesses: guesses.map((name) => ({ name, team: null })), picture: null, icon: null, ...more });
           const questions = new URLSearchParams(location.search).has("sure") ? [] : [ask("e7", "death", r2 + 420e3, ["BADGUY", "Harrow"], { event: 7, read: "B4DCUY" }), ask("k1", "weapon", r2 + 60e3, ["Sword", "FCAR"], { icon, rows: [0, 1, 2] }), ask("k2", "weapon", r2 + 90e3, [], { icon })];
+          if (oldOne) { const { id, mode, map, result } = oldOne[0].summary; return { session: { ...structuredClone(session), id, mode, map, result, ranked: null }, chunks: [], live: false, costs: [], questions: [], skipped: [], answered: [] }; }
           return (window.__mockView = { session, chunks: [], live: false, costs, questions, skipped: [], answered: [] });
         }
         // Names and weapons to confirm. Dev hook: ?sure = nothing to ask
@@ -2854,6 +2929,25 @@ var MockBackend = (() => {
   b("w-max", () => win?.toggleMaximize());
   b("w-close", () => invoke("close_window").catch(() => win?.close()));
   b("update-btn", () => { if (state.updateP == null) showUpdate(); });
+  // Tauri moves the window from the empty parts of the top bar. Its links and
+  // buttons move it too, once the mouse travels while held; a plain click
+  // still opens them.
+  const bar = $(".topbar");
+  let from = null, moved = false;
+  bar.addEventListener("dragstart", (e) => e.preventDefault());
+  document.addEventListener("mousedown", (e) => {
+    moved = false;
+    from = e.button === 0 && e.target.closest(".topbar a, .topside button") ? [e.clientX, e.clientY] : null;
+  }, true);
+  document.addEventListener("mousemove", (e) => {
+    if (!from) return;
+    if (!(e.buttons & 1)) { from = null; return; }
+    if (Math.hypot(e.clientX - from[0], e.clientY - from[1]) < 5) return;
+    from = null; moved = true;
+    win?.startDragging().catch(() => {});
+  });
+  // Letting go over the same link isn't a click on it. Keyboard clicks have no detail.
+  bar.addEventListener("click", (e) => { if (moved && e.detail) { e.preventDefault(); e.stopPropagation(); } moved = false; }, true);
   document.addEventListener("contextmenu", (e) => { if (!e.target.closest("input, textarea, [contenteditable]")) e.preventDefault(); });
   document.addEventListener("keydown", (e) => {
     const k = e.key.toLowerCase();

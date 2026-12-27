@@ -18,6 +18,8 @@ The app is in early development. Version 1.0.0 will be the first full release.
 
 ### Clips and reels
 
+- **Your old videos count too.** Import a folder of videos from any recorder.
+  Full matches join your matches and stats, clips join your highlights.
 - **Highlights, found for you.** Elims close together, team wipes, paybacks,
   double revives and the elim that won the match. With your microphone in the
   recording, moments that made you laugh or shout count too.
@@ -218,8 +220,13 @@ That license doesn't cover:
   (`ui/icons-license.txt`).
 - The voice model, which is under the Apache License 2.0
   (`app/assets/voice-license.txt`).
+- The text models, made from PaddleOCR's PP-OCRv6 as packed by RapidOCR, under the Apache
+  License 2.0 (`app/textnet/license.txt`).
 - The map pictures (`ui/img/maps`), rank icons (`ui/img/ranks`) and other artwork from
   THE FINALS, which belong to Embark Studios.
+
+On PCs with a fast graphics card the app downloads, once, what it reads videos with there: ONNX Runtime
+(MIT) and DirectML (Microsoft's own license). They aren't part of the installer.
 
 VSHUB Clips is a fan project. It isn't affiliated with or endorsed by Embark Studios.
 THE FINALS is a trademark of Embark Studios AB.

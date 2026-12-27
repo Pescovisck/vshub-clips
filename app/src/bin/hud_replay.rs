@@ -10,7 +10,7 @@
 //!                [--reads <dir>]
 //!       Analyse a video file (stream VOD, clip) as if it were played live.
 //!   hud-replay capture-test <process.exe> <seconds> <out_dir> [--quality low|medium|high]
-//!                [--engine standard|hardware] [--chunk SECS] [--no-audio] [--mic[=ID]]
+//!                [--engine standard|hardware] [--av1] [--chunk SECS] [--no-audio] [--mic[=ID]]
 //!       Record a window through the real capture/encode/audio path, printing
 //!       per-chunk capture/encode cost and the process's CPU use.
 //!   hud-replay check <process.exe> <out_dir> [--mic[=ID]] [--engine standard|hardware] [--keep]
@@ -23,6 +23,9 @@
 //!   hud-replay youtube [video.mp4]
 //!       Connect a real YouTube channel and upload one video as private, the way
 //!       the app does it (run it through tools/youtube-trial.ps1).
+//!   hud-replay codecs <video.mp4> <out_dir> [--from S] [--secs N]
+//!       Records a stretch of a good video again with the Hardware engine, in
+//!       H.264 and in AV1 at a few sizes, and says how close each stays to it.
 //!   hud-replay health <chunks_dir|file.mp4> [--json]
 //!       Footage health check: timestamps, gaps, keyframes, A/V drift.
 
@@ -417,6 +420,16 @@ fn cmd_replay(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// --net DIR: the kill feed is read on the graphics card, with the files there.
+fn net_of(args: &[String]) -> Option<finals_core::netread::NetReader> {
+    let net = finals_core::netread::on_the_card(&PathBuf::from(arg_value(args, "--net")?)).unwrap_or_else(|e| {
+        println!("{e:#}");
+        None
+    });
+    println!("graphics card reader: {}", if net.is_some() { "on" } else { "off" });
+    net
+}
+
 /// Seconds as "90", "1:30" or "1:02:03".
 fn parse_secs(v: &str) -> Option<i64> {
     v.split(':').try_fold(0i64, |acc, p| p.trim().parse::<f64>().ok().map(|x| acc * 60 + (x * 1000.0) as i64 / 1000)).map(|s| s * 1000)
@@ -427,6 +440,7 @@ fn parse_secs(v: &str) -> Option<i64> {
 fn cmd_old(args: &[String]) -> Result<()> {
     let (root, folder) = (PathBuf::from(args.get(2).context("test recordings folder required")?), PathBuf::from(args.get(3).context("folder of videos required")?));
     let player = arg_value(args, "--player").context("--player required")?;
+    // --most N: no more are started once so many were read.
     let most = arg_value(args, "--most").and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
     let prof = load_profile(args)?;
     let lib = finals_core::import::Library::default();
@@ -437,11 +451,37 @@ fn cmd_old(args: &[String]) -> Result<()> {
     }
     println!("{} new, {} waiting", lib.add(&folder)?, lib.waiting());
     // --slots N: readers side by side.
-    let slots = arg_value(args, "--slots").and_then(|v| v.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map_or(2, |n| n.get()));
+    // --level light|balanced|full, or --slots N: readers side by side.
+    let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+    let level = arg_value(args, "--level").map_or(Ok(Default::default()), |v| serde_json::from_value(v.into()))?;
+    let slots: Option<usize> = arg_value(args, "--slots").and_then(|v| v.parse().ok());
+    match slots {
+        Some(n) => lib.1.set_most(level, n),
+        None => lib.1.set(level, cores, finals_core::crew::free_memory()),
+    }
+    println!("{} readers on {cores} processors", lib.1.most());
+    // --change 4@60: that many readers after so many seconds.
+    let change = arg_value(args, "--change").and_then(|v| v.split_once('@').and_then(|(n, s)| Some((n.parse::<usize>().ok()?, s.parse::<u64>().ok()?))));
+    let net = net_of(args);
     let t = Instant::now();
-    lib.read_waiting(&player, &prof, slots, most, &|| false, &|_| ())?;
-    println!("read in {:.1} s with {slots} readers", t.elapsed().as_secs_f32());
-    let view = lib.view()?;
+    let first = lib.waiting();
+    let enough = || first - lib.waiting().min(first) >= most;
+    let said = std::sync::Mutex::new((0u64, false));
+    lib.read_waiting(&player, &prof, &enough, net.as_ref(), &|| false, &|going| {
+        let s = t.elapsed().as_secs();
+        let mut g = said.lock().unwrap();
+        if let Some((n, _)) = change.filter(|c| s >= c.1 && !g.1) {
+            g.1 = true;
+            lib.1.set_most(level, n);
+            println!("{s} s: {n} readers from now on");
+        }
+        if s >= g.0 + 15 {
+            g.0 = s;
+            println!("{s} s: {} waiting, {} being read, left {:?} s", lib.waiting(), going.len(), lib.left(going).map(|d| d.as_secs()));
+        }
+    })?;
+    println!("read in {:.1} s", t.elapsed().as_secs_f32());
+    let view = lib.view(&[])?;
     let mut best: Option<(u32, &finals_core::store::SavedMoment, &finals_core::import::VideoView)> = None;
     for v in view.videos.iter().filter(|v| v.state != finals_core::import::State::Waiting) {
         println!("{} / {} {:?} {}", v.group, v.name, v.state, v.error.as_deref().unwrap_or(""));
@@ -458,6 +498,34 @@ fn cmd_old(args: &[String]) -> Result<()> {
         let out = finals_core::export::unique_path(&root, "best.mp4");
         finals_core::render::render(&[(part, &scene)], &[], &[], None, &out, &mut |_| (), &|| false)?;
         println!("best moment, from {}: {}", v.name, out.display());
+    }
+    Ok(())
+}
+
+/// How the videos in a recordings folder are sorted, and the matches they add,
+/// from what was read already. `--json <file>`: as the app's pages get it.
+fn cmd_sorted(args: &[String]) -> Result<()> {
+    let root = PathBuf::from(args.get(2).context("recordings folder required")?);
+    let lib = finals_core::import::Library::default();
+    lib.open(&root);
+    let store = finals_core::store::Store::new(&root)?;
+    let t = Instant::now();
+    let view = lib.view(&store.spans())?;
+    let first = t.elapsed();
+    let t = Instant::now();
+    let all = store.summaries_with(lib.matches(&store.spans())?);
+    println!("sorted in {:.2} s, the list of matches in {:.2} s", first.as_secs_f32(), t.elapsed().as_secs_f32());
+    for v in view.videos.iter().filter(|v| v.length_ms > finals_core::import::CLIP_MS || v.bucket == Some(finals_core::bucket::Bucket::Match)) {
+        println!("{} / {} ({:.1} min): {:?} by {:?}", v.group, v.name, v.length_ms as f32 / 60_000.0, v.bucket, v.signs);
+        for f in &v.found {
+            let s = &f.summary;
+            println!("  match {} twin {:?} counts {:?}: {:?} on {:?}, {:?}, {} elims, {} deaths", f.is_match, f.twin, s.video.as_ref().map(|x| x.counts), s.mode, s.map, s.result, s.totals.elims, s.totals.deaths);
+        }
+    }
+    let clips = view.videos.iter().filter(|v| v.bucket == Some(finals_core::bucket::Bucket::Clip)).count();
+    println!("{} videos, {clips} clips; {} matches, {} of them from videos", view.videos.len(), all.len(), all.iter().filter(|s| s.video.is_some()).count());
+    if let Some(p) = arg_value(args, "--json") {
+        std::fs::write(p, serde_json::to_vec(&serde_json::json!({ "old": view, "sessions": all }))?)?;
     }
     Ok(())
 }
@@ -497,7 +565,8 @@ fn cmd_vod(args: &[String]) -> Result<()> {
         _ => vod::feed_of(&file, &prof, &layout, &|| false)?,
     };
     println!("kill feed: {feed:?} ({:.1} s to tell)", started.elapsed().as_secs_f32());
-    let job = vod::Job { file: &file, player: &player, prof: &prof, layout, feed: feed.unwrap_or_else(|| Feed::likely(base)), base, from, to, threads };
+    let net = net_of(args);
+    let job = vod::Job { file: &file, player: &player, prof: &prof, layout, feed: feed.unwrap_or_else(|| Feed::likely(base)), base, from, to, threads, net: net.as_ref(), crew: None, kind: finals_core::crew::Kind::Match };
     let noted = std::sync::atomic::AtomicI64::new(60);
     let got = vod::read(&job, &|| false, &|ms| {
         let s = started.elapsed().as_secs() as i64;
@@ -556,6 +625,123 @@ fn cmd_vod(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// How alike two pictures are, by their brightness: PSNR in dB, and SSIM over
+/// blocks of 8 by 8.
+fn likeness(a: &Image, b: &Image) -> (f64, f64) {
+    let (w, h) = (a.width.min(b.width) as usize, a.height.min(b.height) as usize);
+    let luma = |i: &Image, x: usize, y: usize| {
+        let p = &i.bgra[(y * i.width as usize + x) * 4..][..3];
+        p[0] as f64 * 0.0722 + p[1] as f64 * 0.7152 + p[2] as f64 * 0.2126
+    };
+    let (mut err, mut ssim, mut blocks) = (0.0, 0.0, 0.0);
+    for by in (0..h - 7).step_by(8) {
+        for bx in (0..w - 7).step_by(8) {
+            let (mut sa, mut sb, mut saa, mut sbb, mut sab) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            for y in by..by + 8 {
+                for x in bx..bx + 8 {
+                    let (p, q) = (luma(a, x, y), luma(b, x, y));
+                    sa += p;
+                    sb += q;
+                    saa += p * p;
+                    sbb += q * q;
+                    sab += p * q;
+                }
+            }
+            err += saa + sbb - 2.0 * sab;
+            let (ma, mb) = (sa / 64.0, sb / 64.0);
+            let (va, vb, cov) = (saa / 64.0 - ma * ma, sbb / 64.0 - mb * mb, sab / 64.0 - ma * mb);
+            ssim += (2.0 * ma * mb + 6.5025) * (2.0 * cov + 58.5225) / ((ma * ma + mb * mb + 6.5025) * (va + vb + 58.5225));
+            blocks += 1.0;
+        }
+    }
+    (10.0 * (255.0f64 * 255.0 * 64.0 * blocks / err.max(1e-6)).log10(), ssim / blocks)
+}
+
+fn cmd_codecs(args: &[String]) -> Result<()> {
+    use finals_core::encoder::EncoderConfig;
+    use finals_core::encoder_hw::HwEncoder;
+    use finals_core::video::VideoReader;
+    use std::sync::atomic::AtomicI64;
+    use windows::Win32::Graphics::Direct3D11::*;
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+    let video = Path::new(args.get(2).context("video")?);
+    let dir = PathBuf::from(args.get(3).context("out dir")?);
+    std::fs::create_dir_all(&dir)?;
+    let number = |key, or: i64| arg_value(args, key).and_then(|v| v.parse().ok()).unwrap_or(or);
+    let (from, secs) = (number("--from", 0) * 1000, number("--secs", 15));
+    let (w, h) = VideoReader::open(video)?.size();
+    let p = Quality::High.preset();
+    if (w, h) != (1920, p.height) {
+        anyhow::bail!("a 1080p video is needed, this is {w}x{h}");
+    }
+    let at: Vec<i64> = (0..secs * p.fps as i64).map(|i| i * 1000 / p.fps as i64).collect();
+    let there: Vec<i64> = at.iter().map(|t| t + from).collect();
+    println!("{} at {} s, {secs} s, 1080p{}", video.display(), from / 1000, p.fps);
+    println!("{:<12} {:>7} {:>8} {:>8} {:>8} {:>8}", "", "Mbit/s", "PSNR", "worst", "SSIM", "worst");
+    for (name, av1, share) in [("H.264", false, 1.0), ("AV1 50%", true, 0.5), ("AV1 60%", true, 0.6), ("AV1 70%", true, 0.7), ("AV1 100%", true, 1.0)] {
+        let out = dir.join(format!("{}.mp4", name.replace(['.', ' ', '%'], "")));
+        let (device, context) = windows_capture::d3d11::create_d3d_device()?;
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            ..Default::default()
+        };
+        let mut ring = Vec::new();
+        for _ in 0..12 {
+            let mut tex = None;
+            unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex))? };
+            ring.push((tex.context("no texture")?, Arc::new(AtomicI64::new(0))));
+        }
+        let cfg = EncoderConfig { src_width: w, src_height: h, out_width: w, out_height: h, fps: p.fps, bitrate: (p.bitrate as f64 * share) as u32, audio: false, av1 };
+        let mut enc = HwEncoder::new(&out, cfg, &device)?;
+        // The time each picture has in the source: not every video is an even 60 fps.
+        let mut taken = Vec::new();
+        VideoReader::open(video)?.frames_at(&there, &|| false, &mut |i, t, img| {
+            taken.push(t);
+            let slot = loop {
+                if let Some(s) = ring.iter().find(|s| s.1.load(Ordering::Acquire) == 0) {
+                    break s;
+                }
+                if enc.failed() {
+                    anyhow::bail!("the encoder failed: {:?}", enc.fail_reason());
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            slot.1.store(1, Ordering::Release);
+            unsafe { context.UpdateSubresource(&slot.0, 0, None, img.bgra.as_ptr() as *const _, img.width * 4, 0) };
+            enc.send_frame(&slot.0, i as i64 * 10_000_000 / p.fps as i64, slot.1.clone())
+        })?;
+        enc.finish()?;
+        // Side by side again, every tenth picture.
+        let made: Vec<i64> = at.iter().copied().take(taken.len()).step_by(10).collect();
+        let src: Vec<i64> = taken.iter().copied().step_by(10).collect();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Image>(4);
+        let from_file = video.to_path_buf();
+        let reader = std::thread::spawn(move || VideoReader::open(&from_file)?.frames_at(&src, &|| false, &mut |_, _, img| tx.send(img).map_err(|e| anyhow!("{e}"))));
+        let mut all = Vec::new();
+        VideoReader::open(&out)?.frames_at(&made, &|| false, &mut |_, _, img| {
+            if let Ok(s) = rx.recv() {
+                all.push(likeness(&s, &img));
+            }
+            Ok(())
+        })?;
+        drop(rx);
+        let _ = reader.join();
+        let n = all.len().max(1) as f64;
+        let mean = |f: fn(&(f64, f64)) -> f64| all.iter().map(f).sum::<f64>() / n;
+        let least = |f: fn(&(f64, f64)) -> f64| all.iter().map(f).fold(f64::MAX, f64::min);
+        let rate = out.metadata()?.len() as f64 * 8.0 / secs as f64 / 1e6;
+        println!("{name:<12} {rate:>7.2} {:>8.2} {:>8.2} {:>8.4} {:>8.4}", mean(|l| l.0), least(|l| l.0), mean(|l| l.1), least(|l| l.1));
+    }
+    Ok(())
+}
+
 fn cmd_capture_test(args: &[String]) -> Result<()> {
     let exe = args.get(2).context("process name required")?;
     let secs: u64 = args.get(3).context("seconds required")?.parse()?;
@@ -582,7 +768,7 @@ fn cmd_capture_test(args: &[String]) -> Result<()> {
     let (audio_tx, audio_rx) = crossbeam_channel::bounded(2000);
     let (ev_tx, ev_rx) = crossbeam_channel::unbounded();
     let shared = Arc::new(Shared::new(
-        RecordConfig { preset: quality.preset(), audio: audio_on, chunk_seconds, chunks_dir: out.clone(), engine },
+        RecordConfig { preset: quality.preset(), audio: audio_on, chunk_seconds, chunks_dir: out.clone(), engine, av1: args.iter().any(|a| a == "--av1") },
         ocr_tx,
         audio_rx,
         ev_tx,
@@ -950,6 +1136,7 @@ fn main() -> Result<()> {
         Some("replay") => cmd_replay(&args),
         Some("vod") => cmd_vod(&args),
         Some("old") => cmd_old(&args),
+        Some("sorted") => cmd_sorted(&args),
         Some("capture-test") => cmd_capture_test(&args),
         Some("check") => cmd_check(&args),
         Some("youtube") => cmd_youtube(&args),
@@ -1118,7 +1305,8 @@ fn main() -> Result<()> {
             let out = args.get(4).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(finals_core::export::export_name(&s)));
             let t = std::time::Instant::now();
             let mut last = -1i32;
-            finals_core::export::merge_chunks(&chunks, &out, &mut |p| {
+            let parts: Vec<_> = chunks.iter().map(|p| finals_core::export::Part { path: p.clone(), from_ms: 0, to_ms: None }).collect();
+            finals_core::export::save(&parts, &out, &mut |p| {
                 let pc = (p * 100.0) as i32;
                 if pc / 10 != last / 10 {
                     eprint!("{pc}% ");
@@ -1217,6 +1405,17 @@ fn main() -> Result<()> {
             println!("{:#?}", finals_core::health::check_file(&s.path));
             finals_core::clipboard::put_file(&s.path, None)
         }
+        Some("codecs") => cmd_codecs(&args),
+        // save <out.mp4> <recording>...: joined and saved as the app does it.
+        Some("save") => {
+            let out = Path::new(args.get(2).context("out")?);
+            let parts: Vec<_> = args[3..].iter().map(|p| finals_core::export::Part { path: p.into(), from_ms: 0, to_ms: None }).collect();
+            let t = Instant::now();
+            finals_core::export::save(&parts, out, &mut |_| {}, &|| false)?;
+            println!("saved in {:.1} s, {}", t.elapsed().as_secs_f32(), finals_core::mp4info::inspect(out).summary());
+            println!("{:#?}", finals_core::health::check_file(out));
+            Ok(())
+        }
         Some("clip") => {
             let [root, id, from, to, out] = args.get(2..7).context("clip <root> <id> <from s> <to s> <out.mp4>")? else { unreachable!() };
             let store = finals_core::store::Store::new(Path::new(root))?;
@@ -1224,7 +1423,7 @@ fn main() -> Result<()> {
             let at = |t: &str| Ok::<_, anyhow::Error>(s.started_ms + (t.parse::<f64>()? * 1000.0) as i64);
             let parts = finals_core::export::clip_parts(&store.footage(&s), at(from)?, at(to)?);
             let t = Instant::now();
-            finals_core::export::write_parts(&parts, Path::new(out), &mut |_| {}, &|| false)?;
+            finals_core::export::save(&parts, Path::new(out), &mut |_| {}, &|| false)?;
             println!("{} parts -> {out} in {:.2}s", parts.len(), t.elapsed().as_secs_f32());
             println!("{:#?}", finals_core::health::check_file(Path::new(out)));
             Ok(())

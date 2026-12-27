@@ -242,7 +242,7 @@ impl Image {
 
 /// Average colour of the most saturated bright pixels in a word box: the text
 /// colour for coloured HUD text (team colours in the killfeed), else None.
-fn word_colour(img: &Image, x: f32, y: f32, w: f32, h: f32) -> Option<[u8; 3]> {
+pub(crate) fn word_colour(img: &Image, x: f32, y: f32, w: f32, h: f32) -> Option<[u8; 3]> {
     let x0 = x.max(0.0) as u32;
     let y0 = y.max(0.0) as u32;
     let x1 = ((x + w) as u32).min(img.width);
@@ -469,6 +469,13 @@ pub fn observe(ocr: &Ocr, prof: &crate::hud::HudProfile, name: &str, r: &crate::
 /// where it was drawn at an angle.
 pub fn observe_feed(ocr: &Ocr, prof: &crate::hud::HudProfile, r: &crate::hud::RegionDef, img: &Image, t_ms: i64, feed: crate::oldfeed::Feed) -> Result<crate::types::Observation> {
     let lines = recognize_region(ocr, prof, "killfeed", r, img)?;
+    let icons = crate::weapon::read_icons(img, r.rect, feed.icon_left(), &lines);
+    Ok(crate::types::Observation { t_ms, region: "killfeed".into(), lines, icons })
+}
+
+/// `observe_feed`, read on the graphics card.
+pub fn observe_feed_on(net: &crate::netread::NetReader, r: &crate::hud::RegionDef, img: &Image, t_ms: i64, feed: crate::oldfeed::Feed) -> Result<crate::types::Observation> {
+    let lines = net.lines(hud_crop(img, r.rect, r.scale, hud_anchor("killfeed")), r.rect)?;
     let icons = crate::weapon::read_icons(img, r.rect, feed.icon_left(), &lines);
     Ok(crate::types::Observation { t_ms, region: "killfeed".into(), lines, icons })
 }

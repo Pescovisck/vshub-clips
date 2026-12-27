@@ -8,8 +8,10 @@ use finals_core::confirm::{self, Answered, Question, Reply};
 use finals_core::export::Part;
 use finals_core::import::{self, Library};
 use finals_core::clock::now_ms;
+use finals_core::crew::Level;
 use finals_core::leaderboard::{Leaderboard, Point};
 use finals_core::music::Track;
+use finals_core::netread::{self, NetReader};
 use finals_core::scene::Scene;
 use finals_core::session::{EventKind, EventStatus, Session};
 use finals_core::settings::{Settings, config_dir};
@@ -238,6 +240,12 @@ fn get_settings(state: State<AppState>) -> Settings {
     state.settings.lock().clone()
 }
 
+/// Whether this PC can record in AV1. Async: the first time it tries it out.
+#[tauri::command(async)]
+fn av1_support() -> finals_core::av1::Support {
+    finals_core::av1::support()
+}
+
 /// Microphones to choose from, the default first.
 #[tauri::command]
 async fn list_mics() -> Vec<finals_core::mic::MicDevice> {
@@ -324,6 +332,7 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
         taught::open(&s.recordings_dir);
         state.old.open(&s.recordings_dir);
     }
+    crew_now(&state);
     let _ = state.engine.tx.send(Command::SettingsChanged(s.clone()));
     Ok(s)
 }
@@ -341,7 +350,8 @@ struct ExportEvent {
 
 /// How the footage becomes the video.
 enum How {
-    /// As it is, which is quick and keeps the quality.
+    /// As it is, which is quick and keeps the quality (converted when it isn't
+    /// H.264).
     Copy,
     /// Drawn again. Each part has its scene, by index; the pictures (image
     /// files) are shared. The parts in `joins` come in with a transition.
@@ -390,7 +400,7 @@ fn run_export(app: AppHandle, state: &AppState, id: String, clip: bool, how: How
         };
         let cancel = &|| stop.load(Ordering::Relaxed);
         let res = match &how {
-            How::Copy => finals_core::export::write_parts(&parts, &out, progress, cancel),
+            How::Copy => finals_core::export::save(&parts, &out, progress, cancel),
             How::Draw { scenes, which, joins, files, music } => files
                 .iter()
                 .map(|f| finals_core::render::picture(f))
@@ -730,14 +740,34 @@ fn save_leaderboard_point(state: State<AppState>, season: u32, place: u32, score
 
 #[tauri::command]
 fn list_sessions(state: State<AppState>) -> Result<Vec<SessionSummary>, String> {
-    Ok(state.store()?.summaries())
+    let store = state.store()?;
+    // Without the videos' matches, yours are still there.
+    let videos = state.old.matches(&store.spans()).unwrap_or_else(|e| {
+        log::warn!("matches from videos: {e:#}");
+        Vec::new()
+    });
+    Ok(store.summaries_with(videos))
 }
 
 #[tauri::command]
 fn get_session(state: State<AppState>, id: String) -> Result<SessionView, String> {
-    let store = state.store_of(&id)?;
+    if import::is_old(&id) {
+        return old_session(&state, &id);
+    }
+    let store = state.store()?;
     let s = store.load_session(&id).map_err(|e| e.to_string())?;
     Ok(session_view(&store, s, live_id(&state).as_deref()))
+}
+
+/// A match read from a video. What you say about one is kept with the video,
+/// not in the report: that's made again when the reading gets better.
+fn old_session(state: &AppState, id: &str) -> Result<SessionView, String> {
+    let s = state.old.session(id).map_err(|e| format!("{e:#}"))?;
+    let mut v = session_view(&state.old.store().map_err(|e| e.to_string())?, s, None);
+    v.questions.clear();
+    v.skipped.clear();
+    v.answered.clear();
+    Ok(v)
 }
 
 /// Post-match work (deaths lined up with the footage, map art) for a report
@@ -781,6 +811,9 @@ fn delete_session(state: State<AppState>, id: String) -> Result<(), String> {
     if !engine::records() {
         return Err("Delete games in Finals Replay for now: it looks after the recordings.".into());
     }
+    if import::is_old(&id) {
+        return Err("That match is in one of your own videos, which this app doesn't delete.".into());
+    }
     state.store()?.delete_session(&id).map_err(|e| e.to_string())
 }
 
@@ -794,9 +827,21 @@ fn load_finished(store: &Store, id: &str) -> Result<Session, String> {
     Ok(s)
 }
 
+fn old_event(state: &AppState, id: &str, event: u32) -> Result<finals_core::session::Event, String> {
+    let s = state.old.session(id).map_err(|e| format!("{e:#}"))?;
+    s.matches.into_iter().flat_map(|m| m.events).find(|e| e.id == event).ok_or_else(|| "Event not found".into())
+}
+
 /// action: "remove" | "restore" | "confirm"
 #[tauri::command]
 fn update_event(state: State<AppState>, session_id: String, event_id: u32, action: String) -> Result<SessionView, String> {
+    if import::is_old(&session_id) {
+        let e = old_event(&state, &session_id, event_id)?;
+        // One you added is gone when it's taken out.
+        let real = if action != "remove" { Some(true) } else if e.source == Source::Manual { None } else { Some(false) };
+        state.old.fix_event(&session_id, e.kind, e.t_ms, real, e.user_who).map_err(|e| format!("{e:#}"))?;
+        return old_session(&state, &session_id);
+    }
     let store = state.store()?;
     let mut s = load_finished(&store, &session_id)?;
     let mut found = false;
@@ -832,6 +877,13 @@ fn update_event(state: State<AppState>, session_id: String, event_id: u32, actio
 #[tauri::command]
 fn set_event_who(app: AppHandle, state: State<AppState>, session_id: String, event_id: u32, who: Option<String>) -> Result<SessionView, String> {
     let who = who.map(|w| w.trim().to_string()).filter(|w| !w.is_empty());
+    if import::is_old(&session_id) {
+        let e = old_event(&state, &session_id, event_id)?;
+        // Without a name it's back to what was read, unless you added it.
+        let real = (who.is_some() || e.source == Source::Manual).then_some(true);
+        state.old.fix_event(&session_id, e.kind, e.t_ms, real, who).map_err(|e| format!("{e:#}"))?;
+        return old_session(&state, &session_id);
+    }
     teach(&app, &state, &session_id, |s, t| {
         confirm::name_event(s, t, event_id, who.as_deref())?;
         s.recompute_with(t);
@@ -950,13 +1002,17 @@ fn set_ranked_rs(state: State<AppState>, session_id: String, before: Option<i32>
 /// Add a manual elim/death/bookmark at a time (used from the replay viewer).
 #[tauri::command]
 fn add_event(state: State<AppState>, session_id: String, t_ms: i64, kind: String) -> Result<SessionView, String> {
-    let store = state.store()?;
-    let mut s = load_finished(&store, &session_id)?;
     let kind = match kind.as_str() {
         "elim" => EventKind::Elim,
         "death" => EventKind::Death,
         _ => EventKind::Bookmark,
     };
+    if import::is_old(&session_id) {
+        state.old.fix_event(&session_id, kind, t_ms, Some(true), None).map_err(|e| format!("{e:#}"))?;
+        return old_session(&state, &session_id);
+    }
+    let store = state.store()?;
+    let mut s = load_finished(&store, &session_id)?;
     let idx = s.matches.iter().rposition(|m| m.started_ms <= t_ms).unwrap_or(0);
     if s.matches.is_empty() {
         return Err("No matches in this game".into());
@@ -1066,6 +1122,14 @@ struct OldProgress {
     /// How much of them, added up.
     progress: f32,
     waiting: usize,
+    /// How many there are, read or not.
+    total: usize,
+    /// Each of them, and how far it is.
+    reading: Vec<(String, f32)>,
+    /// How much of the PC it may take.
+    level: Level,
+    /// How long the rest takes, once that's known.
+    left_ms: Option<u64>,
     /// Why none is being read, if some are waiting: "paused", "game" or "viewer".
     held: Option<&'static str>,
 }
@@ -1093,17 +1157,28 @@ fn old_progress(app: &AppHandle) -> OldProgress {
     } else {
         None
     };
-    OldProgress { id: reading.first().map(|r| r.0.clone()), at_once: reading.len(), progress: reading.iter().map(|r| r.1).sum(), waiting: st.old.waiting(), held }
+    let left_ms = held.is_none().then(|| st.old.left(&reading)).flatten().map(|d| d.as_millis() as u64);
+    let level = st.settings.lock().import_level;
+    OldProgress { level, left_ms, id: reading.first().map(|r| r.0.clone()), at_once: reading.len(), progress: reading.iter().map(|r| r.1).sum(), waiting: st.old.waiting(), total: st.old.count(), reading, held }
 }
 
 fn old_view(app: &AppHandle) -> Result<OldView, String> {
-    let view = app.state::<AppState>().old.view().map_err(|e| e.to_string())?;
+    let view = {
+        let st = app.state::<AppState>();
+        st.old.view(&st.store()?.spans()).map_err(|e| format!("{e:#}"))?
+    };
     Ok(OldView { view, now: old_progress(app) })
 }
 
 #[tauri::command(async)]
 fn old_recordings(app: AppHandle) -> Result<OldView, String> {
     old_view(&app)
+}
+
+/// How far the reading is, without the videos themselves.
+#[tauri::command(async)]
+fn old_now(app: AppHandle) -> OldProgress {
+    old_progress(&app)
 }
 
 /// Asks for a folder of videos and adds what's in it. None if none was picked.
@@ -1121,12 +1196,56 @@ fn set_old_names(app: AppHandle, names: Vec<String>) -> Result<OldView, String> 
     old_view(&app)
 }
 
+/// Whether a name seen in the player's place is theirs.
+#[tauri::command(async)]
+fn say_old_name(app: AppHandle, name: String, mine: bool) -> Result<OldView, String> {
+    app.state::<AppState>().old.say_name(&name, mine).map_err(|e| format!("{e:#}"))?;
+    old_view(&app)
+}
+
 /// What the player says about an elim in an old recording: there is one, there
 /// isn't, or (None) whatever the app thinks.
 #[tauri::command(async)]
 fn fix_old_elim(app: AppHandle, id: String, at_ms: i64, real: Option<bool>) -> Result<OldView, String> {
     app.state::<AppState>().old.fix(&id, at_ms, real).map_err(|e| format!("{e:#}"))?;
     old_view(&app)
+}
+
+/// Puts a video with your matches or with the clips.
+#[tauri::command(async)]
+fn place_old_video(app: AppHandle, id: String, to: finals_core::bucket::Bucket) -> Result<OldView, String> {
+    app.state::<AppState>().old.place(&id, to).map_err(|e| format!("{e:#}"))?;
+    old_view(&app)
+}
+
+/// What you say about a match in a video: its mode, map or how it ended.
+#[tauri::command(async)]
+fn say_old_match(app: AppHandle, id: String, said: finals_core::bucket::Said) -> Result<OldView, String> {
+    if said.mode.as_ref().is_some_and(|m| !finals_core::modes::is_known(m)) {
+        return Err("That isn't one of the game's modes.".into());
+    }
+    app.state::<AppState>().old.say(&id, said).map_err(|e| format!("{e:#}"))?;
+    old_view(&app)
+}
+
+#[derive(Serialize)]
+struct GameLists {
+    /// The game's modes, to pick from: each group's title and modes.
+    modes: Vec<(&'static str, Vec<&'static str>)>,
+    /// The same for the maps.
+    maps: Vec<(&'static str, Vec<String>)>,
+    /// Modes with one side against the other.
+    sides: Vec<&'static str>,
+}
+
+#[tauri::command]
+fn game_lists() -> GameLists {
+    use finals_core::modes;
+    let event = |m: &str| modes::EVENT_MAPS.iter().any(|e| e.0 == m);
+    let mut maps = finals_core::hud::HudProfile::default_profile().def.rules.maps;
+    maps.retain(|m| !event(m));
+    maps.sort();
+    GameLists { modes: modes::groups(), maps: vec![("Maps", maps), ("Event maps", modes::EVENT_MAPS.iter().map(|m| m.0.into()).collect())], sides: modes::two_sided() }
 }
 
 /// Takes a folder off the list. The videos in it stay as they are.
@@ -1142,21 +1261,64 @@ fn pause_old(app: AppHandle, on: bool) -> Result<OldView, String> {
     old_view(&app)
 }
 
-/// Reads old recordings while THE FINALS is closed, as fast as the PC can and
-/// still give way to anything else. Tells how it goes with "old" events.
+/// How much of the PC importing takes from now on.
+#[tauri::command(async)]
+fn set_old_level(app: AppHandle, level: Level) -> Result<OldProgress, String> {
+    let st = app.state::<AppState>();
+    let s = {
+        let mut s = st.settings.lock();
+        s.import_level = level;
+        s.clone()
+    };
+    s.save().map_err(|e| format!("{e:#}"))?;
+    crew_now(&st);
+    let _ = st.engine.tx.send(Command::SettingsChanged(s));
+    Ok(old_progress(&app))
+}
+
+/// As many readers as the level and the free memory allow now.
+fn crew_now(st: &AppState) {
+    let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+    st.old.1.set(st.settings.lock().import_level, cores, finals_core::crew::free_memory());
+}
+
+/// Reads old recordings while THE FINALS is closed, with as much of the PC as
+/// the player lets it. Tells how it goes with "old" events.
 fn read_old_recordings(app: AppHandle) {
     use std::time::{Duration, Instant};
     let run = move || {
-        // More than there are processors: some always wait for the disk.
-        let slots = std::thread::available_parallelism().map_or(2, |n| n.get() * 3 / 2);
         // Not while the app is starting.
         std::thread::sleep(Duration::from_secs(5));
         app.state::<AppState>().old.look_again();
+        // The graphics card's memory is only taken while there's something to
+        // read. None: not looked at yet.
+        let mut net: Option<Option<NetReader>> = None;
         loop {
             std::thread::sleep(Duration::from_secs(2));
             let st = app.state::<AppState>();
             let busy = || st.old.paused() || st.exporting.lock().is_some() || st.updating.load(Ordering::Relaxed) || game_open(&app);
-            if st.old.waiting() == 0 || busy() {
+            if busy() {
+                net = None;
+                continue;
+            }
+            if net.is_none() && st.old.wants_card() {
+                net = Some(match netread::on_the_card(&config_dir().join(netread::FOLDER)) {
+                    Ok(card) => {
+                        if let Err(e) = st.old.card_tried(card.is_some()) {
+                            log::warn!("old recordings: {e:#}");
+                        }
+                        card
+                    }
+                    Err(e) => {
+                        // No internet, say. Tried again when the app next starts.
+                        log::warn!("the graphics card's text reader: {e:#}");
+                        None
+                    }
+                });
+            }
+            if st.old.waiting() == 0 {
+                // Kept when it can't be had, not to ask for it all the time.
+                net = net.filter(Option::is_none);
                 continue;
             }
             let player = st.settings.lock().player_name.clone();
@@ -1183,8 +1345,10 @@ fn read_old_recordings(app: AppHandle) {
                     let _ = app.emit("old", old_progress(&app));
                 }
             };
-            // A few at a time, to see in between what else is going on.
-            let res = st.old.read_waiting(&player, &prof, slots, slots * 2, &stop, &told);
+            crew_now(&st);
+            // A video being made gets the PC once those at it are done.
+            let enough = || st.exporting.lock().is_some();
+            let res = st.old.read_waiting(&player, &prof, &enough, net.as_ref().and_then(Option::as_ref), &stop, &told);
             st.reading.lock().clear();
             if let Err(e) = res {
                 // The disk is full or the like: not again and again.
@@ -1768,6 +1932,7 @@ fn main() {
             rename_clip,
             delete_clip,
             get_settings,
+            av1_support,
             save_settings,
             list_mics,
             mic_test_start,
@@ -1814,11 +1979,17 @@ fn main() {
             install_update,
             open_release_notes,
             old_recordings,
+            old_now,
             add_old_folder,
             remove_old_folder,
             set_old_names,
+            set_old_level,
+            say_old_name,
             fix_old_elim,
-            pause_old
+            pause_old,
+            place_old_video,
+            say_old_match,
+            game_lists
         ])
         .run(tauri::generate_context!())
         .expect("error while running VSHUB Clips");

@@ -12,14 +12,16 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 
+use crate::crew::{Crew, Kind, Shift};
 use crate::detector::Detector;
 use crate::hud::{HudProfile, RegionDef};
 use crate::layout::HudLayout;
+use crate::netread::NetReader;
 use crate::ocr::{self, Ocr};
 use crate::oldfeed::{self, Feed};
 use crate::session::{Action, FinalizeReason, Session, SessionManager};
 use crate::types::{Observation, Signal};
-use crate::video::VideoReader;
+use crate::video::{self, VideoReader};
 
 /// What to read, and how.
 pub struct Job<'a> {
@@ -34,6 +36,11 @@ pub struct Job<'a> {
     pub to: i64,
     /// Readers side by side, each on its own part of a long video.
     pub threads: usize,
+    /// Reads the kill feed on the graphics card.
+    pub net: Option<&'a NetReader>,
+    /// The readers have to share the PC with others.
+    pub crew: Option<&'a Crew>,
+    pub kind: Kind,
 }
 
 #[derive(Default)]
@@ -57,7 +64,7 @@ const FEED_PART: [f32; 4] = [0.55, 0.0, 1.0, 0.25];
 /// Reads the video. `progress` gets the milliseconds read so far; an error
 /// when `stop` says so.
 pub fn read(job: &Job, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<Reads> {
-    let dur = VideoReader::open(job.file)?.duration_ms;
+    let dur = video::duration_ms(job.file)?;
     let end = job.to.min(dur.unwrap_or(i64::MAX));
     let n = if end == i64::MAX { 1 } else { (job.threads as i64).min((end - job.from) / PART_MS).max(1) };
     let span = if n == 1 { i64::MAX } else { (end - job.from) / n + 1 };
@@ -106,7 +113,6 @@ fn read_part(job: &Job, from: i64, to: i64, done: &AtomicI64, stop: &(dyn Fn() -
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
     }
-    let mut reader = VideoReader::open(job.file)?;
     let engine = Ocr::new()?;
     let regions = regions(job.prof);
     let pace = regions.iter().map(|(_, r)| r.boost_ms.unwrap_or(r.every_ms).min(r.every_ms)).min().unwrap_or(340) as i64;
@@ -116,59 +122,88 @@ fn read_part(job: &Job, from: i64, to: i64, done: &AtomicI64, stop: &(dyn Fn() -
     let mut out = Reads { last_t: job.base + from, ..Default::default() };
     let mut boost_until = 0i64;
     let mut prev = from;
-    let mut away = Instant::now();
-    reader.sample(from, to, pace, &mut |t, img| {
-        if stop() {
-            return Err(anyhow!("stopped"));
-        }
-        let mut spend = |k: &str, t: Duration| *out.spent.entry(k.to_string()).or_default() += t;
-        spend("video", away.elapsed());
-        let t0 = Instant::now();
-        let t_abs = job.base + t;
-        out.last_t = t_abs;
-        out.frames += 1;
-        let raw = Arc::new(img);
-        let frame = ocr::prepare(&raw, &job.layout);
-        spend("picture", t0.elapsed());
-        let boosted = boost_until > t_abs;
-        // Fewer pictures than asked for: the kill feed, which is read in two
-        // ways in turn, is read both ways in each.
-        let sparse = t - prev > pace * 5 / 4;
-        for (name, r) in &regions {
-            let every = if boosted { r.boost_ms.unwrap_or(r.every_ms) } else { r.every_ms } as i64;
-            if t_abs - last_run.get(name.as_str()).copied().unwrap_or(i64::MIN / 2) < every - 60 {
-                continue;
+    let mut next = from;
+    // Until the end, or until there are too many readers: then this one lets
+    // go of the video, which is most of its memory, and goes on from there later.
+    loop {
+        let shift = match job.crew {
+            Some(c) => Some(c.start(stop).ok_or_else(|| anyhow!("stopped"))?),
+            None => None,
+        };
+        let mut rest = false;
+        let mut away = Instant::now();
+        video::sample(job.file, next, to, pace, &mut |t, img| {
+            if stop() {
+                return Err(anyhow!("stopped"));
             }
-            last_run.insert(name, t_abs);
+            let mut spend = |k: &str, t: Duration| *out.spent.entry(k.to_string()).or_default() += t;
+            spend("video", away.elapsed());
             let t0 = Instant::now();
-            let o = if name == "killfeed" && job.feed == Feed::Tilted {
-                let flat = Arc::new(oldfeed::level(&raw));
-                let frame = ocr::prepare_part(&flat, &job.layout, FEED_PART);
-                if sparse {
-                    out.observations.push(ocr::observe_feed(&engine, job.prof, r, &frame, t_abs, job.feed)?);
+            let t_abs = job.base + t;
+            out.last_t = t_abs;
+            out.frames += 1;
+            let raw = Arc::new(img);
+            let frame = ocr::prepare(&raw, &job.layout);
+            spend("picture", t0.elapsed());
+            let boosted = boost_until > t_abs;
+            // Fewer pictures than asked for: the kill feed, which is read in two
+            // ways in turn, is read both ways in each.
+            let sparse = t - prev > pace * 5 / 4;
+            for (name, r) in &regions {
+                let every = if boosted { r.boost_ms.unwrap_or(r.every_ms) } else { r.every_ms } as i64;
+                if t_abs - last_run.get(name.as_str()).copied().unwrap_or(i64::MIN / 2) < every - 60 {
+                    continue;
                 }
-                ocr::observe_feed(&engine, job.prof, r, &frame, t_abs, job.feed)?
-            } else {
-                if sparse && name == "killfeed" {
-                    out.observations.push(ocr::observe(&engine, job.prof, name, r, &frame, t_abs)?);
+                last_run.insert(name, t_abs);
+                let t0 = Instant::now();
+                let o = if name == "killfeed" && let Some(net) = job.net {
+                    let flat = if job.feed == Feed::Tilted { Arc::new(oldfeed::level(&raw)) } else { raw.clone() };
+                    let frame = ocr::prepare_part(&flat, &job.layout, FEED_PART);
+                    match ocr::observe_feed_on(net, r, &frame, t_abs, job.feed) {
+                        Ok(o) => o,
+                        Err(e) => {
+                            log::warn!("the graphics card reader failed: {e:#}");
+                            ocr::observe_feed(&engine, job.prof, r, &frame, t_abs, job.feed)?
+                        }
+                    }
+                } else if name == "killfeed" && job.feed == Feed::Tilted {
+                    let flat = Arc::new(oldfeed::level(&raw));
+                    let frame = ocr::prepare_part(&flat, &job.layout, FEED_PART);
+                    if sparse {
+                        out.observations.push(ocr::observe_feed(&engine, job.prof, r, &frame, t_abs, job.feed)?);
+                    }
+                    ocr::observe_feed(&engine, job.prof, r, &frame, t_abs, job.feed)?
+                } else {
+                    if sparse && name == "killfeed" {
+                        out.observations.push(ocr::observe(&engine, job.prof, name, r, &frame, t_abs)?);
+                    }
+                    ocr::observe(&engine, job.prof, name, r, &frame, t_abs)?
+                };
+                out.ocr_time += t0.elapsed();
+                *out.spent.entry(name.clone()).or_default() += t0.elapsed();
+                out.reads += 1;
+                let _ = boost.feed(&o);
+                if boost.scoreboard_active(t_abs) {
+                    boost_until = t_abs + 2_000;
                 }
-                ocr::observe(&engine, job.prof, name, r, &frame, t_abs)?
-            };
-            out.ocr_time += t0.elapsed();
-            *out.spent.entry(name.clone()).or_default() += t0.elapsed();
-            out.reads += 1;
-            let _ = boost.feed(&o);
-            if boost.scoreboard_active(t_abs) {
-                boost_until = t_abs + 2_000;
+                out.observations.push(o);
             }
-            out.observations.push(o);
+            progress(done.fetch_add(t - prev, Ordering::Relaxed) + (t - prev));
+            if let Some(c) = job.crew {
+                c.note(job.kind, t - prev, away.elapsed());
+            }
+            prev = t;
+            next = t + pace;
+            away = Instant::now();
+            rest = shift.as_ref().is_some_and(Shift::over);
+            Ok(!rest)
+        })?;
+        drop(shift);
+        ocr::clear_prepared();
+        if !rest {
+            break;
         }
-        progress(done.fetch_add(t - prev, Ordering::Relaxed) + (t - prev));
-        prev = t;
-        away = Instant::now();
-        Ok(true)
-    })?;
-    ocr::clear_prepared();
+    }
     Ok(out)
 }
 

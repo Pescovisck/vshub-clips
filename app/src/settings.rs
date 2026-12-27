@@ -28,7 +28,7 @@ pub enum RecordFilter {
 
 /// Game modes as the game's playlist menu lists them (named as `detector`
 /// stores them: Ranked Cashout is "Ranked").
-pub const GAME_MODES: [&str; 11] = ["Ranked", "Cashout", "Cashout (Bots)", "Quick Cash (Bots)", "Quick Cash", "Solo Showdown", "Point Break", "Power Shift", "Team Deathmatch", "Practice Range", "Private Match"];
+pub const GAME_MODES: [&str; 12] = ["Ranked", "Cashout", "Cashout (Bots)", "Quick Cash (Bots)", "Quick Cash", "Solo Showdown", "Point Break", "Power Shift", "Team Deathmatch", "Practice Range", "Private Match", crate::modes::ANY_LIMITED];
 
 /// Which capture/encode pipeline records footage.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -48,6 +48,19 @@ pub struct EncodePreset {
     pub fps: u32,
     pub bitrate: u32,
 }
+
+impl EncodePreset {
+    /// Bits per second for H.264, or for AV1, which needs fewer to look the
+    /// same.
+    pub fn bitrate_in(&self, av1: bool) -> u32 {
+        if av1 { (self.bitrate as f64 * AV1_SIZE).round() as u32 } else { self.bitrate }
+    }
+}
+
+/// How big an AV1 recording is next to an H.264 one that looks as good,
+/// measured on an RTX 4070 with `hud-replay codecs` (the interface has the same
+/// number, in app.js).
+pub const AV1_SIZE: f64 = 0.7;
 
 impl Quality {
     pub fn preset(self) -> EncodePreset {
@@ -107,6 +120,9 @@ pub struct Settings {
     pub lead_in_s: f32,
     /// Capture/encode pipeline; applies from the next chunk.
     pub capture_engine: CaptureEngine,
+    /// Record in AV1, for smaller files, where the graphics card can
+    /// (Hardware engine only; H.264 takes over when it fails).
+    pub av1: bool,
     /// Version of the engine default applied (1: Hardware became the
     /// default; settings saved before it move to Hardware once).
     #[serde(default)]
@@ -126,6 +142,8 @@ pub struct Settings {
     /// When the game closes, make a video of the best moments of the matches
     /// played (see ui/night.js).
     pub reel_of_night: bool,
+    /// How much of the PC importing videos may take.
+    pub import_level: crate::crew::Level,
     /// Look for a newer release on GitHub now and then.
     #[serde(default = "yes")]
     pub check_updates: bool,
@@ -169,7 +187,7 @@ impl Settings {
         match self.record_filter {
             RecordFilter::All => true,
             RecordFilter::Ranked => ranked,
-            RecordFilter::Custom => self.record_modes.iter().any(|m| m.eq_ignore_ascii_case(mode) || (ranked && m.eq_ignore_ascii_case("Ranked"))),
+            RecordFilter::Custom => self.record_modes.iter().any(|m| m.eq_ignore_ascii_case(mode) || (ranked && m.eq_ignore_ascii_case("Ranked")) || (m.eq_ignore_ascii_case(crate::modes::ANY_LIMITED) && crate::modes::is_limited(mode))),
         }
     }
 }
@@ -198,12 +216,14 @@ impl Default for Settings {
             top500: true,
             lead_in_s: 5.0,
             capture_engine: CaptureEngine::Hardware,
+            av1: false,
             engine_default: ENGINE_DEFAULT,
             record_filter: RecordFilter::All,
             record_modes: vec!["Ranked".into(), "Cashout".into()],
             start_with_windows: true,
             setup_done: false,
             reel_of_night: false,
+            import_level: Default::default(),
             check_updates: true,
         }
     }
@@ -346,6 +366,16 @@ mod tests {
         assert_eq!(chosen.sanitized().capture_engine, CaptureEngine::Standard);
     }
 
+    /// AV1 is off until it's turned on, and takes less room.
+    #[test]
+    fn av1_is_a_choice() {
+        assert!(!Settings::default().av1);
+        let old: Settings = serde_json::from_str(r#"{"quality":"high"}"#).unwrap();
+        assert!(!old.av1);
+        let p = Quality::High.preset();
+        assert_eq!((p.bitrate_in(false), p.bitrate_in(true)), (10_000_000, 7_000_000));
+    }
+
     /// The mic is off by default (and for settings saved before it), and
     /// only records along with system audio.
     #[test]
@@ -378,6 +408,8 @@ mod tests {
         s.record_modes = vec!["Quick Cash".into()];
         assert!(s.wants_mode(Some("Quick Cash"), false) && !s.wants_mode(Some("Ranked"), false) && !s.wants_mode(Some("Bank It"), false));
         assert!(!s.wants_mode(Some("Quick Cash"), true), "private matches go by Private Match");
+        s.record_modes = vec![crate::modes::ANY_LIMITED.into()];
+        assert!(s.wants_mode(Some("Blast Off"), false) && !s.wants_mode(Some("Quick Cash"), false));
         s.record_modes = vec!["Private Match".into()];
         assert!(s.wants_mode(Some("Ranked"), true) && s.wants_mode(None, true) && !s.wants_mode(Some("Ranked"), false));
     }

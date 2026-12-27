@@ -1,6 +1,6 @@
 [package]
 name = "vshub-clips"
-version = "0.15.2"
+version = "0.19.1"
 edition = "2024"
 description = "Clips, replays and match reports for THE FINALS, by Versus Hub"
 default-run = "vshub-clips"
@@ -42,6 +42,9 @@ flate2 = "1"
 lewton = "0.10"
 getrandom = "0.4"
 log = "0.4"
+# Reading text on the graphics card (netread.rs). ONNX Runtime itself is a DLL
+# next to the app, loaded only when it's used.
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "load-dynamic", "directml", "api-24"] }
 parking_lot = "0.12"
 regex = "1"
 # Publishing to YouTube. The updater already brings both, set up the same way.
@@ -98,6 +101,7 @@ features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_System_Performance",
     "Win32_System_Registry",
+    "Win32_System_SystemInformation",
     "Win32_Security",
     "Win32_Security_Credentials",
     "Win32_System_Threading",

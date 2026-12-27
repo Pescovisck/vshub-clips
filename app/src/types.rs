@@ -164,6 +164,8 @@ pub enum Signal {
     /// name for it (event modes too: "JINGLE BLAST"). Weaker than `Mode`:
     /// it only names a game no other screen named.
     ModeHeading { t: i64, name: String },
+    /// The mode on the button to play again, after a match.
+    ModeAgain { t: i64, name: String },
     Elim { t: i64, victim: Option<String>, source: Source, confidence: f32 },
     Death { t: i64, killer: Option<String>, source: Source, confidence: f32 },
     /// `spectating`: read while you were dead, so it may be a teammate's.
@@ -228,6 +230,7 @@ impl Signal {
             | Signal::RoundBanner { t, .. }
             | Signal::Mode { t, .. }
             | Signal::ModeHeading { t, .. }
+            | Signal::ModeAgain { t, .. }
             | Signal::Elim { t, .. }
             | Signal::Death { t, .. }
             | Signal::Assist { t, .. }

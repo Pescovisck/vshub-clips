@@ -1,4 +1,4 @@
-//! Experimental "Hardware" capture engine: an `IMFSinkWriter` writing H.264 +
+//! "Hardware" capture engine: an `IMFSinkWriter` writing H.264 or AV1 with
 //! AAC to MP4, sharing the capture's D3D11 device through an
 //! `IMFDXGIDeviceManager`.
 //!
@@ -15,7 +15,8 @@
 //! drops its last reference to a sample, its allocator callback marks the slot
 //! free. Nothing relies on a timed grace period.
 //!
-//! Anything that fails here makes capture fall back to the Standard engine.
+//! Anything that fails here makes capture fall back: from AV1 to H.264, and
+//! from that to the Standard engine.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -51,6 +52,7 @@ struct Writer {
     audio: Option<u32>,
     _mgr: IMFDXGIDeviceManager,
     path: PathBuf,
+    av1: bool,
     /// The encoder's sequence header (Annex B SPS/PPS) at BeginWriting,
     /// which the MP4 sink writes into avcC.
     header: Option<Vec<u8>>,
@@ -218,7 +220,7 @@ unsafe fn describe_chain(w: &IMFSinkWriter, stream: u32, header: Option<&[u8]>) 
     }
 }
 
-/// The H.264 encoder the sink writer put in front of `stream`.
+/// The encoder the sink writer put in front of `stream`.
 unsafe fn encoder_of(w: &IMFSinkWriter, stream: u32) -> Option<IMFTransform> {
     unsafe {
         let ex = w.cast::<IMFSinkWriterEx>().ok()?;
@@ -270,14 +272,21 @@ unsafe fn audio_type(subtype: &GUID, bytes_per_sec: u32) -> Result<IMFMediaType>
 impl HwEncoder {
     pub fn new(path: &Path, cfg: EncoderConfig, device: &ID3D11Device) -> Result<Self> {
         mf_start()?;
-        // Test hook for the fallback path: FR_HW_FORCE_FAIL=create|write.
+        // Test hook for the fallback path: FR_HW_FORCE_FAIL=create|write, or
+        // av1-create|av1-write to fail in AV1 only.
         let force = std::env::var("FR_HW_FORCE_FAIL").unwrap_or_default();
+        let force = match force.strip_prefix("av1-") {
+            Some(f) => if cfg.av1 { f } else { "" },
+            None => &force,
+        };
         if force == "create" {
             return Err(anyhow!("forced failure (FR_HW_FORCE_FAIL=create)"));
         }
         let fail_after = if force == "write" { Some(90u64) } else { None };
         let gop = (cfg.fps * 2).max(1);
-        let tuning = HwTuning::with_overrides(vendor_of(device), &std::env::var("FR_HW_TUNING").unwrap_or_default());
+        let mut tuning = HwTuning::with_overrides(vendor_of(device), &std::env::var("FR_HW_TUNING").unwrap_or_default());
+        // Watching the output is about H.264's parameter sets.
+        tuning.tap &= !cfg.av1;
         let writer = unsafe {
             // MF's workers use the device's immediate context alongside capture.
             if let Ok(mt) = device.GetImmediateContext().and_then(|c| c.cast::<ID3D11Multithread>()) {
@@ -303,10 +312,13 @@ impl HwEncoder {
                 std::fs::create_dir_all(dir)?;
             }
             let abs = std::path::absolute(path)?;
-            let out = video_type(&MFVideoFormat_H264, cfg.out_width, cfg.out_height, cfg.fps)?;
+            let codec = if cfg.av1 { MFVideoFormat_AV1 } else { MFVideoFormat_H264 };
+            let out = video_type(&codec, cfg.out_width, cfg.out_height, cfg.fps)?;
             out.SetUINT32(&MF_MT_AVG_BITRATE, cfg.bitrate)?;
-            let profile = if tuning.baseline { eAVEncH264VProfile_Base } else { eAVEncH264VProfile_Main };
-            out.SetUINT32(&MF_MT_MPEG2_PROFILE, profile.0 as u32)?;
+            if !cfg.av1 {
+                let profile = if tuning.baseline { eAVEncH264VProfile_Base } else { eAVEncH264VProfile_Main };
+                out.SetUINT32(&MF_MT_MPEG2_PROFILE, profile.0 as u32)?;
+            }
             out.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, gop)?;
             let aout = if cfg.audio {
                 let a = audio_type(&MFAudioFormat_AAC, 20_000)?;
@@ -325,7 +337,7 @@ impl HwEncoder {
             } else {
                 (MFCreateSinkWriterFromURL(&HSTRING::from(abs.as_os_str()), None, &attrs).context("MFCreateSinkWriterFromURL")?, None)
             };
-            let video = if tuning.tap { 0 } else { w.AddStream(&out).context("AddStream(h264)")? };
+            let video = if tuning.tap { 0 } else { w.AddStream(&out).context(if cfg.av1 { "AddStream(av1)" } else { "AddStream(h264)" })? };
             let vin = video_type(&MFVideoFormat_ARGB32, cfg.src_width, cfg.src_height, cfg.fps)?;
             // Hand the encoder its settings before the input type locks it in.
             let enc_attrs = {
@@ -367,10 +379,11 @@ impl HwEncoder {
             let header = encoder_header(&w, video);
             // Once per run: what Windows built, for diagnosing footage that
             // doesn't play on some graphics cards (issues #1, #2).
-            static LOGGED: AtomicBool = AtomicBool::new(false);
-            if !LOGGED.swap(true, Ordering::Relaxed) {
+            static LOGGED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+            if !LOGGED[cfg.av1 as usize].swap(true, Ordering::Relaxed) {
                 log::info!(
-                    "hardware encoder: {}x{} -> {}x{} @{} fps, {} bps, {}; {}",
+                    "hardware encoder: {}, {}x{} -> {}x{} @{} fps, {} bps, {}; {}",
+                    if cfg.av1 { "AV1" } else { "H.264" },
                     cfg.src_width,
                     cfg.src_height,
                     cfg.out_width,
@@ -381,7 +394,7 @@ impl HwEncoder {
                     describe_chain(&w, video, header.as_deref())
                 );
             }
-            Writer { w, video, audio, _mgr: mgr, path: abs, header, tapped }
+            Writer { w, video, audio, _mgr: mgr, path: abs, av1: cfg.av1, header, tapped }
         };
 
         let (tx, rx) = unbounded::<Msg>();
@@ -521,10 +534,17 @@ fn run_writer(
         }
         return Err(e);
     }
+    // Made ahead of time and not needed: there's nothing to finish.
+    if consumed.load(Ordering::Relaxed) == 0 {
+        return Ok(());
+    }
     // The encoder's header now it has encoded: it may differ from the one the
     // MP4 sink took at BeginWriting.
     let late = unsafe { encoder_header(&wr.w, wr.video) };
     unsafe { wr.w.Finalize().context("Finalize")? };
+    if wr.av1 {
+        return Ok(());
+    }
     let tapped = wr.tapped.as_ref().map(|t| t.lock().clone());
     let mut headers: Vec<(&str, &[u8])> = Vec::new();
     if let Some(h) = &wr.header {

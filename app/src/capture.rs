@@ -47,6 +47,8 @@ pub struct RecordConfig {
     pub chunk_seconds: u32,
     pub chunks_dir: PathBuf,
     pub engine: CaptureEngine,
+    /// AV1 where it works, with the Hardware engine.
+    pub av1: bool,
 }
 
 /// Per-frame cost counters for the recording path, reset at each chunk.
@@ -143,6 +145,9 @@ impl Enc {
     pub fn is_hw(&self) -> bool {
         matches!(self, Enc::Hw(_))
     }
+    fn is_av1(&self) -> bool {
+        self.is_hw() && self.cfg().av1
+    }
     pub fn name(&self) -> &'static str {
         if self.is_hw() { "hardware" } else { "standard" }
     }
@@ -233,6 +238,9 @@ pub struct Shared {
     pub hw_key: Mutex<Option<String>>,
     /// A Hardware chunk has been decoded and looked at this run.
     pub hw_checked: AtomicBool,
+    /// The same two for AV1; Hardware goes on in H.264.
+    pub av1_disabled: AtomicBool,
+    pub av1_checked: AtomicBool,
 }
 
 impl Shared {
@@ -255,6 +263,8 @@ impl Shared {
             hw_disabled: AtomicBool::new(false),
             hw_key: Mutex::new(None),
             hw_checked: AtomicBool::new(false),
+            av1_disabled: AtomicBool::new(false),
+            av1_checked: AtomicBool::new(false),
         }
     }
 
@@ -339,12 +349,30 @@ pub fn disable_hw(shared: &Shared, why: &str) {
     }
 }
 
+fn wants_av1(shared: &Shared, cfg: &RecordConfig) -> bool {
+    cfg.av1 && wants_hw(shared, cfg) && !shared.av1_disabled.load(Ordering::Relaxed)
+}
+
+/// Goes on in H.264 for this run, telling the user why.
+fn disable_av1(shared: &Shared, why: &str) {
+    if !shared.av1_disabled.swap(true, Ordering::Relaxed) {
+        log::warn!("AV1 disabled, recording H.264: {why}");
+        let _ = shared.events.send(CaptureEvent::Error(format!("Recording in AV1 didn't work, using H.264: {why}")));
+    }
+}
+
+/// Turns off what failed: AV1 when it was that, else the Hardware engine.
+fn give_up(shared: &Shared, av1: bool, why: &str) {
+    if av1 { disable_av1(shared, why) } else { disable_hw(shared, why) }
+}
+
 // ---------------------------------------------------------------- hardware footage check
 // Some graphics cards' encoders write files that never play (issue #1: green
 // or undecodable video on an AMD RX 7900 XTX) without reporting any error.
 // The first Hardware chunk of each run is decoded and looked at; if it's
 // unplayable, that card and driver are remembered and Standard is used until
-// the driver changes or Hardware is chosen again.
+// the driver changes or Hardware is chosen again. AV1 is checked and
+// remembered apart, with Hardware's H.264 used instead.
 
 /// Identifies the graphics card and driver version.
 fn adapter_key(device: &ID3D11Device) -> String {
@@ -370,8 +398,8 @@ fn driver_version(v: u64) -> String {
     format!("{}.{}.{}.{}", v >> 48, (v >> 32) & 0xffff, (v >> 16) & 0xffff, v & 0xffff)
 }
 
-fn hw_marker_path() -> PathBuf {
-    crate::settings::config_dir().join("hardware_unplayable.txt")
+fn hw_marker_path(av1: bool) -> PathBuf {
+    crate::settings::config_dir().join(if av1 { "av1_unplayable.txt" } else { "hardware_unplayable.txt" })
 }
 
 /// The card and driver in `key` wrote unplayable Hardware footage before.
@@ -390,12 +418,19 @@ pub fn mark_hw_bad_in(marker: &std::path::Path, key: &str, why: &str) {
 
 /// Choosing an engine again gives Hardware a fresh try.
 pub fn forget_hw_bad() {
-    let _ = std::fs::remove_file(hw_marker_path());
+    let _ = std::fs::remove_file(hw_marker_path(false));
 }
 
-/// After a Hardware chunk is written: on the run's first, decode it and look.
-fn check_hw_chunk(shared: &Shared, path: &std::path::Path) {
-    if shared.hw_checked.swap(true, Ordering::Relaxed) {
+/// Turning AV1 on again gives it a fresh try too.
+pub fn forget_av1_bad() {
+    let _ = std::fs::remove_file(hw_marker_path(true));
+}
+
+/// After a Hardware chunk is written: on the run's first in H.264 or AV1,
+/// decode it and look.
+fn check_hw_chunk(shared: &Shared, path: &std::path::Path, av1: bool) {
+    let checked = if av1 { &shared.av1_checked } else { &shared.hw_checked };
+    if checked.swap(true, Ordering::Relaxed) {
         return;
     }
     let info = crate::mp4info::inspect(path);
@@ -404,8 +439,8 @@ fn check_hw_chunk(shared: &Shared, path: &std::path::Path) {
         Err(why) => {
             let key = shared.hw_key.lock().clone().unwrap_or_default();
             log::error!("hardware footage from {key} doesn't play back: {why}; file: {}", info.summary());
-            mark_hw_bad_in(&hw_marker_path(), &key, &why);
-            disable_hw(shared, &format!("its footage doesn't play back on this graphics card ({why})"));
+            mark_hw_bad_in(&hw_marker_path(av1), &key, &why);
+            give_up(shared, av1, &format!("its footage doesn't play back on this graphics card ({why})"));
             // The chunk being written now is from the same encoder: cut it.
             shared.cut_request.store(true, Ordering::Relaxed);
         }
@@ -414,7 +449,7 @@ fn check_hw_chunk(shared: &Shared, path: &std::path::Path) {
 
 fn make_encoder(shared: &Shared, device: &SendDevice, cfg: &RecordConfig, w: u32, h: u32) -> anyhow::Result<(Enc, String)> {
     let (ow, oh) = out_size(w, h, cfg.preset.height);
-    let ecfg = EncoderConfig { src_width: w, src_height: h, out_width: ow, out_height: oh, fps: cfg.preset.fps, bitrate: cfg.preset.bitrate, audio: cfg.audio };
+    let ecfg = EncoderConfig { src_width: w, src_height: h, out_width: ow, out_height: oh, fps: cfg.preset.fps, bitrate: cfg.preset.bitrate, audio: cfg.audio, av1: false };
     let key = shared
         .hw_key
         .lock()
@@ -425,19 +460,30 @@ fn make_encoder(shared: &Shared, device: &SendDevice, cfg: &RecordConfig, w: u32
         })
         .clone();
     if wants_hw(shared, cfg) {
-        if hw_known_bad_in(&hw_marker_path(), &key) {
+        if hw_known_bad_in(&hw_marker_path(false), &key) {
             log::warn!("hardware capture engine skipped: its footage didn't play back on {key}");
             shared.hw_disabled.store(true, Ordering::Relaxed);
         }
     }
-    if wants_hw(shared, cfg) {
+    if wants_av1(shared, cfg) {
+        if hw_known_bad_in(&hw_marker_path(true), &key) {
+            log::warn!("AV1 skipped: its footage didn't play back on {key}");
+            shared.av1_disabled.store(true, Ordering::Relaxed);
+        } else if !crate::av1::can_decode() {
+            disable_av1(shared, "Windows' AV1 decoder isn't installed");
+        }
+    }
+    for av1 in [true, false] {
+        if !(if av1 { wants_av1(shared, cfg) } else { wants_hw(shared, cfg) }) {
+            continue;
+        }
         let name = chunk_name();
         let path = cfg.chunks_dir.join(&name);
-        match HwEncoder::new(&path, ecfg, &device.0) {
+        match HwEncoder::new(&path, EncoderConfig { bitrate: cfg.preset.bitrate_in(av1), av1, ..ecfg }, &device.0) {
             Ok(enc) => return Ok((Enc::Hw(enc), name)),
             Err(e) => {
                 let _ = std::fs::remove_file(&path);
-                disable_hw(shared, &format!("{e:#}"));
+                give_up(shared, av1, &format!("{e:#}"));
             }
         }
     }
@@ -446,7 +492,25 @@ fn make_encoder(shared: &Shared, device: &SendDevice, cfg: &RecordConfig, w: u32
     Ok((Enc::Std(enc), name))
 }
 
+/// Ends an encoder that got no footage, and deletes its file.
+fn discard(enc: Enc, path: &std::path::Path) {
+    let _ = enc.finish();
+    let _ = std::fs::remove_file(path);
+}
+
 impl Capture {
+    /// The next chunk's encoder won't be used after all: without this it
+    /// leaves an empty file.
+    fn drop_prepared(&mut self) {
+        let Some(rx) = self.prepared.take() else { return };
+        let dir = self.shared.config.lock().chunks_dir.clone();
+        std::thread::spawn(move || {
+            if let Ok(Ok((enc, file))) = rx.recv() {
+                discard(enc, &dir.join(file));
+            }
+        });
+    }
+
     /// A frame had to be dropped: send the previous frame again in its place.
     /// The MP4 is written at a constant frame rate, so skipping a frame would
     /// shorten the chunk and drift the footage against the timeline.
@@ -537,15 +601,15 @@ impl Capture {
             log::info!("chunk {}: {} frames encoded, {} dropped so far this run; perf {}", a.file, frames, self.shared.frames_dropped.load(Ordering::Relaxed), perf.line());
             *self.shared.last_perf.lock() = Some(perf);
             self.shared.recording.store(false, Ordering::Relaxed);
-            let was_hw = a.enc.is_hw();
+            let (was_hw, av1) = (a.enc.is_hw(), a.enc.is_av1());
             let shared = self.shared.clone();
             std::thread::spawn(move || {
                 let r = a.enc.finish();
                 if was_hw && let Err(e) = &r {
-                    disable_hw(&shared, &format!("finalising chunk: {e:#}"));
+                    give_up(&shared, av1, &format!("finalising chunk: {e:#}"));
                 }
                 if was_hw && r.is_ok() && frames > 1 {
-                    check_hw_chunk(&shared, &path);
+                    check_hw_chunk(&shared, &path, av1);
                 }
                 match r {
                     Ok(()) if frames > 1 => {
@@ -685,6 +749,7 @@ impl GraphicsCaptureApiHandler for Capture {
 
     fn on_closed(&mut self) -> Result<(), Self::Error> {
         self.finish_active();
+        self.drop_prepared();
         let _ = self.shared.events.send(CaptureEvent::Closed);
         Ok(())
     }
@@ -698,7 +763,7 @@ impl Capture {
             if self.active.is_some() {
                 self.finish_active();
             }
-            self.prepared = None;
+            self.drop_prepared();
             while self.shared.audio_rx.try_recv().is_ok() {}
             return Ok(false);
         }
@@ -717,17 +782,18 @@ impl Capture {
             let too_long = ts - a.t0 >= cfg.chunk_seconds as i64 * 10_000_000;
             let ec = a.enc.cfg();
             let resized = ec.src_width != w || ec.src_height != h;
-            let settings_changed = ec.fps != cfg.preset.fps || ec.bitrate != cfg.preset.bitrate || ec.audio != cfg.audio;
-            if too_long || resized || cut || settings_changed || a.enc.failed() {
-                if a.enc.failed() {
+            let codec_changed = a.enc.is_hw() && ec.av1 != wants_av1(&self.shared, &cfg);
+            let settings_changed = ec.fps != cfg.preset.fps || ec.bitrate != cfg.preset.bitrate_in(ec.av1) || ec.audio != cfg.audio || codec_changed;
+            let a_failed = a.enc.failed();
+            if too_long || resized || cut || settings_changed || a_failed {
+                if a_failed {
                     if let Enc::Hw(e) = &a.enc {
-                        disable_hw(&self.shared, &format!("failed mid-chunk: {}", e.fail_reason().unwrap_or_default()));
+                        give_up(&self.shared, e.cfg.av1, &format!("failed mid-chunk: {}", e.fail_reason().unwrap_or_default()));
                     }
                     let _ = self.shared.events.send(CaptureEvent::Error("encoder failed; restarting chunk".into()));
-                    self.prepared = None;
                 }
-                if resized || settings_changed {
-                    self.prepared = None;
+                if a_failed || resized || settings_changed {
+                    self.drop_prepared();
                 }
                 self.finish_active();
             } else if self.prepared.is_none() && ts - a.t0 >= (cfg.chunk_seconds as i64 - 6) * 10_000_000 {
@@ -748,17 +814,14 @@ impl Capture {
             if now < self.fail_backoff_until {
                 return Ok(false);
             }
-            // A prepared encoder of the wrong engine (setting changed, or the
-            // Hardware engine was disabled meanwhile) is discarded.
-            let want_hw = wants_hw(&self.shared, &cfg);
+            // A prepared encoder of the wrong kind (setting changed, or AV1 or
+            // the Hardware engine was disabled meanwhile) is discarded.
+            let want = (wants_hw(&self.shared, &cfg), wants_av1(&self.shared, &cfg));
             let dev = SendDevice(self.device.clone());
             let made = match self.prepared.take().and_then(|rx| rx.try_recv().ok()) {
-                Some(Ok((enc, file))) if enc.is_hw() != want_hw => {
+                Some(Ok((enc, file))) if (enc.is_hw(), enc.is_av1()) != want => {
                     let path = cfg.chunks_dir.join(&file);
-                    std::thread::spawn(move || {
-                        let _ = enc.finish();
-                        let _ = std::fs::remove_file(path);
-                    });
+                    std::thread::spawn(move || discard(enc, &path));
                     make_encoder(&self.shared, &dev, &cfg, w, h)
                 }
                 Some(r) => r,
@@ -766,7 +829,7 @@ impl Capture {
             };
             match made {
                 Ok((enc, file)) => {
-                    log::info!("chunk {file}: {} engine", enc.name());
+                    log::info!("chunk {file}: {} engine, {}", enc.name(), if enc.is_av1() { "AV1" } else { "H.264" });
                     *self.shared.active_engine.lock() = enc.name().to_string();
                     self.shared.stats.reset();
                     let _ = self.shared.events.send(CaptureEvent::ChunkStarted { file: file.clone(), start_ms: clock::qpc_to_epoch_ms(ts) });
@@ -838,6 +901,7 @@ unsafe impl Send for Capture {}
 impl Drop for Capture {
     fn drop(&mut self) {
         self.finish_active();
+        self.drop_prepared();
     }
 }
 

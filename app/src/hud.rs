@@ -162,7 +162,12 @@ impl HudProfile {
         Self::compile(def)
     }
 
-    pub fn compile(def: ProfileDef) -> Result<Self> {
+    pub fn compile(mut def: ProfileDef) -> Result<Self> {
+        for (map, seen) in crate::modes::EVENT_MAPS {
+            if seen && !def.rules.maps.iter().any(|m| m == map) {
+                def.rules.maps.push(map.into());
+            }
+        }
         let r = &def.rules;
         Ok(Self {
             elim_popup: res(&r.elim_popup)?,

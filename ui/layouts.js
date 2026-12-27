@@ -20,7 +20,7 @@ const HUD_PARTS = {
 // How a mode lays its display out: "sides" is one team against another, with
 // a bar at the top in place of scores and clock; "four" has four teams' scores.
 function hudOf(mode) {
-  if (["Point Break", "Power Shift", "Team Deathmatch", "Terminal Attack", "Head 2 Head"].includes(mode)) return "sides";
+  if (state.game?.sides.includes(mode)) return "sides";
   return ["Ranked", "Cashout", "Cashout (Bots)", "World Tour"].includes(mode) ? "four" : "three";
 }
 const hudHas = (hud, id) => (hud === "sides" ? id !== "score" && id !== "timer" : id !== "bar");

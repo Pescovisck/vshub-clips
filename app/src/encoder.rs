@@ -62,6 +62,8 @@ pub struct EncoderConfig {
     pub fps: u32,
     pub bitrate: u32,
     pub audio: bool,
+    /// AV1 instead of H.264 (Hardware engine only).
+    pub av1: bool,
 }
 
 pub struct ChunkEncoder {

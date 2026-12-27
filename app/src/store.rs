@@ -170,6 +170,9 @@ pub struct SessionSummary {
     /// Your build, teammates and opponents.
     #[serde(default, skip_deserializing)]
     pub company: Company,
+    /// It was read from a video that's not this app's recording.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub video: Option<crate::import::FromVideo>,
 }
 
 /// A moment, with the footage file and the time in it that show its peak.
@@ -366,33 +369,49 @@ impl Store {
     }
 
     pub fn summaries(&self) -> Vec<SessionSummary> {
-        let all = self.list_sessions();
-        let mut companies: Vec<Company> = all.iter().map(company).collect();
+        self.summaries_with(Vec::new())
+    }
+
+    /// The same with matches from elsewhere among them.
+    pub fn summaries_with(&self, more: Vec<SessionSummary>) -> Vec<SessionSummary> {
+        let mut all: Vec<SessionSummary> = self.list_sessions().iter().map(|s| self.summary(s)).chain(more).collect();
+        let mut companies: Vec<Company> = all.iter_mut().map(|s| std::mem::take(&mut s.company)).collect();
         one_spelling(&mut companies);
-        all.into_iter()
-            .zip(companies)
-            .map(|(s, company)| {
-                let footage_bytes = s.chunks.iter().filter_map(|c| fs::metadata(self.chunk_path(&c.file)).ok()).map(|m| m.len()).sum();
-                let moments = self.moments(&s);
-                SessionSummary {
-                    moments,
-                    company,
-                    id: s.id,
-                    started_ms: s.started_ms,
-                    ended_ms: s.ended_ms,
-                    mode: s.mode,
-                    map: s.map,
-                    tournament: s.tournament,
-                    private: s.private,
-                    result: s.result,
-                    matches: s.matches.len(),
-                    totals: s.totals,
-                    footage_deleted: s.footage_deleted,
-                    footage_bytes,
-                    ranked: s.ranked,
-                }
-            })
-            .collect()
+        all.iter_mut().zip(companies).for_each(|(s, c)| s.company = c);
+        all.sort_by_key(|s| std::cmp::Reverse(s.started_ms));
+        all
+    }
+
+    pub fn summary(&self, s: &Session) -> SessionSummary {
+        SessionSummary {
+            moments: self.moments(s),
+            company: company(s),
+            id: s.id.clone(),
+            started_ms: s.started_ms,
+            ended_ms: s.ended_ms,
+            mode: s.mode.clone(),
+            map: s.map.clone(),
+            tournament: s.tournament,
+            private: s.private,
+            result: s.result,
+            matches: s.matches.len(),
+            totals: s.totals.clone(),
+            footage_deleted: s.footage_deleted,
+            footage_bytes: s.chunks.iter().filter_map(|c| fs::metadata(self.chunk_path(&c.file)).ok()).map(|m| m.len()).sum(),
+            ranked: s.ranked.clone(),
+            video: None,
+        }
+    }
+
+    /// When each finished match was, without reading the rest of it.
+    pub fn spans(&self) -> Vec<(i64, i64)> {
+        #[derive(serde::Deserialize)]
+        struct Times {
+            started_ms: i64,
+            ended_ms: Option<i64>,
+        }
+        let files = fs::read_dir(self.sessions_dir()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json"));
+        files.filter_map(|p| serde_json::from_slice::<Times>(&fs::read(p).ok()?).ok()).filter_map(|t| Some((t.started_ms, t.ended_ms?))).collect()
     }
 
     /// Attach every registered chunk overlapping the session's footage window.

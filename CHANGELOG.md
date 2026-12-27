@@ -5,6 +5,77 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.19.1 (2026-12-27)
+
+Everything since 0.15.2:
+
+- Import your videos: add a folder of THE FINALS videos from any recorder and watch the app sort them.
+  Full matches go into Matches and Stats, marked "From a video", and clips go to Highlights. If one is in
+  the wrong place, move it with one click. Your videos are only read, never changed.
+- If the app couldn't read a match's mode, map or how it ended, it asks you. You can correct all of that
+  on the import page and on the match's own page.
+- While videos are imported, a bar on every page shows how far it is and how long it still takes.
+- Choose how much of your PC importing uses: Light, Balanced or Fast. You can change it at any time.
+- Your elims are counted better in videos. With a fast graphics card, the kill feed is read on it, for
+  which the app downloads about 16 MB once. Videos you already added are read once more.
+- If you played under another name in some videos, the app notices and asks if it was you.
+- Limited-time and past modes, such as Heavy Hitters, Blast Off, Bank It and Terminal Attack, in a group
+  of their own.
+- Smaller recordings: with a graphics card that can record in AV1, matches take about 30% less space.
+  It's off until you turn it on in Settings, under Recording. What you save or share from them is H.264,
+  so it plays anywhere.
+- Drag the window from anywhere on the top bar.
+
+## 0.19.0 (2026-12-27)
+
+- Importing videos tells how long it still takes, from how fast it's going on your PC.
+- Choose how much of your PC importing uses: Light, Balanced or Fast. It starts at Balanced, and you can
+  change it while videos are being read, on the import page, on the bar and in Settings. It needs less
+  memory too.
+- A match from a video can be corrected on its own page: its mode, its map, how it ended, or that it's
+  only a clip. It's the same as on the import page.
+- Limited-time and past modes: Heavy Hitters, Blast Off, Bank It, Bunny Bash, Close Quarters, Dragon's
+  Claim, Ghoul Rush, Head 2 Head, Heaven or Else, Jingle Blast, Orbital Hitters, Smoking Guns, Snowball
+  Blitz, Solo Bank It, Steal the Spotlight, Super Cashball and Terminal Attack. They have a group of their
+  own in the list, and their arenas are in the list of maps.
+- Advertising boards behind the kill feed no longer count as someone eliminating you.
+
+## 0.18.0 (2026-12-27)
+
+- Smaller recordings: with a graphics card that can record in AV1, matches take about 30% less space and
+  look about the same. Turn it on in Settings, under Recording. It's off until you do. If it doesn't work
+  on your PC, recording goes on in H.264.
+- Whole matches and clips you save from AV1 recordings are converted to H.264, so they play anywhere. That
+  also goes for videos from other recorders that aren't H.264.
+- While your videos are imported, a bar on every page shows how far it is. Click it to watch them being
+  sorted, or pause it there. When it's done it says how many matches and clips there were, and if any need
+  an answer from you.
+- Recording no longer leaves an empty file behind when a match ends just before the next part starts.
+- "Import videos" is on Highlights too, and opens the same page as on Matches.
+
+## 0.17.0 (2026-12-27)
+
+- Your elims are counted better in videos: a name that was only read in part no longer counts an elim
+  twice, and what happened before a clip starts isn't counted in it.
+- With a fast graphics card, the kill feed in your videos is read on it. It finds faint names that
+  Windows' text reader misses. The app downloads what it needs for that once, about 16 MB, and reads
+  the videos you already added again. Without such a card everything works as before.
+- If you played under another name in some videos, the app notices and asks if it was you.
+
+## 0.16.0 (2026-12-27)
+
+- Import your videos: a page that shows videos from any recorder being read and sorted into full matches
+  and clips. Each match says what it was known by. If one is in the wrong place, move it with one click.
+- Full matches from your videos are in Matches and Stats now, on the day they were recorded and marked
+  "From a video". Clips only go to Highlights.
+- See all your matches, only the ones this app recorded, or only the ones from your videos, in both
+  Matches and Stats.
+- If the app couldn't read a match's mode, map or how it ended, it asks you. A match with no known end
+  stays out of your stats until you answer. You can correct the others too.
+- A match that's in two videos, or that this app recorded as well, counts once.
+- Matches from another year show the year.
+- Drag the window from anywhere on the top bar, tabs and logo included. A click on a tab still opens it.
+
 ## 0.15.2 (2026-12-27)
 
 - Old recordings: add a folder of THE FINALS videos on Highlights, from any recorder, and the app

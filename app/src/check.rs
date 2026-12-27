@@ -197,7 +197,11 @@ fn run(settings: &Settings, hwnd: isize, on_game: bool, dir: &Path, progress: &M
     let mut picture = judge_picture(&take);
     // Hardware footage that doesn't play is remembered, and Standard used from
     // then on: that's how matches will be recorded, so that's what to test.
-    if picture.code == "unplayable" && settings.capture_engine == crate::settings::CaptureEngine::Hardware && !stop.load(Ordering::Relaxed) {
+    // The same goes for AV1, with Hardware's own H.264 before Standard.
+    for _ in 0..1 + settings.av1 as usize {
+        if picture.code != "unplayable" || settings.capture_engine != crate::settings::CaptureEngine::Hardware || stop.load(Ordering::Relaxed) {
+            break;
+        }
         progress.lock().step = Step::Recording;
         take = record(settings, h, dir, progress, stop);
         progress.lock().step = Step::Looking;
@@ -222,7 +226,7 @@ fn record(settings: &Settings, hwnd: HWND, dir: &Path, progress: &Mutex<Progress
     let (audio_tx, audio_rx) = bounded::<AudioPacket>(2_000);
     let (ev_tx, ev_rx) = unbounded::<CaptureEvent>();
     let shared = Arc::new(Shared::new(
-        RecordConfig { preset: settings.quality.preset(), audio: settings.record_audio, chunk_seconds: 600, chunks_dir: dir.to_path_buf(), engine: settings.capture_engine },
+        RecordConfig { preset: settings.quality.preset(), audio: settings.record_audio, chunk_seconds: 600, chunks_dir: dir.to_path_buf(), engine: settings.capture_engine, av1: settings.av1 },
         ocr_tx,
         audio_rx,
         ev_tx,

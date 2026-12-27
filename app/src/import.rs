@@ -1,29 +1,37 @@
 //! Old recordings: folders of videos made before this app, by any recorder.
 //! They are read in the background like a match being played, and what is found
 //! in them goes to `<recordings>\imported`. The videos themselves stay where
-//! they are: nothing here writes to, moves or deletes one.
+//! they are: nothing here writes to, moves or deletes one. Full matches go with
+//! your own matches, clips are only for highlights (see `bucket`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
-use parking_lot::{Condvar, Mutex};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
+use crate::bucket::{self, Bucket, Said, Sign};
+use crate::crew::{Costs, Crew, Kind, Work};
 use crate::highlights;
 use crate::hud::HudProfile;
+use crate::netread::NetReader;
 use crate::oldfeed::{self, Feed};
+use crate::othername;
 use crate::ownrows;
 use crate::session::{ChunkRef, Event, EventKind, EventStatus, Match, Session};
-use crate::store::{self, SavedMoment, Store};
+use crate::store::{self, SavedMoment, SessionSummary, Store};
 use crate::types::{Observation, Source};
 use crate::vod::{self, Analysis};
 
 /// Raised when more can be made of what was read: quick, the videos aren't
 /// gone through again.
-const VERSION: u32 = 2;
+const VERSION: u32 = 4;
 /// Raised when the videos have to be read again.
 const READS: u32 = 1;
+/// Raised when the graphics card reads better than it did: the videos are read
+/// again on PCs that have a fast one.
+const CARD: u32 = 1;
 /// A video up to this long was cut around something: it is one moment. Even
 /// a match joined just before its end takes longer.
 pub const CLIP_MS: i64 = 180_000;
@@ -69,20 +77,45 @@ pub struct Video {
     /// `READS` of what's kept in `reads`; 0: nothing is.
     #[serde(default)]
     pub reads: u32,
+    /// `CARD` when the graphics card read it; 0: Windows did.
+    #[serde(default)]
+    pub card: u32,
+    /// The name it seems to have been played under, when it's an unknown one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fixes: Vec<Fix>,
+    /// Where the player put it, if not where it was sorted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<Bucket>,
+    /// What the player said about its matches, by report.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub said: BTreeMap<String, Said>,
     /// The reports of what's in it.
     #[serde(default)]
     pub reports: Vec<String>,
 }
 
-/// What the player said about an elim.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// What the player said about an elim, or another event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fix {
     /// Into the video.
     pub at_ms: i64,
     /// There is one here, or there isn't.
     pub real: bool,
+    #[serde(default = "an_elim", skip_serializing_if = "is_elim")]
+    pub kind: EventKind,
+    /// The other player.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub who: Option<String>,
+}
+
+fn an_elim() -> EventKind {
+    EventKind::Elim
+}
+
+fn is_elim(k: &EventKind) -> bool {
+    *k == EventKind::Elim
 }
 
 /// Everything read in a video, kept so it's only gone through once.
@@ -96,6 +129,24 @@ struct Kept {
 impl Video {
     fn is_clip(&self) -> bool {
         self.length_ms <= CLIP_MS
+    }
+    fn kind(&self) -> Kind {
+        if self.is_clip() { Kind::Clip } else { Kind::Match }
+    }
+    /// The videos that were read once are only gone through.
+    fn work(&self, left_ms: i64, readers: usize) -> Work {
+        const AGAIN_MS: i64 = 1_000;
+        if self.reads == READS { Work { kind: None, ms: AGAIN_MS, readers: 1 } } else { Work { kind: Some(self.kind()), ms: left_ms, readers } }
+    }
+    fn turn(&self) -> (bool, i64, i64) {
+        (self.reads != READS, self.length_ms, self.at_ms)
+    }
+    /// How many readers it can use.
+    fn readers(&self) -> usize {
+        if self.is_clip() || self.reads == READS { 1 } else { ((self.length_ms / vod::PART_MS) as usize).clamp(1, PARTS) }
+    }
+    fn name(&self) -> String {
+        self.path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
     fn chunk(&self) -> ChunkRef {
         // Joined to any folder, a whole path stays what it is.
@@ -111,6 +162,15 @@ struct List {
     /// Other names the player had in the game.
     #[serde(default)]
     names: Vec<String>,
+    /// Names the player said aren't theirs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    not_names: Vec<String>,
+    /// The `CARD` this PC's graphics card was last tried with.
+    #[serde(default)]
+    card: u32,
+    /// How fast videos were read before.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    costs: Costs,
     videos: Vec<Video>,
 }
 
@@ -123,6 +183,41 @@ pub struct Found {
     pub map: Option<String>,
     pub moments: Vec<SavedMoment>,
     pub elims: Vec<Elim>,
+    /// It's one of your matches, not only highlights.
+    pub is_match: bool,
+    /// It's already there: recorded by this app too, or in another video.
+    pub twin: Option<Twin>,
+    /// How it went. `video` says what of it counts.
+    pub summary: SessionSummary,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Twin {
+    Recorded,
+    Video,
+}
+
+/// Where a match came from, if not from this app's recording.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FromVideo {
+    pub id: String,
+    pub name: String,
+    /// In your win rate, K/D and the rest. Not when the end wasn't seen: then
+    /// it may be part of a match.
+    pub counts: bool,
+    /// What you said about it.
+    pub said: Said,
+}
+
+/// What's in a video, as it's shown.
+#[derive(Clone)]
+struct Made {
+    bucket: Bucket,
+    /// Without the player.
+    sorted: Bucket,
+    signs: Vec<Sign>,
+    found: Vec<Found>,
 }
 
 /// One of your elims, for the player to check.
@@ -141,6 +236,9 @@ pub struct Elim {
 pub struct VideoView {
     pub id: String,
     pub name: String,
+    pub path: PathBuf,
+    /// The folder that was added.
+    pub folder: PathBuf,
     /// The subfolder it's in, or the added folder's own name.
     pub group: String,
     pub at_ms: i64,
@@ -148,6 +246,12 @@ pub struct VideoView {
     pub clip: bool,
     pub state: State,
     pub error: Option<String>,
+    /// Once it was read.
+    pub bucket: Option<Bucket>,
+    /// What it was sorted by.
+    pub signs: Vec<Sign>,
+    /// The player put it there.
+    pub moved: bool,
     pub found: Vec<Found>,
 }
 
@@ -156,6 +260,9 @@ pub struct View {
     pub folders: Vec<PathBuf>,
     pub paused: bool,
     pub names: Vec<String>,
+    /// Names some videos seem to have been played under, for the player to
+    /// say, and in how many.
+    pub maybe: Vec<(String, usize)>,
     pub videos: Vec<VideoView>,
 }
 
@@ -163,13 +270,13 @@ pub struct View {
 struct Inner {
     root: PathBuf,
     list: List,
-    found: HashMap<String, Vec<Found>>,
+    made: HashMap<String, Made>,
     /// Being read now.
     busy: HashSet<String>,
 }
 
 #[derive(Default)]
-pub struct Library(Mutex<Inner>);
+pub struct Library(Mutex<Inner>, pub Crew);
 
 impl Library {
     /// Uses the list kept in this recordings folder.
@@ -182,7 +289,8 @@ impl Library {
                 v.state = State::Waiting;
             }
         }
-        *self.0.lock() = Inner { root, list, found: HashMap::new(), busy: HashSet::new() };
+        self.1.remember(&list.costs);
+        *self.0.lock() = Inner { root, list, made: HashMap::new(), busy: HashSet::new() };
     }
 
     pub fn store(&self) -> Result<Store> {
@@ -194,8 +302,14 @@ impl Library {
         self.0.lock().list.videos.iter().any(|v| v.path == path)
     }
 
+    /// Every video on the list that's still there.
+    pub fn count(&self) -> usize {
+        self.0.lock().list.videos.iter().filter(|v| v.path.exists()).count()
+    }
+
+    /// Those of them that are still to be read.
     pub fn waiting(&self) -> usize {
-        self.0.lock().list.videos.iter().filter(|v| v.state == State::Waiting).count()
+        self.0.lock().list.videos.iter().filter(|v| v.state == State::Waiting && v.path.exists()).count()
     }
 
     pub fn paused(&self) -> bool {
@@ -231,6 +345,18 @@ impl Library {
             }
         }
         i.list.names = new;
+        i.save()
+    }
+
+    /// Whether a name seen in the videos is the player's.
+    pub fn say_name(&self, name: &str, mine: bool) -> Result<()> {
+        if mine {
+            let mut names = self.0.lock().list.names.clone();
+            names.push(name.to_string());
+            return self.set_names(names);
+        }
+        let mut i = self.0.lock();
+        i.list.not_names.push(name.to_string());
         i.save()
     }
 
@@ -286,43 +412,121 @@ impl Library {
         let (gone, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut i.list.videos).into_iter().partition(|v| v.folder == folder);
         i.list.videos = stay;
         for v in &gone {
-            i.found.remove(&v.id);
+            i.made.remove(&v.id);
             let _ = std::fs::remove_file(i.kept(&v.id));
             forget(&store, &v.reports);
         }
         i.save()
     }
 
-    pub fn view(&self) -> Result<View> {
+    /// `recorded`: when this app's own matches were.
+    pub fn view(&self, recorded: &[(i64, i64)]) -> Result<View> {
         let store = self.store()?;
         let mut i = self.0.lock();
-        let Inner { list, found, .. } = &mut *i;
+        i.make(&store, recorded);
+        let Inner { list, made, .. } = &*i;
         let videos = list
             .videos
             .iter()
             .filter(|v| v.path.exists())
             .map(|v| VideoView {
                 id: v.id.clone(),
-                name: v.path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                name: v.name(),
+                path: v.path.clone(),
+                folder: v.folder.clone(),
                 group: group(&v.folder, &v.path),
                 at_ms: v.at_ms,
                 length_ms: v.length_ms,
                 clip: v.is_clip(),
                 state: v.state,
                 error: v.error.clone(),
-                found: found.entry(v.id.clone()).or_insert_with(|| v.reports.iter().filter_map(|id| store.load_session(id).ok()).map(|s| in_report(v, &s)).collect()).clone(),
+                bucket: made.get(&v.id).filter(|_| v.state == State::Done).map(|m| m.bucket),
+                signs: made.get(&v.id).map(|m| m.signs.clone()).unwrap_or_default(),
+                moved: v.moved.is_some(),
+                found: made.get(&v.id).map(|m| m.found.clone()).unwrap_or_default(),
             })
             .collect();
-        Ok(View { folders: list.folders.clone(), paused: list.paused, names: list.names.clone(), videos })
+        Ok(View { folders: list.folders.clone(), paused: list.paused, names: list.names.clone(), maybe: list.maybe(), videos })
+    }
+
+    /// The matches in the videos, once each. They stay when the video is gone:
+    /// what was read in it is kept.
+    pub fn matches(&self, recorded: &[(i64, i64)]) -> Result<Vec<SessionSummary>> {
+        let store = self.store()?;
+        let mut i = self.0.lock();
+        i.make(&store, recorded);
+        let mut out = Vec::new();
+        for v in &i.list.videos {
+            let here = v.path.exists();
+            for f in i.made.get(&v.id).into_iter().flat_map(|m| &m.found).filter(|f| f.is_match && f.twin.is_none()) {
+                let mut s = f.summary.clone();
+                s.footage_deleted = !here;
+                if !here {
+                    s.moments.clear();
+                }
+                out.push(s);
+            }
+        }
+        Ok(out)
+    }
+
+    /// A report with what the player said about it.
+    pub fn session(&self, id: &str) -> Result<Session> {
+        let s = self.store()?.load_session(id)?;
+        let i = self.0.lock();
+        let Some(v) = i.list.videos.iter().find(|v| v.reports.iter().any(|r| r == id)) else { bail!("That video isn't on the list any more.") };
+        Ok(fixed(v, &s))
+    }
+
+    /// Puts a video with the matches or the clips, whatever it was sorted by.
+    pub fn place(&self, id: &str, to: Bucket) -> Result<()> {
+        let mut i = self.0.lock();
+        let sorted = i.made.get(id).map(|m| m.sorted);
+        let Some(v) = i.list.videos.iter_mut().find(|v| v.id == id) else { bail!("That video isn't on the list any more.") };
+        // Back where it was sorted: nothing to remember.
+        v.moved = Some(to).filter(|_| sorted != Some(to));
+        i.made.remove(id);
+        i.save()
+    }
+
+    /// What the player says about a match: its mode, its map or how it ended.
+    /// What's None in it stays as it was.
+    pub fn say(&self, id: &str, said: Said) -> Result<()> {
+        let mut i = self.0.lock();
+        let Some(v) = i.list.videos.iter_mut().find(|v| v.reports.iter().any(|r| r == id)) else { bail!("That video isn't on the list any more.") };
+        let was = v.said.entry(id.to_string()).or_default();
+        was.mode = said.mode.or(was.mode.take());
+        was.map = said.map.or(was.map.take());
+        was.end = said.end.or(was.end);
+        let id = v.id.clone();
+        i.made.remove(&id);
+        i.save()
     }
 
     /// The next one to read, the short ones first. It's not given out again
     /// until it was read.
     pub fn next(&self) -> Option<Video> {
         let mut i = self.0.lock();
-        let v = i.list.videos.iter().filter(|v| v.state == State::Waiting && !i.busy.contains(&v.id) && v.path.exists()).min_by_key(|v| (v.reads != READS, v.length_ms, v.at_ms)).cloned()?;
+        let v = i.list.videos.iter().filter(|v| v.state == State::Waiting && !i.busy.contains(&v.id) && v.path.exists()).min_by_key(|v| v.turn()).cloned()?;
         i.busy.insert(v.id.clone());
         Some(v)
+    }
+
+    /// How long the rest takes at the speed it goes now, once that's known.
+    /// `going`: the ones being read, and how far each is.
+    pub fn left(&self, going: &[(String, f32)]) -> Option<std::time::Duration> {
+        let i = self.0.lock();
+        let most = self.1.most();
+        let (mut now, mut then) = (Vec::new(), Vec::new());
+        for v in i.list.videos.iter().filter(|v| v.state == State::Waiting) {
+            match going.iter().find(|g| g.0 == v.id) {
+                Some(g) => now.push(v.work((v.length_ms as f32 * (1.0 - g.1)) as i64, v.readers().min(most))),
+                None => then.push(v),
+            }
+        }
+        then.sort_by_key(|v| v.turn());
+        let then: Vec<Work> = then.into_iter().map(|v| v.work(v.length_ms, v.readers())).collect();
+        self.1.left(&now, &then)
     }
 
     /// It won't be read now after all.
@@ -333,39 +537,63 @@ impl Library {
     /// Whether an elim at this time is one, or None to take back what was said
     /// about it. `id`: its report.
     pub fn fix(&self, id: &str, at_ms: i64, real: Option<bool>) -> Result<()> {
+        let who = {
+            let i = self.0.lock();
+            let v = i.list.videos.iter().find(|v| v.reports.iter().any(|r| r == id));
+            v.and_then(|v| v.fixes.iter().find(|f| f.kind == EventKind::Elim && (f.at_ms + v.at_ms - at_ms).abs() <= FIX_NEAR_MS / 4)).and_then(|f| f.who.clone())
+        };
+        self.fix_event(id, EventKind::Elim, at_ms, real, who)
+    }
+
+    /// The same for any event. `who`: the other player, if that's what is said.
+    pub fn fix_event(&self, id: &str, kind: EventKind, at_ms: i64, real: Option<bool>, who: Option<String>) -> Result<()> {
         let mut i = self.0.lock();
         let Some(v) = i.list.videos.iter_mut().find(|v| v.reports.iter().any(|r| r == id)) else { bail!("That video isn't on the list any more.") };
         let at_ms = at_ms - v.at_ms;
-        v.fixes.retain(|f| (f.at_ms - at_ms).abs() > FIX_NEAR_MS / 4);
-        v.fixes.extend(real.map(|real| Fix { at_ms, real }));
+        v.fixes.retain(|f| f.kind != kind || (f.at_ms - at_ms).abs() > FIX_NEAR_MS / 4);
+        v.fixes.extend(real.map(|real| Fix { at_ms, real, kind, who }));
         let id = v.id.clone();
-        i.found.remove(&id);
+        i.made.remove(&id);
         i.save()
     }
 
-    /// Reads what's waiting, up to `most` videos and as many side by side as
-    /// `slots` readers allow, until `stop`. `told` gets how far each is.
-    pub fn read_waiting(&self, player: &str, prof: &HudProfile, slots: usize, most: usize, stop: &(dyn Fn() -> bool + Sync), told: &(dyn Fn(&[(String, f32)]) + Sync)) -> Result<()> {
-        let (free, back) = (Mutex::new(slots), Condvar::new());
+    /// Whether there's something for the graphics card to read, or to try it for.
+    pub fn wants_card(&self) -> bool {
+        let i = self.0.lock();
+        i.list.videos.iter().any(|v| v.state == State::Waiting && v.reads != READS || i.list.card != CARD && v.card != CARD)
+    }
+
+    /// The graphics card was tried. When it reads well (`on`), what Windows
+    /// read before is read again; until then what was found in it stays.
+    pub fn card_tried(&self, on: bool) -> Result<()> {
+        let mut i = self.0.lock();
+        if i.list.card == CARD {
+            return Ok(());
+        }
+        i.list.card = CARD;
+        for v in i.list.videos.iter_mut().filter(|v| on && v.card != CARD && v.reads == READS && v.path.exists()) {
+            (v.reads, v.state) = (0, State::Waiting);
+        }
+        i.save()
+    }
+
+    /// Reads what's waiting, as many side by side as the crew allows, until
+    /// `stop`, or until `enough` says that no more should be started. `told`
+    /// gets how far each is.
+    pub fn read_waiting(&self, player: &str, prof: &HudProfile, enough: &dyn Fn() -> bool, net: Option<&NetReader>, stop: &(dyn Fn() -> bool + Sync), told: &(dyn Fn(&[(String, f32)]) + Sync)) -> Result<()> {
+        let crew = &self.1;
         let going: Mutex<Vec<(String, f32)>> = Default::default();
         let failed: Mutex<Option<anyhow::Error>> = Default::default();
         std::thread::scope(|sc| {
-            for _ in 0..most {
-                if stop() || failed.lock().is_some() {
-                    break;
-                }
+            let done = || stop() || enough() || failed.lock().is_some();
+            while !done() {
                 let Some(v) = self.next() else { break };
-                let want = if v.is_clip() || v.reads == READS { 1 } else { ((v.length_ms / vod::PART_MS) as usize).clamp(1, PARTS.min(slots)) };
-                let n = {
-                    let mut f = free.lock();
-                    while *f < want {
-                        back.wait(&mut f);
-                    }
-                    *f -= want;
-                    want
+                let Some(n) = crew.give(v.readers(), &done) else {
+                    self.put_back(&v);
+                    break;
                 };
                 going.lock().push((v.id.clone(), 0.0));
-                let (free, back, going, failed) = (&free, &back, &going, &failed);
+                let (going, failed) = (&going, &failed);
                 sc.spawn(move || {
                     let progress = |ms: i64| {
                         let mut g = going.lock();
@@ -374,15 +602,14 @@ impl Library {
                         }
                         told(&g);
                     };
-                    if let Err(e) = self.read(&v, player, prof, n, stop, &progress) {
+                    if let Err(e) = self.read(&v, player, prof, n, net, stop, &progress) {
                         failed.lock().get_or_insert(e);
                     }
                     let mut g = going.lock();
                     g.retain(|x| x.0 != v.id);
                     told(&g);
                     drop(g);
-                    *free.lock() += n;
-                    back.notify_all();
+                    crew.take_back(n);
                 });
             }
         });
@@ -391,22 +618,26 @@ impl Library {
 
     /// Reads one video and keeps what's in it. False when `stop` ended it
     /// first: it is still to be read then.
-    pub fn read(&self, v: &Video, player: &str, prof: &HudProfile, threads: usize, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<bool> {
-        let res = self.read_one(v, player, prof, threads, stop, progress);
+    pub fn read(&self, v: &Video, player: &str, prof: &HudProfile, threads: usize, net: Option<&NetReader>, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<bool> {
+        let res = self.read_one(v, player, prof, threads, net, stop, progress);
         self.put_back(v);
         res
     }
 
-    fn read_one(&self, v: &Video, player: &str, prof: &HudProfile, threads: usize, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<bool> {
+    fn read_one(&self, v: &Video, player: &str, prof: &HudProfile, threads: usize, net: Option<&NetReader>, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<bool> {
         let store = self.store()?;
         let others = self.0.lock().list.names.clone();
         let names: Vec<&str> = std::iter::once(player).chain(others.iter().map(String::as_str)).collect();
-        let res = self.sessions(v, &names, prof, threads, stop, progress);
+        let res = self.sessions(v, &names, prof, threads, net, stop, progress);
         if stop() {
             return Ok(false);
         }
+        let mut other = None;
         let (state, error, feed, sessions) = match res {
-            Ok((feed, s)) => (State::Done, None, feed, s),
+            Ok((feed, s, o)) => {
+                other = o;
+                (State::Done, None, feed, s)
+            }
             Err(e) => {
                 log::warn!("old recording {}: {e:#}", v.path.display());
                 (State::Failed, Some(format!("{e:#}")), None, Vec::new())
@@ -415,6 +646,7 @@ impl Library {
         for s in &sessions {
             store.save_session(s)?;
         }
+        let costs = self.1.costs();
         let mut i = self.0.lock();
         let reports: Vec<String> = sessions.iter().map(|s| s.id.clone()).collect();
         let Some(x) = i.list.videos.iter_mut().find(|x| x.id == v.id) else {
@@ -425,7 +657,11 @@ impl Library {
         };
         let before: Vec<String> = std::mem::take(&mut x.reports).into_iter().filter(|r| !reports.contains(r)).collect();
         forget(&store, &before);
+        if x.reads != READS {
+            x.card = if net.is_some() { CARD } else { 0 };
+        }
         x.reads = if state == State::Done { READS } else { 0 };
+        x.other = other;
         (x.state, x.error, x.feed, x.version, x.reports) = (state, error, feed, VERSION, reports);
         if i.list.names != others {
             // They changed meanwhile.
@@ -433,7 +669,8 @@ impl Library {
                 x.state = State::Waiting;
             }
         }
-        i.found.remove(&v.id);
+        i.made.remove(&v.id);
+        i.list.costs = costs;
         i.save()?;
         Ok(true)
     }
@@ -445,7 +682,7 @@ impl Library {
         self.0.lock().list.videos.iter().filter(|v| v.feed.is_some() && (v.at_ms - at_ms).abs() < AROUND).min_by_key(|v| (v.at_ms - at_ms).abs()).and_then(|v| v.feed)
     }
 
-    fn sessions(&self, v: &Video, names: &[&str], prof: &HudProfile, threads: usize, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<(Option<Feed>, Vec<Session>)> {
+    fn sessions(&self, v: &Video, names: &[&str], prof: &HudProfile, threads: usize, net: Option<&NetReader>, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<(Option<Feed>, Vec<Session>, Option<String>)> {
         let kept = self.0.lock().kept(&v.id);
         let got = match (v.reads == READS).then(|| load_kept(&kept)).transpose() {
             Ok(Some(k)) => k,
@@ -453,9 +690,11 @@ impl Library {
                 crate::health::mf_start()?;
                 let layout = Default::default();
                 // Telling takes a while, and before the redesign there was one kind.
+                let begun = std::time::Instant::now();
                 let told = if v.at_ms < oldfeed::SURELY_TILTED { Some(Feed::Tilted) } else { vod::feed_of(&v.path, prof, &layout, stop)? };
                 let feed = told.or_else(|| self.feed_around(v.at_ms)).unwrap_or_else(|| Feed::likely(v.at_ms));
-                let job = vod::Job { file: &v.path, player: names[0], prof, layout, feed, base: v.at_ms, from: 0, to: i64::MAX, threads };
+                self.1.note(v.kind(), 0, begun.elapsed() * threads as u32);
+                let job = vod::Job { file: &v.path, player: names[0], prof, layout, feed, base: v.at_ms, from: 0, to: i64::MAX, threads, net, crew: Some(&self.1), kind: v.kind() };
                 let got = vod::read(&job, stop, progress)?;
                 let k = Kept { feed: told, last_t: got.last_t, observations: got.observations };
                 save_kept(&kept, &k)?;
@@ -466,6 +705,7 @@ impl Library {
         // Read once, then gone through as each name: the one the kill feed
         // shows most is who played.
         let mut best: Option<(usize, &str, Vec<Session>)> = None;
+        let mut other = None;
         for &name in names {
             let mut a = Analysis::new(prof.clone(), name);
             for o in &got.observations {
@@ -473,6 +713,7 @@ impl Library {
             }
             let mut found = a.finish(got.last_t);
             let n = rows_of(&found, name);
+            other = other.or_else(|| othername::other_name(&got.observations, &found, names));
             let mine = ownrows::rows(&got.observations, name);
             if found.is_empty() && !mine.is_empty() {
                 let mut s = Session::new(v.at_ms, name);
@@ -486,11 +727,63 @@ impl Library {
             }
         }
         let (_, name, found) = best.unwrap_or_default();
-        Ok((told, reports(v, found, name)))
+        Ok((told, reports(v, found, name), other))
+    }
+}
+
+impl List {
+    /// Names the videos seem to have been played under, the most common first.
+    fn maybe(&self) -> Vec<(String, usize)> {
+        let like = |a: &str, b: &str| crate::text::name_similarity(a, b) >= 0.7;
+        let mut out: Vec<(String, usize)> = Vec::new();
+        for n in self.videos.iter().filter_map(|v| v.other.as_ref()) {
+            if self.names.iter().chain(&self.not_names).any(|k| like(k, n)) {
+                continue;
+            }
+            match out.iter_mut().find(|o| like(&o.0, n)) {
+                Some(o) => o.1 += 1,
+                None => out.push((n.clone(), 1)),
+            }
+        }
+        out.sort_by_key(|o| std::cmp::Reverse(o.1));
+        out
     }
 }
 
 impl Inner {
+    /// Works out what's in each video where that isn't known yet, and which
+    /// matches are there twice.
+    fn make(&mut self, store: &Store, recorded: &[(i64, i64)]) {
+        for v in &self.list.videos {
+            if v.reports.is_empty() && v.state != State::Done || self.made.contains_key(&v.id) {
+                continue;
+            }
+            let read: Vec<Session> = v.reports.iter().filter_map(|id| store.load_session(id).ok()).collect();
+            let (sorted, signs) = bucket::sort(v.length_ms, &read);
+            let bucket = v.moved.unwrap_or(sorted);
+            let found = read.iter().map(|s| in_report(v, s, store, bucket == Bucket::Match && (v.moved.is_some() || bucket::is_match(s)))).collect();
+            self.made.insert(v.id.clone(), Made { bucket, sorted, signs, found });
+        }
+        let mut all: Vec<&mut Found> = self.made.values_mut().flat_map(|m| &mut m.found).collect();
+        // Of two videos, the one that shows how it ended, then the longer.
+        all.sort_by_key(|f| (f.summary.result.is_none(), f.span().0 - f.span().1, f.id.clone()));
+        let mut there: Vec<(i64, i64)> = Vec::new();
+        for f in all {
+            f.twin = None;
+            if !f.is_match {
+                continue;
+            }
+            let span = f.span();
+            if recorded.iter().any(|r| bucket::same_time(*r, span)) {
+                f.twin = Some(Twin::Recorded);
+            } else if there.iter().any(|r| bucket::same_time(*r, span)) {
+                f.twin = Some(Twin::Video);
+            } else {
+                there.push(span);
+            }
+        }
+    }
+
     /// Where what was read in a video is kept.
     fn kept(&self, id: &str) -> PathBuf {
         self.root.join("reads").join(format!("{id}.json.gz"))
@@ -534,6 +827,7 @@ fn reports(v: &Video, mut found: Vec<Session>, player: &str) -> Vec<Session> {
         if found.is_empty() {
             found.push(Session::new(v.at_ms, player));
         }
+        found.iter_mut().for_each(only_seen);
     } else {
         found.retain(|s| own(s) > 0 || !crate::session::is_empty_game(s));
     }
@@ -543,31 +837,65 @@ fn reports(v: &Video, mut found: Vec<Session>, player: &str) -> Vec<Session> {
         s.chunks = vec![v.chunk()];
         // Names of event modes are read off the scoreboard as they are, and a
         // compressed old video gives nonsense there.
-        s.mode = s.mode.take().filter(|m| crate::detector::is_known_mode(m));
+        s.mode = s.mode.take().filter(|m| crate::modes::is_known(m));
+        // An event has a map of its own, if its name wasn't read.
+        if s.map.is_none() {
+            s.map = s.mode.as_deref().and_then(crate::modes::only_map).map(String::from);
+        }
         // Not part of the rank kept from match to match.
         s.ranked = None;
     }
     found
 }
 
-/// The report with what the player said about its elims.
+/// A clip starts in the middle of a match, and its scoreboard counts what came
+/// before too: only what was seen in it is in it.
+fn only_seen(s: &mut Session) {
+    for m in &mut s.matches {
+        m.events.retain(|e| e.status != EventStatus::Inferred || e.user_locked);
+        let n = m.events.iter().filter(|e| e.kind == EventKind::Assist && matches!(e.status, EventStatus::Confirmed | EventStatus::Unverified)).count() as i64;
+        s.totals.assists += n - m.stats.assists;
+        (m.stats.assists, m.stats.calibrated) = (n, false);
+    }
+    bucket::tally(s);
+}
+
+impl Found {
+    fn span(&self) -> (i64, i64) {
+        (self.started_ms, self.summary.ended_ms.unwrap_or(self.started_ms))
+    }
+}
+
+/// The report with what the player said about it and its events, counted again.
 fn fixed(v: &Video, s: &Session) -> Session {
     let mut s = s.clone();
     for f in &v.fixes {
         let at = v.at_ms + f.at_ms;
-        let near = s.matches.iter_mut().flat_map(|m| &mut m.events).filter(|e| e.kind == EventKind::Elim && matches!(e.status, EventStatus::Confirmed | EventStatus::Unverified | EventStatus::Removed) && (e.t_ms - at).abs() <= FIX_NEAR_MS).min_by_key(|e| (e.t_ms - at).abs());
+        let team = f.who.as_ref().and_then(|w| s.matches.iter().flat_map(|m| &m.lobby.players).find(|p| p.name == *w)).and_then(|p| p.team.clone());
+        let next = s.matches.iter().flat_map(|m| &m.events).map(|e| e.id).max().unwrap_or(0) + 1;
+        let open = |e: &Event| matches!(e.status, EventStatus::Confirmed | EventStatus::Unverified | EventStatus::Removed) || (e.t_ms == at && matches!(e.status, EventStatus::Inferred | EventStatus::Disputed));
+        let near = s.matches.iter_mut().flat_map(|m| &mut m.events).filter(|e| e.kind == f.kind && open(e) && (e.t_ms - at).abs() <= FIX_NEAR_MS).min_by_key(|e| (e.t_ms - at).abs());
         match near {
-            Some(e) => (e.status, e.user_locked) = (if f.real { EventStatus::Confirmed } else { EventStatus::Removed }, true),
+            Some(e) => {
+                (e.status, e.user_locked) = (if f.real { EventStatus::Confirmed } else { EventStatus::Removed }, true);
+                if f.who.is_some() {
+                    (e.detail, e.user_who, e.team) = (f.who.clone(), f.who.clone(), team);
+                }
+            }
             None if f.real => {
                 if s.matches.is_empty() {
                     s.matches.push(empty_match(v));
                 }
                 let k = s.matches.iter().rposition(|m| m.started_ms <= at).unwrap_or(0);
-                s.matches[k].events.push(Event { id: 0, t_ms: at, kind: EventKind::Elim, detail: None, raw_detail: None, team: None, weapon: None, source: Source::Manual, confidence: 1.0, status: EventStatus::Confirmed, range_start_ms: None, user_locked: true, user_who: None });
+                s.matches[k].events.push(Event { id: next, t_ms: at, kind: f.kind, detail: f.who.clone(), raw_detail: None, team, weapon: None, source: Source::Manual, confidence: 1.0, status: EventStatus::Confirmed, range_start_ms: None, user_locked: true, user_who: f.who.clone() });
             }
             None => {}
         }
     }
+    if let Some(x) = v.said.get(&s.id) {
+        x.apply(&mut s);
+    }
+    bucket::tally(&mut s);
     s
 }
 
@@ -579,7 +907,7 @@ pub(crate) fn blank(from: i64, to: i64) -> Match {
     Match { index: 1, label: String::new(), started_ms: from, ended_ms: Some(to), end_kind: None, end_text: None, events: Vec::new(), scoreboards: Vec::new(), stats: Default::default(), kills: Vec::new(), roster_reads: Vec::new(), chat: Vec::new(), own_wipes: Vec::new(), lobby: Default::default(), map: None }
 }
 
-fn in_report(v: &Video, s: &Session) -> Found {
+fn in_report(v: &Video, s: &Session, store: &Store, is_match: bool) -> Found {
     let s = &fixed(v, s);
     let mut elims: Vec<Elim> = s
         .matches
@@ -604,7 +932,10 @@ fn in_report(v: &Video, s: &Session) -> Found {
             SavedMoment { path: v.path.clone(), still_ms: m.peak_ms() - v.at_ms, moment: m }
         })
         .collect();
-    Found { id: s.id.clone(), started_ms: s.started_ms, mode: s.mode.clone(), map: s.map.clone(), moments, elims }
+    let mut summary = store.summary(s);
+    summary.footage_bytes = 0; // the player's own file, not this app's
+    summary.video = Some(FromVideo { id: v.id.clone(), name: v.name(), counts: s.result.is_some(), said: v.said.get(&s.id).cloned().unwrap_or_default() });
+    Found { id: s.id.clone(), started_ms: s.started_ms, mode: s.mode.clone(), map: s.map.clone(), moments, elims, is_match, twin: None, summary }
 }
 
 fn group(folder: &Path, file: &Path) -> String {
@@ -640,7 +971,7 @@ fn scan(folder: &Path, except: &Path) -> Vec<Video> {
             continue;
         }
         let written = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
-        out.push(Video { id, at_ms: time_in(&name).unwrap_or(written - length_ms), length_ms, bytes: m.len(), folder: folder.to_path_buf(), path, state: State::Waiting, error: None, feed: None, version: VERSION, reads: 0, fixes: Vec::new(), reports: Vec::new() });
+        out.push(Video { id, at_ms: time_in(&name).unwrap_or(written - length_ms), length_ms, bytes: m.len(), folder: folder.to_path_buf(), path, state: State::Waiting, error: None, feed: None, version: VERSION, reads: 0, card: 0, other: None, fixes: Vec::new(), moved: None, said: BTreeMap::new(), reports: Vec::new() });
     }
     out
 }
@@ -773,7 +1104,7 @@ mod tests {
         assert_eq!((v.length_ms, group(&v.folder, &v.path).as_str(), lib.waiting()), (30_000, "SWORD", 2));
         assert!(lib.has(&v.path) && !lib.has(&old.join("notes.txt")));
         lib.remove(&old).unwrap();
-        assert_eq!((lib.waiting(), lib.view().unwrap().folders.len()), (0, 0));
+        assert_eq!((lib.waiting(), lib.view(&[]).unwrap().folders.len()), (0, 0));
         assert!(old.join("match.mp4").exists() && old.join("SWORD").join("clip_1_20250607_213045.mp4").exists());
     }
 
@@ -796,7 +1127,7 @@ mod tests {
         lib.store().unwrap().save_session(&s).unwrap();
         lib.0.lock().list.videos[0].reports = vec![s.id.clone()];
         let elims = || {
-            let f = lib.view().unwrap().videos[0].found[0].clone();
+            let f = lib.view(&[]).unwrap().videos[0].found[0].clone();
             (f.moments[0].moment.count, f.elims.iter().map(|e| (e.at_ms - v.at_ms, e.sure, e.gone)).collect::<Vec<_>>())
         };
         assert_eq!(elims(), (2, vec![(5_000, true, false), (9_000, false, false)]));
@@ -810,6 +1141,64 @@ mod tests {
         lib.fix(&s.id, v.at_ms + 5_000, None).unwrap();
         assert_eq!(elims(), (2, vec![(5_000, true, false), (9_000, true, false)]));
         assert!(lib.fix("gone", 0, None).is_err());
+    }
+
+    #[test]
+    fn full_matches_go_with_yours_and_clips_dont() {
+        let (rec, old) = (folder("sort-rec"), folder("sort-old"));
+        video(&old.join("clip_1_20250607_213045.mp4"), 30_000, 1);
+        video(&old.join("match_20250608_200000.mp4"), 600_000, 2);
+        // The same one, by another recorder, stopped before the end.
+        video(&old.join("again_20250608_200010.mp4"), 500_000, 3);
+        let lib = Library::default();
+        lib.open(&rec);
+        lib.add(&old).unwrap();
+        let store = lib.store().unwrap();
+        for v in &mut lib.0.lock().list.videos {
+            let mut s = Session::new(v.at_ms, "ME");
+            s.id = format!("{}_1", v.id);
+            s.ended_ms = Some(v.at_ms + v.length_ms);
+            s.chunks = vec![v.chunk()];
+            s.clock_marks = vec![(v.at_ms, 600), (v.at_ms + 400_000, 200)];
+            s.result = (v.length_ms == 600_000).then_some(crate::types::EndKind::Out);
+            s.matches.push(empty_match(v));
+            store.save_session(&s).unwrap();
+            (v.state, v.reports) = (State::Done, vec![s.id.clone()]);
+        }
+        let view = lib.view(&[]).unwrap().videos;
+        let of = |ms: i64| view.iter().find(|v| v.length_ms == ms).unwrap();
+        assert_eq!((of(30_000).bucket, of(600_000).bucket, of(500_000).bucket), (Some(Bucket::Clip), Some(Bucket::Match), Some(Bucket::Match)));
+        assert_eq!((of(600_000).found[0].twin, of(500_000).found[0].twin), (None, Some(Twin::Video)));
+        let ids = |r: &[(i64, i64)]| lib.matches(r).unwrap().into_iter().map(|s| (s.id, s.video.unwrap().counts)).collect::<Vec<_>>();
+        let (m, m_id) = (of(600_000), of(600_000).found[0].id.clone());
+        assert_eq!(ids(&[]), [(m_id.clone(), true)]);
+        // This app recorded it too.
+        assert!(ids(&[(m.at_ms + 5_000, m.at_ms + 590_000)]).is_empty());
+        // Said not to be whole, it stays but doesn't count.
+        let mode = |lib: &Library| lib.session(&m_id).unwrap().mode;
+        lib.say(&m_id, Said { end: Some(bucket::End::Cut), ..Default::default() }).unwrap();
+        lib.say(&m_id, Said { mode: Some("Quick Cash".into()), ..Default::default() }).unwrap();
+        lib.open(&rec);
+        assert_eq!((ids(&[]).len(), mode(&lib).as_deref()), (1, Some("Quick Cash")));
+        // Moved, and back: then it's as it was sorted.
+        lib.place(&m.id, Bucket::Clip).unwrap();
+        assert_eq!(ids(&[]), [(of(500_000).found[0].id.clone(), false)]);
+        lib.view(&[]).unwrap();
+        lib.place(&m.id, Bucket::Match).unwrap();
+        assert!(lib.view(&[]).unwrap().videos.iter().all(|v| !v.moved));
+        lib.place(&of(30_000).id, Bucket::Match).unwrap();
+        assert_eq!(ids(&[]).len(), 2);
+        // An event of it, said to be there: counted, kept, and taken back.
+        let at = m.at_ms + 100_000;
+        lib.fix_event(&m_id, EventKind::Death, at, Some(true), Some("Harrow".into())).unwrap();
+        let s = lib.session(&m_id).unwrap();
+        assert_eq!((s.totals.deaths, s.matches[0].events[0].detail.as_deref()), (1, Some("Harrow")));
+        lib.fix_event(&m_id, EventKind::Death, at, None, None).unwrap();
+        assert_eq!(lib.session(&m_id).unwrap().totals.deaths, 0);
+        // The video goes, its match stays.
+        std::fs::remove_file(old.join("match_20250608_200000.mp4")).unwrap();
+        let left = lib.matches(&[]).unwrap();
+        assert!(left.iter().any(|s| s.id == m_id && s.footage_deleted));
     }
 
     #[test]
@@ -833,7 +1222,7 @@ mod tests {
         lib.open(&rec);
         lib.add(&old).unwrap();
         lib.set_names(vec![" Former ".into(), "former".into(), "".into()]).unwrap();
-        assert_eq!(lib.view().unwrap().names, ["Former"]);
+        assert_eq!(lib.view(&[]).unwrap().names, ["Former"]);
         let store = lib.store().unwrap();
         for v in &mut lib.0.lock().list.videos {
             let name = v.path.file_stem().unwrap().to_string_lossy().into_owned();
@@ -856,7 +1245,7 @@ mod tests {
     fn the_player_is_the_name_the_kill_feed_shows() {
         use crate::lobby::KillRec;
         let mut s = Session::new(0, "P");
-        let v = Video { id: String::new(), path: PathBuf::new(), folder: PathBuf::new(), bytes: 0, at_ms: 0, length_ms: 30_000, state: State::Done, error: None, feed: None, version: VERSION, reads: 0, fixes: Vec::new(), reports: Vec::new() };
+        let v = Video { id: String::new(), path: PathBuf::new(), folder: PathBuf::new(), bytes: 0, at_ms: 0, length_ms: 30_000, state: State::Done, error: None, feed: None, version: VERSION, reads: 0, card: 0, other: None, fixes: Vec::new(), moved: None, said: BTreeMap::new(), reports: Vec::new() };
         let mut m = empty_match(&v);
         for (killer, victim) in [("FormerName", "Foe"), ("Foe", "FORMERNAME"), ("Mate", "Foe")] {
             m.kills.push(KillRec { killer_raw: killer.into(), victim_raw: victim.into(), ..Default::default() });
@@ -873,7 +1262,7 @@ mod tests {
         let v = scan(&old, Path::new("")).remove(0);
         let all = reports(&v, Vec::new(), "P");
         assert_eq!(all.len(), 1);
-        let f = in_report(&v, &all[0]);
+        let f = in_report(&v, &all[0], &Store::new(&folder("report")).unwrap(), false);
         assert!(is_old(&f.id));
         assert_eq!((f.moments.len(), f.moments[0].moment.from_ms, f.moments[0].moment.to_ms), (1, v.at_ms, v.at_ms + 30_000));
         // Its footage is the video itself, wherever the store is.
