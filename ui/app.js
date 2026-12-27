@@ -2659,7 +2659,7 @@ var MockBackend = (() => {
     summaries[1].moments = [mo("elims", 4, s0 - 0.5 * 3600e3, 21e3, 90, 2, { weapons: ["Sword", "Sword", "Throwing Knives", "Sword"] }), mo("winner", 1, s0 - 0.4 * 3600e3, 0, 50, 3), mo("revives", 2, s0 - 0.45 * 3600e3, 7e3, 35, 1)];
     summaries[6].moments = [mo("elims", 3, now - 29.9 * 3600e3, 11e3, 70, 1)];
   }
-  const oldAt = new Date(2025, 5, 7, 21, 30).getTime(), oldSample = { folders: ["D:\\Videos\\Captures\\THE FINALS - TO EDIT"], paused: false, names: [], now: { id: "v9", progress: 0.4, at_once: 1, waiting: 2, held: null }, videos: [
+  const oldAt = new Date(2025, 5, 7, 21, 30).getTime(), oldSample = { folders: ["D:\\Videos\\Captures\\THE FINALS - TO EDIT"], paused: false, names: [], maybe: [["Marigold", 9]], now: { id: "v9", progress: 0.4, at_once: 1, waiting: 2, held: null }, videos: [
     ...[["RED CANISTER", "clip", 0, []], ["MINIGUN", "elims", 3, ["M134 Minigun", "M134 Minigun", "M134 Minigun"]], ["MINIGUN", "elim", 1, ["M134 Minigun"]], ["Full Matches / QC", "team_wipe", 3, ["ARN-220", "ARN-220", null]], ["Full Matches / QC", "elim", 1, ["ARN-220"], 5], ["", "winner", 1, ["FCAR"]]].map(([group, kind, count, weapons, score = 40 + count], i) => ({
       id: `v${i}`, name: `clip_2073850_2025060${i + 1}_213045`, group: group || "THE FINALS - TO EDIT", at_ms: oldAt + i * 86400e3, length_ms: 30e3, clip: true, state: "done", error: null,
       found: [{ id: `old_${i}_1`, started_ms: oldAt + i * 86400e3, mode: null, map: i % 2 ? "Monaco" : null, moments: [{ kind, count, wipes: 0, span_ms: 6e3, who: null, also: [], weapons, from_ms: oldAt + i * 86400e3, to_ms: oldAt + i * 86400e3 + 30e3, score, path: `/devtest/recordings/chunks/c${i % 3 + 1}.webm`, still_ms: 4e3 }], elims: weapons.map((weapon, k) => ({ at_ms: oldAt + i * 86400e3 + 4e3 + k * 5e3, weapon, who: null, sure: k < 2, gone: false })) }] })),
@@ -2704,7 +2704,7 @@ var MockBackend = (() => {
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
         case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;
-        case "app_version": return "0.16.0-dev";
+        case "app_version": return "0.17.0-dev";
         case "mic_test_start": mockMic = { volume: args.volume, t0: performance.now() }; return null;
         case "mic_test_stop": mockMic = null; return null;
         case "mic_test_volume": if (mockMic) mockMic.volume = args.volume; return null;
@@ -2801,6 +2801,7 @@ var MockBackend = (() => {
         case "old_now": return structuredClone(mockOld.now);
         case "add_old_folder": Object.assign(mockOld, oldSample); return mockOld.videos.length;
         case "remove_old_folder": Object.assign(mockOld, { folders: [], videos: [] }); return structuredClone(mockOld);
+        case "say_old_name": mockOld.maybe = []; if (args.mine) mockOld.names.push(args.name); return structuredClone(mockOld);
         case "set_old_names": mockOld.names = args.names.map((n) => n.trim()).filter(Boolean); return structuredClone(mockOld);
         case "fix_old_elim": {
           const f = mockOld.videos.flatMap((v) => v.found).find((x) => x.id === args.id), e = f.elims.find((x) => Math.abs(x.at_ms - args.atMs) < 1200);

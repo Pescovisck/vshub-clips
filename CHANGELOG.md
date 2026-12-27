@@ -5,6 +5,15 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.17.0 (2026-12-27)
+
+- Your elims are counted better in videos: a name that was only read in part no longer counts an elim
+  twice, and what happened before a clip starts isn't counted in it.
+- With a fast graphics card, the kill feed in your videos is read on it. It finds faint names that
+  Windows' text reader misses. The app downloads what it needs for that once, about 16 MB, and reads
+  the videos you already added again. Without such a card everything works as before.
+- If you played under another name in some videos, the app notices and asks if it was you.
+
 ## 0.16.0 (2026-12-27)
 
 - Import your videos: a page that shows videos from any recorder being read and sorted into full matches

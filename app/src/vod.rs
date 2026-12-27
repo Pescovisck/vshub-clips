@@ -15,6 +15,7 @@ use anyhow::{Result, anyhow};
 use crate::detector::Detector;
 use crate::hud::{HudProfile, RegionDef};
 use crate::layout::HudLayout;
+use crate::netread::NetReader;
 use crate::ocr::{self, Ocr};
 use crate::oldfeed::{self, Feed};
 use crate::session::{Action, FinalizeReason, Session, SessionManager};
@@ -34,6 +35,8 @@ pub struct Job<'a> {
     pub to: i64,
     /// Readers side by side, each on its own part of a long video.
     pub threads: usize,
+    /// Reads the kill feed on the graphics card.
+    pub net: Option<&'a NetReader>,
 }
 
 #[derive(Default)]
@@ -141,7 +144,17 @@ fn read_part(job: &Job, from: i64, to: i64, done: &AtomicI64, stop: &(dyn Fn() -
             }
             last_run.insert(name, t_abs);
             let t0 = Instant::now();
-            let o = if name == "killfeed" && job.feed == Feed::Tilted {
+            let o = if name == "killfeed" && let Some(net) = job.net {
+                let flat = if job.feed == Feed::Tilted { Arc::new(oldfeed::level(&raw)) } else { raw.clone() };
+                let frame = ocr::prepare_part(&flat, &job.layout, FEED_PART);
+                match ocr::observe_feed_on(net, r, &frame, t_abs, job.feed) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        log::warn!("the graphics card reader failed: {e:#}");
+                        ocr::observe_feed(&engine, job.prof, r, &frame, t_abs, job.feed)?
+                    }
+                }
+            } else if name == "killfeed" && job.feed == Feed::Tilted {
                 let flat = Arc::new(oldfeed::level(&raw));
                 let frame = ocr::prepare_part(&flat, &job.layout, FEED_PART);
                 if sparse {

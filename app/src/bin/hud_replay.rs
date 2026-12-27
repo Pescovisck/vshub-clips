@@ -417,6 +417,16 @@ fn cmd_replay(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// --net DIR: the kill feed is read on the graphics card, with the files there.
+fn net_of(args: &[String]) -> Option<finals_core::netread::NetReader> {
+    let net = finals_core::netread::on_the_card(&PathBuf::from(arg_value(args, "--net")?)).unwrap_or_else(|e| {
+        println!("{e:#}");
+        None
+    });
+    println!("graphics card reader: {}", if net.is_some() { "on" } else { "off" });
+    net
+}
+
 /// Seconds as "90", "1:30" or "1:02:03".
 fn parse_secs(v: &str) -> Option<i64> {
     v.split(':').try_fold(0i64, |acc, p| p.trim().parse::<f64>().ok().map(|x| acc * 60 + (x * 1000.0) as i64 / 1000)).map(|s| s * 1000)
@@ -439,7 +449,8 @@ fn cmd_old(args: &[String]) -> Result<()> {
     // --slots N: readers side by side.
     let slots = arg_value(args, "--slots").and_then(|v| v.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map_or(2, |n| n.get()));
     let t = Instant::now();
-    lib.read_waiting(&player, &prof, slots, most, &|| false, &|_| ())?;
+    let net = net_of(args);
+    lib.read_waiting(&player, &prof, slots, most, net.as_ref(), &|| false, &|_| ())?;
     println!("read in {:.1} s with {slots} readers", t.elapsed().as_secs_f32());
     let view = lib.view(&[])?;
     let mut best: Option<(u32, &finals_core::store::SavedMoment, &finals_core::import::VideoView)> = None;
@@ -525,7 +536,8 @@ fn cmd_vod(args: &[String]) -> Result<()> {
         _ => vod::feed_of(&file, &prof, &layout, &|| false)?,
     };
     println!("kill feed: {feed:?} ({:.1} s to tell)", started.elapsed().as_secs_f32());
-    let job = vod::Job { file: &file, player: &player, prof: &prof, layout, feed: feed.unwrap_or_else(|| Feed::likely(base)), base, from, to, threads };
+    let net = net_of(args);
+    let job = vod::Job { file: &file, player: &player, prof: &prof, layout, feed: feed.unwrap_or_else(|| Feed::likely(base)), base, from, to, threads, net: net.as_ref() };
     let noted = std::sync::atomic::AtomicI64::new(60);
     let got = vod::read(&job, &|| false, &|ms| {
         let s = started.elapsed().as_secs() as i64;
