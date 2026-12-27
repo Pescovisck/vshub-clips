@@ -6,7 +6,7 @@ one for fixes and small changes. Every build has its own number, also the ones
 only made for testing, so some numbers are skipped here: what was new in those
 is under the version that was published after them.
 
-## 0.21.3 (2026-12-27)
+## 0.21.4 (2026-12-27)
 
 - Tonight compares your session with your usual: K/D, win rate, elims and revives, against your own earlier
   matches in the same modes. If something went wrong clearly more often than usual, it gives you one thing to
