@@ -104,6 +104,9 @@ pub struct Settings {
     pub recordings_dir: PathBuf,
     /// Footage of the oldest games is deleted beyond this (stats are kept).
     pub storage_cap_gb: f32,
+    /// The footage of matches older than this many days is deleted too; 0 is
+    /// never.
+    pub clear_after_days: u32,
     /// Executable name of the game.
     pub game_process: String,
     /// Save periodic screenshots + OCR logs for tuning detection.
@@ -208,6 +211,7 @@ impl Default for Settings {
             voice_highlights: true,
             recordings_dir: videos.join("Finals Replay"),
             storage_cap_gb: 40.0,
+            clear_after_days: 0,
             game_process: DEFAULT_GAME_PROCESS.into(),
             diagnostics: true,
             diagnostics_cap_gb: 3.0,
@@ -281,6 +285,7 @@ impl Settings {
 
     pub fn sanitized(mut self) -> Self {
         self.storage_cap_gb = self.storage_cap_gb.clamp(2.0, 10_000.0);
+        self.clear_after_days = self.clear_after_days.min(3650);
         self.diagnostics_cap_gb = self.diagnostics_cap_gb.clamp(0.2, 100.0);
         self.chunk_seconds = self.chunk_seconds.clamp(30, 600);
         self.mic_volume = self.mic_volume.min(crate::audio_mix::MAX_MIC_VOLUME);
@@ -337,6 +342,13 @@ mod tests {
         std::fs::write(&ours, r#"{"player_name":"New","quality":"high"}"#).unwrap();
         assert_eq!(Settings::load_first(&paths).player_name, "New");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Nobody loses footage by updating: clearing by age starts off.
+    #[test]
+    fn clearing_by_age_starts_off() {
+        let old: Settings = serde_json::from_str(r#"{"player_name":"Ranger","storage_cap_gb":60}"#).unwrap();
+        assert_eq!((Settings::default().clear_after_days, old.sanitized().clear_after_days), (0, 0));
     }
 
     /// A new install shows setup and starts with Windows; settings saved

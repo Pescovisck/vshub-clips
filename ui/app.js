@@ -545,6 +545,20 @@ async function loadSessions() {
   try { state.mapArt = (await invoke("map_art")) || {}; } catch { state.mapArt = {}; }
   return state.sessions;
 }
+// Matches you keep: cleaning up never takes their video. Only this app's own
+// recordings can go, so only those can be kept.
+const KEEP_WHY = "Keep this video: it isn't deleted to free up space", KEPT_WHY = "You keep this video. Click to let it go when space is needed";
+const keepBtn = (on) => `${ico("pin", on ? "solid" : "")}${on ? "Video kept" : "Keep video"}`;
+const keptRoom = (list) => { const k = (list || []).filter((s) => s.kept && !s.footage_deleted); return { n: k.length, bytes: k.reduce((n, s) => n + s.footage_bytes, 0) }; };
+async function keepMatch(id, on) {
+  try { await invoke("keep_match", { id, on }); } catch (e) { toast(esc(e)); return false; }
+  await loadSessions();
+  const room = keptRoom(state.sessions), cap = state.status?.cap_gb ?? state.settings?.storage_cap_gb ?? 40;
+  if (!on) toast("This video can be deleted again when space is needed.");
+  else if (room.bytes > cap * 0.8e9) toast(`Kept. The videos you keep take ${gb(room.bytes)} of your ${cap} GB, so newer matches lose theirs sooner. <a class="btn small" href="#/settings">Storage limit</a>`, 12000);
+  else toast("Kept. This video isn't deleted to free up space.");
+  return true;
+}
 // Reports changed: redraw whichever list is showing.
 async function refreshLists() {
   if (!$("#tonight") && !$("#matches")) return;
@@ -645,12 +659,18 @@ function paintMatches() {
           <span class="mr-s">${plural(s.totals.elims, "elim")}, ${plural(s.totals.deaths, "death")}, ${plural(s.totals.assists, "assist")}</span>
           <span class="mr-rs">${rsText(s.ranked?.total)}</span>
           <span class="mr-w">${hhmm(s.started_ms)}<small>${s.footage_deleted ? (s.video ? "video is gone" : "video expired") : dur}</small></span>
+          ${!state.records ? "" : s.video || s.footage_deleted || live ? `<span class="keep-gap"></span>` : `<button class="icon-btn keep${s.kept ? " on" : ""}" aria-pressed="${!!s.kept}" title="${s.kept ? KEPT_WHY : KEEP_WHY}" aria-label="Keep this video">${ico("pin", s.kept ? "solid" : "")}</button>`}
           ${state.records ? `<button class="icon-btn del" title="${s.video ? "Take it out of your matches" : "Delete this match"}" aria-label="${s.video ? "Take it out of your matches" : "Delete this match"}">${ico(s.video ? "x" : "trash-2")}</button>` : ""}</div>`; }).join("")}</section>`;
   }).join("");
   Motion.flip(cap);
   openGame(el);
   $$(".mrow", el).forEach((row) => {
     row.onkeydown = (e) => { if (e.key === "Enter" && e.target === row) row.click(); };
+    const keep = $(".keep", row);
+    if (keep) keep.onclick = async (e) => {
+      e.stopPropagation();
+      if (await keepMatch(row.dataset.open, !keep.classList.contains("on"))) { paintMatches(); $(`.mrow[data-open="${CSS.escape(row.dataset.open)}"] .keep`)?.focus(); }
+    };
     const del = $(".del", row);
     if (del) del.onclick = async (e) => {
       e.stopPropagation();
@@ -1474,6 +1494,7 @@ function drawReport(hint) {
       <button class="tab ${tab === "replay" ? "active" : ""}" data-tab="replay">${ico("square-play")}Replay</button>
       <button class="tab ${tab === "stats" ? "active" : ""}" data-tab="stats">${ico("chart-column")}Stats</button>
       <span class="tab-ind"></span>
+      ${state.records && !view.live && !s.id.startsWith("old_") && view.chunks.some((c) => c.exists) ? `<button class="btn small keep-btn" id="keep-btn" aria-pressed="${!!view.kept}" title="${view.kept ? KEPT_WHY : KEEP_WHY}">${keepBtn(view.kept)}</button>` : ""}
       ${!view.live && view.chunks.some((c) => c.exists) ? `<button class="btn small export-btn" id="export-btn" data-id="${esc(s.id)}">${EXPORT_BTN(s.id)}</button>` : ""}
     </div>
     <div id="tab-body"></div>
@@ -1490,6 +1511,12 @@ function drawReport(hint) {
   };
   fitHead(); document.fonts.ready.then(fitHead);
   $$(".tab").forEach((b) => (b.onclick = () => { if (state.report.tab === b.dataset.tab) return; state.report.tab = b.dataset.tab; drawReport("tab"); }));
+  const hold = $("#keep-btn");
+  if (hold) hold.onclick = async () => {
+    const on = !view.kept;
+    if (!(await keepMatch(s.id, on))) return;
+    view.kept = on; hold.innerHTML = keepBtn(on); hold.setAttribute("aria-pressed", String(on)); hold.title = on ? KEPT_WHY : KEEP_WHY;
+  };
   const exp = $("#export-btn");
   if (exp) exp.onclick = async () => {
     if (state.exporting) return;
@@ -2101,7 +2128,7 @@ function drawReplay(keep = null, hint = null) {
     if (hint === "round" && (t == null || t < a || t > b)) footage.seek(origin - 5000, !video.paused);
     else if (t != null) updatePlayhead(t);
   } else if (view.chunks.some((c) => c.exists)) footage.seek(origin - 5000, false);
-  else gap.hidden = false, gap.textContent = view.session.footage_deleted ? "Footage for this game was removed to stay under the storage limit. Stats are still here." : "No footage was recorded for this game.";
+  else gap.hidden = false, gap.textContent = view.session.footage_deleted ? "Footage for this game was deleted to free up space. Stats are still here." : "No footage was recorded for this game.";
 }
 
 function lobbyPanel(s) {
@@ -2214,8 +2241,10 @@ async function renderSettings() {
       </div></div>
     </div>`),
     sec("storage", "hard-drive", "Storage", `<div class="slist">
-      ${row(key("Storage limit", "", "f-cap"), `<input id="f-cap" class="num-in" type="number" min="2" step="5" value="${s.storage_cap_gb}"/><span class="unit">GB</span>`)}
+      ${row(key("Storage limit", "Above it, the oldest matches lose their video first", "f-cap"), `<input id="f-cap" class="num-in" type="number" min="2" step="5" value="${s.storage_cap_gb}"/><span class="unit">GB</span>`)}
       <div class="srow usage-row"><div class="usage"><div class="bar"><i id="f-ubar"></i></div><div class="lab"><span id="f-ulab"></span><span id="f-uhrs"></span></div></div></div>
+      ${row(key("Delete old match videos", "Also when there's space left", "f-old"), `<select id="f-old">${[...new Set([0, 7, 14, 30, 60, 90, 180, s.clear_after_days || 0])].sort((a, b) => a - b).map((d) => `<option value="${d}" ${d === (s.clear_after_days || 0) ? "selected" : ""}>${d ? `After ${plural(d, "day")}` : "Never"}</option>`).join("")}</select>`)}
+      <div class="srow stack"><p class="st-what"><b>What gets deleted:</b> the full recording of a match, for good, and the highlights in it that you haven't saved.<br><b>What always stays:</b> results and stats, saved clips and reels, videos you imported, and matches you keep with ${ico("pin")} in Matches.<span id="f-kept"></span></p></div>
       ${row(key("Recordings folder", "", "f-dir"), `<input id="f-dir" type="text" value="${esc(s.recordings_dir)}"/><button class="btn" id="open-dir">${ico("folder-open")}Open</button>`)}
     </div>`),
     sec("reports", "file-text", "Reports", `<div class="slist">
@@ -2250,12 +2279,13 @@ async function renderSettings() {
 
   wireColours(); wireYtRow(); wireTaught();
   // Saving: the whole form, whenever anything is committed.
+  let clearAfter = s.clear_after_days || 0;
   let quality = s.quality, recordFilter = rf, engine = s.capture_engine === "standard" ? "standard" : "hardware";
   const savedTag = $("#saved");
   const flash = (html, err) => { savedTag.innerHTML = html; savedTag.classList.toggle("err", !!err); savedTag.classList.add("show"); clearTimeout(flash.t); if (!err) flash.t = setTimeout(() => savedTag.classList.remove("show"), 1600); };
   const collect = () => {
     const dev = $("#f-mic-dev");
-    return { ...state.settings, player_name: $("#f-name").value.trim(), quality, import_level: $("#f-level").value, storage_cap_gb: Number($("#f-cap").value) || 40, recordings_dir: $("#f-dir").value.trim(), record_audio: $("#f-audio").checked, av1: $("#f-av1").checked, record_mic: $("#f-mic").checked, mic_device: dev.value, mic_device_name: dev.value ? dev.selectedOptions[0]?.textContent || "" : "", mic_volume: Number($("#f-mic-vol").value), voice_highlights: $("#f-voice").checked, reel_of_night: $("#f-night").checked, diagnostics: $("#f-diag").checked, close_to_tray: $("#f-tray").checked, start_with_windows: $("#f-startup").checked, check_updates: $("#f-updates").checked, top500: $("#f-top500").checked, lead_in_s: Math.max(0, Math.min(30, Number($("#f-lead").value) || 0)), game_process: $("#f-proc").value.trim() || "Discovery*.exe", chunk_seconds: Number($("#f-chunk").value) || 120, capture_engine: engine, record_filter: recordFilter, record_modes: $$("#f-modes input:checked").map((i) => i.value) };
+    return { ...state.settings, player_name: $("#f-name").value.trim(), quality, import_level: $("#f-level").value, storage_cap_gb: Number($("#f-cap").value) || 40, clear_after_days: clearAfter, recordings_dir: $("#f-dir").value.trim(), record_audio: $("#f-audio").checked, av1: $("#f-av1").checked, record_mic: $("#f-mic").checked, mic_device: dev.value, mic_device_name: dev.value ? dev.selectedOptions[0]?.textContent || "" : "", mic_volume: Number($("#f-mic-vol").value), voice_highlights: $("#f-voice").checked, reel_of_night: $("#f-night").checked, diagnostics: $("#f-diag").checked, close_to_tray: $("#f-tray").checked, start_with_windows: $("#f-startup").checked, check_updates: $("#f-updates").checked, top500: $("#f-top500").checked, lead_in_s: Math.max(0, Math.min(30, Number($("#f-lead").value) || 0)), game_process: $("#f-proc").value.trim() || "Discovery*.exe", chunk_seconds: Number($("#f-chunk").value) || 120, capture_engine: engine, record_filter: recordFilter, record_modes: $$("#f-modes input:checked").map((i) => i.value) };
   };
   // Saves run one at a time, the latest form winning.
   let saving = null, again = false;
@@ -2274,7 +2304,7 @@ async function renderSettings() {
   };
   const page = $(".sc");
   $("#f-night").addEventListener("change", (e) => { if (e.target.checked) nightOn(); });
-  page.addEventListener("change", (e) => { if (e.target.matches("input, select") && !e.target.closest(".qlist")) save(); });
+  page.addEventListener("change", (e) => { if (e.target.matches("input, select:not(#f-old)") && !e.target.closest(".qlist")) save(); });
 
   // Section index: follows the scroll; clicking jumps.
   const main = document.querySelector("main"), links = $$("#sidx a"), secs = links.map((a) => $(a.getAttribute("href")));
@@ -2407,6 +2437,19 @@ async function renderSettings() {
     $("#f-uhrs").textContent = `≈ ${Math.floor(cap / gb)} h at ${QUALITIES.find((x) => x[0] === quality)?.[1] || ""}`;
   };
   $("#f-cap").addEventListener("input", usage); usage();
+  // Deleting by age says first what goes now, and asks.
+  $("#f-old").onchange = async (e) => {
+    const pick = e.target, days = Number(pick.value);
+    if (days && (!clearAfter || days < clearAfter)) {
+      pick.disabled = true;
+      let room = null;
+      try { room = await invoke("old_footage", { days }); } catch (err) { toast(esc(err)); }
+      pick.disabled = false;
+      if (!room || (room.matches && !confirm(`This deletes the video of ${plural(room.matches, "match", "matches")} older than ${plural(days, "day")} (${gb(room.bytes)}) now, and of others as they get that old. It can't be undone.\n\nMatches you keep and saved clips stay.`))) { pick.value = String(clearAfter); return; }
+    }
+    clearAfter = days; save();
+  };
+  loadSessions().then((list) => { const k = keptRoom(list), el = $("#f-kept"); if (el && k.n) el.textContent = ` You keep ${plural(k.n, "match", "matches")} now (${gb(k.bytes)}).`; });
   $("#open-dir").onclick = () => invoke("open_path", { path: $("#f-dir").value.trim() }).catch((e) => toast(esc(e)));
 
   // Advanced.
@@ -2616,6 +2659,8 @@ async function boot() {
     toast(`Game report ready. <a class="btn small primary" href="#/game/${encodeURIComponent(id)}">View</a>`, 15000);
     refreshLists();
   });
+  // Old matches lost their video, as chosen in Settings.
+  listen("footage-cleared", () => refreshLists());
   // Post-match work finished (deaths lined up, map art saved).
   listen("session-updated", async (e) => {
     const id = e.payload;
@@ -2732,6 +2777,8 @@ var MockBackend = (() => {
         case "av1_support": { const v = new URLSearchParams(location.search).get("av1"); return v === null ? "no" : v || "yes"; }
         case "save_settings": settings = args.settings; status.player_name_missing = !settings.player_name; return settings;
         case "get_status": return status;
+        case "keep_match": summaries.find((x) => x.id === args.id).kept = args.on; if (window.__mockView) window.__mockView.kept = args.on; return null;
+        case "old_footage": { const l = summaries.filter((x) => !x.kept && !x.footage_deleted && x.ended_ms < Date.now() - args.days * 864e5); return { matches: l.length, bytes: l.reduce((n, x) => n + x.footage_bytes, 0) }; }
         case "start_overhead_test": status.overhead_test = "Measuring: recording only (no OCR) (9:12 left)"; status.overhead_measuring = true; return null;
         case "stop_overhead_test": status.overhead_test = null; status.overhead_measuring = false; return null;
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
@@ -2875,7 +2922,7 @@ var MockBackend = (() => {
           const ask = (id, ask, t_ms, guesses, more = {}) => ({ id, ask, round: 1, t_ms, yours: true, event: null, rows: [], read: null, team: null, guesses: guesses.map((name) => ({ name, team: null })), picture: null, icon: null, ...more });
           const questions = new URLSearchParams(location.search).has("sure") ? [] : [ask("e7", "death", r2 + 420e3, ["BADGUY", "Harrow"], { event: 7, read: "B4DCUY" }), ask("k1", "weapon", r2 + 60e3, ["Sword", "FCAR"], { icon, rows: [0, 1, 2] }), ask("k2", "weapon", r2 + 90e3, [], { icon })];
           if (oldOne) { const { id, mode, map, result } = oldOne[0].summary; return { session: { ...structuredClone(session), id, mode, map, result, ranked: null }, chunks: [], live: false, costs: [], questions: [], skipped: [], answered: [] }; }
-          return (window.__mockView = { session, chunks: [], live: false, costs, questions, skipped: [], answered: [] });
+          return (window.__mockView = { session, chunks: [], kept: !!summaries.find((x) => x.id === args.id)?.kept, live: false, costs, questions, skipped: [], answered: [] });
         }
         // Names and weapons to confirm. Dev hook: ?sure = nothing to ask
         case "answer_question": case "skip_question": case "undo_answer": case "ask_skipped": {
