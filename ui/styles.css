@@ -126,7 +126,7 @@ h2 { font-size: 15px; margin: 0 0 12px; font-weight: 650; }
 .player { background: #000; border-radius: var(--radius); overflow: hidden; border: 1px solid var(--line); position: relative; aspect-ratio: var(--va, 16 / 9); width: 100%; }
 .player video { width: 100%; height: 100%; display: block; background: #000; object-fit: contain; }
 .player .overlay { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); background: rgba(0,0,0,.6); text-align: center; padding: 20px; }
-.stage { width: min(100%, calc((100vh - 420px) * var(--va, 16 / 9))); min-width: 420px; }
+.stage { width: min(100%, calc((100vh - 420px - var(--bar, 0px)) * var(--va, 16 / 9))); min-width: 420px; }
 .controls { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .controls .time { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 110px; }
 .controls select { background: var(--panel-2); color: var(--text); border: 1px solid var(--line-2); border-radius: 2px; padding: 5px 6px; }
@@ -228,7 +228,7 @@ table.stats.compact th, table.stats.compact td { padding: 5px 6px; font-size: 12
 .legend { display: flex; gap: 14px; color: var(--faint); font-size: 11.5px; margin-top: 2px; }
 .legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
 
-.side { display: flex; flex-direction: column; min-height: 0; max-height: calc(100vh - 210px); }
+.side { display: flex; flex-direction: column; min-height: 0; max-height: calc(100vh - 210px - var(--bar, 0px)); }
 .side .panel { padding: 12px; }
 .side-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; text-align: center; }
 .side-stats div b { display: block; font-size: 19px; font-weight: 650; font-variant-numeric: tabular-nums; }
@@ -642,7 +642,7 @@ input, textarea, .selectable { user-select: text; -webkit-user-select: text; }
 .replay.theatre { grid-template-columns: minmax(0, 1fr) 360px; row-gap: 12px; }
 .replay.theatre .stage { display: contents; }
 .replay.theatre .stage > * { grid-column: 1 / -1; min-width: 0; }
-.replay.theatre .stage > .pwrap, .replay.theatre .stage > .hud { width: min(100%, calc((100vh - 230px) * var(--va, 16 / 9) + var(--tabw, 0px))); justify-self: center; box-sizing: border-box; }
+.replay.theatre .stage > .pwrap, .replay.theatre .stage > .hud { width: min(100%, calc((100vh - 230px - var(--bar, 0px)) * var(--va, 16 / 9) + var(--tabw, 0px))); justify-self: center; box-sizing: border-box; }
 .replay.theatre .stage > .hud { margin-top: -4px; }
 .replay.theatre .stage > #board { grid-column: 1; }
 .replay.theatre .stage > #board > * { margin-top: 0; }

@@ -9,7 +9,7 @@ const SOLO_SCORE = 5;
 
 // A match in an old video, as if it were one of the player's list.
 const oldMatches = (view) => (view?.videos || []).flatMap((v) => v.found.filter((f) => f.twin !== "recorded").map((f) => ({ ...f, ended_ms: f.started_ms, old: true, file: v.name, group: v.group })));
-async function loadOld() { try { state.old = await invoke("old_recordings"); } catch (e) { state.old = null; toast(esc(e)); } }
+async function loadOld() { try { state.old = await invoke("old_recordings"); importBar(state.old.now); } catch (e) { state.old = null; toast(esc(e)); } }
 
 const sourcePicker = () => `<div class="ed-seg hl-from" role="group" aria-label="Where the moments are from">${[["", "Your matches"], ["old", "From your videos"]].map(([k, t]) => `<button data-from="${k}" aria-pressed="${(state.hlFrom || "") === k}">${t}</button>`).join("")}</div>`;
 function wireSource(el) {
@@ -30,16 +30,24 @@ async function addOldFolder() {
   toast(n ? `${plural(n, "video")} added.` : "There's nothing new in that folder.");
 }
 
-// Below the title: the folders, and how far the reading is.
+const noName = () => !state.settings?.player_name;
+// What the reading is doing, while there's something left to read.
+function oldLine(now, file) {
+  const why = { paused: "Paused.", game: "Waiting for THE FINALS to close.", viewer: "Finals Replay is recording, so this app can't read them now. Close it and start VSHUB Clips again." }[now.held];
+  return why || (now.at_once > 1 ? `Reading ${now.at_once} at once.` : now.at_once ? (file ? `Reading ${file}` : "Reading one.") : noName() ? "Set your in-game name in Settings first." : "Starting soon.");
+}
+
+// Below the title: the folders, and how far the reading is. On Highlights only
+// what's new for it: the bar at the top tells the rest there.
 function oldStatus() {
+  if (!$("#im")) return state.oldNew ? `<div class="old-new"><button class="btn small primary" id="old-new">${ico("sparkles")}Show what was found since</button></div>` : "";
   const { now, videos, folders } = state.old, read = videos.filter((v) => v.state !== "waiting").length, bad = videos.filter((v) => v.state === "failed");
   const file = now.id && videos.find((v) => v.id === now.id)?.name;
-  const why = { paused: "Paused.", game: "Waiting for THE FINALS to close.", viewer: "Finals Replay is recording, so this app can't read them now. Close it and start VSHUB Clips again." }[now.held];
-  const left = now.waiting, line = !left ? `All ${plural(videos.length, "video")} read.` : why || (state.settings?.player_name ? (now.at_once > 1 ? `Reading ${now.at_once} at once.` : file ? `Reading ${file}` : "Starting soon.") : "Set your in-game name in Settings first.");
+  const left = now.waiting, line = left ? oldLine(now, file) : `All ${plural(videos.length, "video")} read.`;
   return `<section class="old-s" aria-label="Old recordings">
     <div class="old-l"><div class="old-t"><b>${left ? `${read} of ${videos.length} videos read` : line}</b>${left ? `<span class="sub">${esc(line)}</span>` : ""}</div>
       ${left && now.held !== "viewer" ? `<button class="btn small" id="old-pause">${state.old.paused ? `${ico("play")}Continue` : `${ico("pause")}Pause`}</button>` : ""}
-      ${$("#im") ? `<button class="btn small" id="old-add">${ico("plus")}Add a folder</button>` : `<a class="btn small" href="#/import">${ico("folder-open")}Import videos</a>`}</div>
+      <button class="btn small" id="old-add">${ico("plus")}Add a folder</button></div>
     ${left ? `<div class="meter"><div style="width:${(((read + (now.id ? now.progress : 0)) / Math.max(1, videos.length)) * 100).toFixed(1)}%"></div></div>` : ""}
     ${state.oldNew ? `<div class="old-new"><button class="btn small primary" id="old-new">${ico("sparkles")}Show what was found since</button></div>` : ""}
     ${(state.old.maybe || []).slice(0, 1).map(([n, c]) => `<div class="old-who" role="group" aria-label="Another name of yours"><span>${ico("circle-question-mark")}<span>Did you play as <b>${esc(n)}</b>? ${c === 1 ? "A video looks" : `${c} videos look`} like yours under that name.</span></span><button class="btn small primary" data-me="1">Yes, that's me</button><button class="btn small" data-me="">No</button></div>`).join("")}
@@ -57,7 +65,7 @@ function wireOldStatus() {
   if (draft != null) $("#old-n").value = draft;
   if (at) { $("#old-n").focus(); $("#old-n").setSelectionRange(...at); }
   if ($("#old-add")) $("#old-add").onclick = addOldFolder;
-  if ($("#old-pause")) $("#old-pause").onclick = async () => { try { state.old = await invoke("pause_old", { on: !state.old.paused }); } catch (e) { toast(esc(e)); } wireOldStatus(); $("#old-pause")?.focus(); };
+  if ($("#old-pause")) $("#old-pause").onclick = async () => { try { state.old = await invoke("pause_old", { on: !state.old.paused }); importBar(state.old.now); } catch (e) { toast(esc(e)); } wireOldStatus(); $("#old-pause")?.focus(); };
   if ($("#old-new")) $("#old-new").onclick = async () => { state.oldNew = false; await loadOld(); paintMoments(true); };
   $$("[data-me]", box).forEach((b) => (b.onclick = async () => {
     const [name] = state.old.maybe[0], before = state.old.now.waiting;
@@ -84,6 +92,7 @@ function wireOldStatus() {
 }
 // How the reading goes, told by the app.
 function oldNow(now) {
+  importBar(now);
   const o = state.old; if (!o) return;
   const next = now.waiting !== o.now.waiting, first = !momentsOf(oldMatches(o)).length;
   o.now = now;
@@ -93,7 +102,7 @@ function oldNow(now) {
     loadOld().then(() => { if (document.activeElement?.matches("#im select")) document.activeElement.onblur = () => paintImport(); else paintImport(); });
     return;
   }
-  if (state.hlFrom !== "old" || !$("#old-status")) { if (next) state.old = null; return; }
+  if (state.hlFrom !== "old" || !$("#old-status")) { if (next) { state.old = null; listsSoon(); } return; }
   if (!next) { wireOldStatus(); return; }
   // Cards someone is looking at stay put until they ask for more.
   invoke("old_recordings").then((v) => {
@@ -143,9 +152,9 @@ function weaponReel(list, weapon) {
 }
 
 function paintOld(el, all) {
-  const o = state.old, head = (more = "") => `<div class="clips-h"><div><h1>Highlights</h1><p>Click the ones you want in your reel, pick a layout and create the video.</p></div>${more}</div>${sourcePicker()}`;
-  if (!o || !o.folders.length) {
-    el.innerHTML = `${head()}<section class="old-e"><h2>Use videos you already have</h2><p>Import a folder of THE FINALS videos. The app finds your elims, team wipes and wins in them, and which weapon each one was with. Full matches join your matches and stats too.</p><a class="btn primary" href="#/import">${ico("folder-open")}Import videos</a></section>`;
+  const o = state.old, none = !o || !o.folders.length, head = (more = "") => `<div class="clips-h"><div><h1>Highlights</h1><p>Click the ones you want in your reel, pick a layout and create the video.</p></div>${more}${none ? "" : importLink()}</div>${sourcePicker()}`;
+  if (none) {
+    el.innerHTML = `${head()}<section class="old-e"><h2>Use videos you already have</h2><p>Import a folder of THE FINALS videos. The app finds your elims, team wipes and wins in them, and which weapon each one was with. Full matches join your matches and stats too.</p>${importLink("primary")}</section>`;
     wireSource(el); return;
   }
   const every = oldMatches(o), time = new Map();
