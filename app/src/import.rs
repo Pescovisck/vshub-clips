@@ -273,6 +273,9 @@ struct Inner {
     made: HashMap<String, Made>,
     /// Being read now.
     busy: HashSet<String>,
+    /// To be gone through again, out of sight: the player's videos were read,
+    /// and what was found in them is there until something better is.
+    again: HashSet<String>,
 }
 
 #[derive(Default)]
@@ -283,14 +286,22 @@ impl Library {
     pub fn open(&self, recordings: &Path) {
         let root = recordings.join("imported");
         let mut list: List = std::fs::read_to_string(root.join("videos.json")).ok().and_then(|t| serde_json::from_str(&t).map_err(|e| log::warn!("old recordings: {e}")).ok()).unwrap_or_default();
+        let mut again = HashSet::new();
         for v in &mut list.videos {
-            // What went wrong last time may not this time.
-            if v.state == State::Failed || v.version < VERSION {
+            let kept = v.reads == READS && kept(&root, &v.id).exists();
+            if v.state == State::Waiting && kept {
+                (v.state, v.version) = (State::Done, 0); // it was read, by a version that showed this as reading
+            }
+            if v.state == State::Done && v.version < VERSION && !kept {
                 v.state = State::Waiting;
+            }
+            // What went wrong last time may not this time.
+            if v.state == State::Failed || v.state == State::Done && v.version < VERSION {
+                again.insert(v.id.clone());
             }
         }
         self.1.remember(&list.costs);
-        *self.0.lock() = Inner { root, list, made: HashMap::new(), busy: HashSet::new() };
+        *self.0.lock() = Inner { root, list, made: HashMap::new(), busy: HashSet::new(), again };
     }
 
     pub fn store(&self) -> Result<Store> {
@@ -312,8 +323,24 @@ impl Library {
         self.0.lock().list.videos.iter().filter(|v| v.state == State::Waiting && v.path.exists()).count()
     }
 
+    /// Those that are gone through again without a word.
+    pub fn again(&self) -> usize {
+        let i = self.0.lock();
+        i.list.videos.iter().filter(|v| v.state != State::Waiting && i.again.contains(&v.id) && v.path.exists()).count()
+    }
+
+    /// Of the ones being read, those the player waits for.
+    pub fn shown(&self, mut going: Vec<(String, f32)>) -> Vec<(String, f32)> {
+        let i = self.0.lock();
+        going.retain(|g| i.list.videos.iter().any(|v| v.id == g.0 && v.state == State::Waiting));
+        going
+    }
+
+    /// Only while there's something to read: with nothing left, there's no
+    /// button to continue either.
     pub fn paused(&self) -> bool {
-        self.0.lock().list.paused
+        let on = self.0.lock().list.paused;
+        on && self.waiting() > 0
     }
 
     pub fn pause(&self, on: bool) -> Result<()> {
@@ -338,10 +365,16 @@ impl Library {
         if gone.is_empty() && !more {
             return Ok(());
         }
-        for v in i.list.videos.iter_mut().filter(|v| v.state == State::Done) {
+        let Inner { list, again, .. } = &mut *i;
+        for v in list.videos.iter_mut().filter(|v| v.state == State::Done) {
             let found: Vec<Session> = v.reports.iter().filter_map(|id| store.load_session(id).ok()).collect();
             if v.reads == READS || found.iter().any(|s| gone.contains(&s.player_name)) || (more && !highlights::mostly_known(&found)) {
-                v.state = State::Waiting;
+                if v.reads == READS {
+                    v.version = 0; // also when the app is closed before that
+                    again.insert(v.id.clone());
+                } else {
+                    v.state = State::Waiting;
+                }
             }
         }
         i.list.names = new;
@@ -413,6 +446,7 @@ impl Library {
         i.list.videos = stay;
         for v in &gone {
             i.made.remove(&v.id);
+            i.again.remove(&v.id);
             let _ = std::fs::remove_file(i.kept(&v.id));
             forget(&store, &v.reports);
         }
@@ -507,7 +541,7 @@ impl Library {
     /// until it was read.
     pub fn next(&self) -> Option<Video> {
         let mut i = self.0.lock();
-        let v = i.list.videos.iter().filter(|v| v.state == State::Waiting && !i.busy.contains(&v.id) && v.path.exists()).min_by_key(|v| v.turn()).cloned()?;
+        let v = i.list.videos.iter().filter(|v| (v.state == State::Waiting || i.again.contains(&v.id)) && !i.busy.contains(&v.id) && v.path.exists()).min_by_key(|v| v.turn()).cloned()?;
         i.busy.insert(v.id.clone());
         Some(v)
     }
@@ -560,7 +594,7 @@ impl Library {
     /// Whether there's something for the graphics card to read, or to try it for.
     pub fn wants_card(&self) -> bool {
         let i = self.0.lock();
-        i.list.videos.iter().any(|v| v.state == State::Waiting && v.reads != READS || i.list.card != CARD && v.card != CARD)
+        i.list.videos.iter().any(|v| (v.state == State::Waiting || i.again.contains(&v.id)) && v.reads != READS || i.list.card != CARD && v.card != CARD)
     }
 
     /// The graphics card was tried. When it reads well (`on`), what Windows
@@ -662,12 +696,18 @@ impl Library {
         }
         x.reads = if state == State::Done { READS } else { 0 };
         x.other = other;
+        let read = state == State::Done;
         (x.state, x.error, x.feed, x.version, x.reports) = (state, error, feed, VERSION, reports);
         if i.list.names != others {
             // They changed meanwhile.
             if let Some(x) = i.list.videos.iter_mut().find(|x| x.id == v.id) {
-                x.state = State::Waiting;
+                if read { x.version = 0 } else { x.state = State::Waiting }
             }
+        }
+        if i.list.names == others || !read {
+            i.again.remove(&v.id);
+        } else {
+            i.again.insert(v.id.clone());
         }
         i.made.remove(&v.id);
         i.list.costs = costs;
@@ -750,6 +790,11 @@ impl List {
     }
 }
 
+/// Where what was read in a video is kept.
+fn kept(root: &Path, id: &str) -> PathBuf {
+    root.join("reads").join(format!("{id}.json.gz"))
+}
+
 impl Inner {
     /// Works out what's in each video where that isn't known yet, and which
     /// matches are there twice.
@@ -786,7 +831,7 @@ impl Inner {
 
     /// Where what was read in a video is kept.
     fn kept(&self, id: &str) -> PathBuf {
-        self.root.join("reads").join(format!("{id}.json.gz"))
+        kept(&self.root, id)
     }
     fn save(&self) -> Result<()> {
         std::fs::create_dir_all(&self.root)?;
@@ -1239,6 +1284,48 @@ mod tests {
         assert_eq!(waiting(), ["unknown"]);
         lib.set_names(vec!["Other".into()]).unwrap();
         assert_eq!(waiting(), ["former", "unknown"]);
+    }
+
+    #[test]
+    fn what_was_read_stays_read_after_an_update() {
+        let (rec, old) = (folder("quiet-rec"), folder("quiet-old"));
+        for (n, name) in ["a.mp4", "b.mp4", "c.mp4", "d.mp4"].iter().enumerate() {
+            video(&old.join(name), 30_000, n + 1);
+        }
+        let lib = Library::default();
+        lib.open(&rec);
+        lib.add(&old).unwrap();
+        let name = |v: &Video| v.path.file_stem().unwrap().to_string_lossy().into_owned();
+        {
+            let mut i = lib.0.lock();
+            let root = i.root.clone();
+            for v in &mut i.list.videos {
+                // b was left waiting by a version that showed this, and what was read in c is gone.
+                (v.state, v.version, v.reads) = (if name(v) == "b" { State::Waiting } else { State::Done }, VERSION - 1, READS);
+                match name(v).as_str() {
+                    "c" => {}
+                    "d" => (v.state, v.reads) = (State::Failed, 0),
+                    _ => save_kept(&kept(&root, &v.id), &Kept { feed: None, last_t: 0, observations: Vec::new() }).unwrap(),
+                }
+            }
+            i.list.paused = true;
+            i.save().unwrap();
+        }
+        lib.open(&rec);
+        assert_eq!((lib.waiting(), lib.again(), lib.paused()), (1, 3, true));
+        let of = |n: &str| lib.0.lock().list.videos.iter().find(|v| name(v) == n).unwrap().clone();
+        assert_eq!((of("a").state, of("b").state, of("c").state, of("d").state), (State::Done, State::Done, State::Waiting, State::Failed));
+        // Only the one that's really read is shown.
+        let all = ["a", "b", "c", "d"].map(|n| (of(n).id, 0.5)).to_vec();
+        assert_eq!(lib.shown(all), [(of("c").id, 0.5)]);
+        // Gone through once, and with nothing to wait for nothing is paused.
+        let (a, prof) = (of("a"), HudProfile::default_profile());
+        assert!(lib.read(&a, "P", &prof, 1, None, &|| false, &|_| {}).unwrap());
+        assert_eq!((lib.waiting(), lib.again(), of("a").version), (1, 2, VERSION));
+        std::fs::remove_file(old.join("c.mp4")).unwrap();
+        assert!(!lib.paused());
+        lib.open(&rec);
+        assert_eq!((lib.waiting(), lib.again()), (0, 2));
     }
 
     #[test]

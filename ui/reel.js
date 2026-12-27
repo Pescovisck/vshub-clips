@@ -68,13 +68,22 @@ async function makeStills() {
     if (!img.isConnected || !key) continue; // drawn again since: that one asks too
     let s = STILLS.made.get(key);
     if (!s) {
-      try { s = await makeStill(v, key.slice(0, key.lastIndexOf("|"))); } catch { continue; } // can't be read: stays black
+      try { s = await makeStill(v, key.slice(0, key.lastIndexOf("|"))); } catch {
+        // The disk may have been busy: once more, after the others. Then it stays black.
+        if (!img.dataset.again) { img.dataset.again = "1"; STILLS.wanted.push(img); }
+        continue;
+      }
       STILLS.made.set(key, s);
       if (STILLS.made.size > STILLS.kept) { const [k, old] = STILLS.made.entries().next().value; STILLS.made.delete(k); URL.revokeObjectURL(old.url); }
     }
     $$("img[data-still]").forEach((i) => { if (i.dataset.still === key) { i.src = s.url; i.dataset.size = s.size; i.removeAttribute("data-still"); } });
   }
   letGo(v); STILLS.players--;
+}
+function allBlack(c) {
+  const s = document.createElement("canvas"), g = s.getContext("2d"); s.width = 32; s.height = 18;
+  g.drawImage(c, 0, 0, 32, 18);
+  return g.getImageData(0, 0, 32, 18).data.every((x, i) => i % 4 === 3 || x < 8);
 }
 async function makeStill(v, src) {
   const at = src.lastIndexOf("#t="), done = (ev) => new Promise((ok, no) => {
@@ -83,10 +92,21 @@ async function makeStill(v, src) {
     v.addEventListener(ev, good); v.addEventListener("error", bad);
   });
   const open = done("loadedmetadata"); v.src = src.slice(0, at); await open;
-  const there = done("seeked"); v.currentTime = Math.min(+src.slice(at + 3), v.duration || 0); await there;
+  const to = Math.min(+src.slice(at + 3), v.duration || 0), wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  // The video says it's there a moment before its picture is, and then draws
+  // black. In a hidden window it never tells, so not for long.
+  let asked;
+  const shown = new Promise((ok) => { const ask = () => (asked = v.requestVideoFrameCallback((_, f) => (Math.abs(f.mediaTime - to) < 0.5 ? ok() : ask()))); ask(); });
+  const there = done("seeked"); v.currentTime = to; await there;
+  await Promise.race([shown, wait(1000)]);
+  v.cancelVideoFrameCallback(asked);
   const c = document.createElement("canvas"), k = Math.min(1, 640 / Math.min(v.videoWidth, v.videoHeight * 16 / 9));
   c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
-  c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+  for (let n = 0; ; n++) {
+    c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+    if (n === 3 || !allBlack(c)) break; // some moments are black
+    await wait(100);
+  }
   const b = await new Promise((ok) => c.toBlob(ok, "image/jpeg", 0.85));
   if (!b) throw new Error("no picture");
   return { url: URL.createObjectURL(b), size: `${v.videoWidth}x${v.videoHeight}` };

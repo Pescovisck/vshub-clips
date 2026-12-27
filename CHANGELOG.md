@@ -1,14 +1,23 @@
 # Changelog
 
 VSHUB Clips has its own version numbers, starting at 0.1.0. It was split off
-from Finals Replay 0.5.0. Every build that's handed out has its own number: the
-middle one goes up for new features, the last one for fixes and small changes,
-and 1.0.0 is the first public release.
+from Finals Replay 0.5.0. The middle number goes up for new features, the last
+one for fixes and small changes. Every build has its own number, also the ones
+only made for testing, so some numbers are skipped here: what was new in those
+is under the version that was published after them.
+
+## 0.21.4 (2026-12-27)
+
+- Tonight compares your session with your usual: K/D, win rate, elims and revives, against your own earlier
+  matches in the same modes. If something went wrong clearly more often than usual, it gives you one thing to
+  work on, with the moment that shows it.
+- Videos you imported stay imported after an update. When a new version sorts them better, it goes through what
+  it already read quietly in the background, without showing it as a new import. The same goes for another
+  name you add, and for trying a video again that couldn't be read.
+- Small pictures of videos no longer turn out black now and then.
 
 ## 0.20.1 (2026-12-27)
 
-Everything since 0.19.1:
-
 - Importing videos no longer leaves the app holding gigabytes of memory. The small pictures on the import
   page, Highlights and Videos each kept a video open; now they're only pictures.
 - The app uses less memory while it's in the tray or minimized.
@@ -22,38 +31,6 @@ Everything since 0.19.1:
   by age or by the storage limit.
 - When the oldest match lost its video to the storage limit, the next one could lose its first minutes. Not
   anymore.
-- The contracts next to the scoreboard no longer decide a match's mode. A Heavy Hitters clip came out as
-  Power Shift because of one.
-- More videos from World Tour are recognized as Cashout, also when half of the title is covered.
-- Modes such as Team Deathmatch and Heavy Hitters no longer say "tournament".
-- "What went wrong": a death is counted in one team wipe, not in two that follow each other closely.
-- The window's own buttons stay on screen in a small window, also beside the update button.
-- The import bar shows the time left first, so a small window doesn't cut it off, and no longer counts
-  videos that were deleted.
-- "Correct" on a match from a video shows how the match ended as the app read it.
-- Choosing an event mode by hand also puts the match on that event's map.
-- Graphs show the year when they cover more than one.
-
-Videos you already added are sorted again once. That's quick: they aren't read again.
-
-## 0.20.0 (2026-12-27)
-
-- Importing videos no longer leaves the app holding gigabytes of memory. The small pictures on the import
-  page, Highlights and Videos each kept a video open; now they're only pictures.
-- The app uses less memory while it's in the tray or minimized.
-- Match card: a picture of a match with the result, your numbers, the score and your best weapon. Open a match
-  and press Match card, then copy it into a chat or save it. Your name can be left off, and your teammates'
-  names are only on it if you add them.
-- Settings > Storage: let the app delete the videos of matches older than 7 to 180 days. It's off unless you
-  turn it on, and tells you first how many matches lose their video. Results and stats stay, and so do saved
-  clips, reels and videos you imported.
-- Keep a match with the pin in Matches, or "Keep video" on its page: its video isn't deleted to free up space,
-  by age or by the storage limit.
-- When the oldest match lost its video to the storage limit, the next one could lose its first minutes. Not
-  anymore.
-
-## 0.19.2 (2026-12-27)
-
 - The contracts next to the scoreboard no longer decide a match's mode. A Heavy Hitters clip came out as
   Power Shift because of one.
 - More videos from World Tour are recognized as Cashout, also when half of the title is covered.
@@ -70,63 +47,6 @@ Videos you already added are sorted again once. That's quick: they aren't read a
 
 ## 0.19.1 (2026-12-27)
 
-Everything since 0.15.2:
-
-- Import your videos: add a folder of THE FINALS videos from any recorder and watch the app sort them.
-  Full matches go into Matches and Stats, marked "From a video", and clips go to Highlights. If one is in
-  the wrong place, move it with one click. Your videos are only read, never changed.
-- If the app couldn't read a match's mode, map or how it ended, it asks you. You can correct all of that
-  on the import page and on the match's own page.
-- While videos are imported, a bar on every page shows how far it is and how long it still takes.
-- Choose how much of your PC importing uses: Light, Balanced or Fast. You can change it at any time.
-- Your elims are counted better in videos. With a fast graphics card, the kill feed is read on it, for
-  which the app downloads about 16 MB once. Videos you already added are read once more.
-- If you played under another name in some videos, the app notices and asks if it was you.
-- Limited-time and past modes, such as Heavy Hitters, Blast Off, Bank It and Terminal Attack, in a group
-  of their own.
-- Smaller recordings: with a graphics card that can record in AV1, matches take about 30% less space.
-  It's off until you turn it on in Settings, under Recording. What you save or share from them is H.264,
-  so it plays anywhere.
-- Drag the window from anywhere on the top bar.
-
-## 0.19.0 (2026-12-27)
-
-- Importing videos tells how long it still takes, from how fast it's going on your PC.
-- Choose how much of your PC importing uses: Light, Balanced or Fast. It starts at Balanced, and you can
-  change it while videos are being read, on the import page, on the bar and in Settings. It needs less
-  memory too.
-- A match from a video can be corrected on its own page: its mode, its map, how it ended, or that it's
-  only a clip. It's the same as on the import page.
-- Limited-time and past modes: Heavy Hitters, Blast Off, Bank It, Bunny Bash, Close Quarters, Dragon's
-  Claim, Ghoul Rush, Head 2 Head, Heaven or Else, Jingle Blast, Orbital Hitters, Smoking Guns, Snowball
-  Blitz, Solo Bank It, Steal the Spotlight, Super Cashball and Terminal Attack. They have a group of their
-  own in the list, and their arenas are in the list of maps.
-- Advertising boards behind the kill feed no longer count as someone eliminating you.
-
-## 0.18.0 (2026-12-27)
-
-- Smaller recordings: with a graphics card that can record in AV1, matches take about 30% less space and
-  look about the same. Turn it on in Settings, under Recording. It's off until you do. If it doesn't work
-  on your PC, recording goes on in H.264.
-- Whole matches and clips you save from AV1 recordings are converted to H.264, so they play anywhere. That
-  also goes for videos from other recorders that aren't H.264.
-- While your videos are imported, a bar on every page shows how far it is. Click it to watch them being
-  sorted, or pause it there. When it's done it says how many matches and clips there were, and if any need
-  an answer from you.
-- Recording no longer leaves an empty file behind when a match ends just before the next part starts.
-- "Import videos" is on Highlights too, and opens the same page as on Matches.
-
-## 0.17.0 (2026-12-27)
-
-- Your elims are counted better in videos: a name that was only read in part no longer counts an elim
-  twice, and what happened before a clip starts isn't counted in it.
-- With a fast graphics card, the kill feed in your videos is read on it. It finds faint names that
-  Windows' text reader misses. The app downloads what it needs for that once, about 16 MB, and reads
-  the videos you already added again. Without such a card everything works as before.
-- If you played under another name in some videos, the app notices and asks if it was you.
-
-## 0.16.0 (2026-12-27)
-
 - Import your videos: a page that shows videos from any recorder being read and sorted into full matches
   and clips. Each match says what it was known by. If one is in the wrong place, move it with one click.
 - Full matches from your videos are in Matches and Stats now, on the day they were recorded and marked
@@ -136,25 +56,47 @@ Everything since 0.15.2:
 - If the app couldn't read a match's mode, map or how it ended, it asks you. A match with no known end
   stays out of your stats until you answer. You can correct the others too.
 - A match that's in two videos, or that this app recorded as well, counts once.
+- A match from a video can be corrected on its own page too: its mode, its map, how it ended, or that it's
+  only a clip.
+- While your videos are imported, a bar on every page shows how far it is. Click it to watch them being
+  sorted, or pause it there. When it's done it says how many matches and clips there were, and if any need
+  an answer from you.
+- Importing videos tells how long it still takes, from how fast it's going on your PC.
+- Choose how much of your PC importing uses: Light, Balanced or Fast. It starts at Balanced, and you can
+  change it while videos are being read, on the import page, on the bar and in Settings.
+- Your elims are counted better in videos: a name that was only read in part no longer counts an elim
+  twice, and what happened before a clip starts isn't counted in it.
+- With a fast graphics card, the kill feed in your videos is read on it. It finds faint names that
+  Windows' text reader misses. The app downloads what it needs for that once, about 16 MB, and reads
+  the videos you already added again. Without such a card everything works as before.
+- If you played under another name in some videos, the app notices and asks if it was you.
+- Limited-time and past modes: Heavy Hitters, Blast Off, Bank It, Bunny Bash, Close Quarters, Dragon's
+  Claim, Ghoul Rush, Head 2 Head, Heaven or Else, Jingle Blast, Orbital Hitters, Smoking Guns, Snowball
+  Blitz, Solo Bank It, Steal the Spotlight, Super Cashball and Terminal Attack. They have a group of their
+  own in the list, and their arenas are in the list of maps.
+- Advertising boards behind the kill feed no longer count as someone eliminating you.
+- Smaller recordings: with a graphics card that can record in AV1, matches take about 30% less space and
+  look about the same. Turn it on in Settings, under Recording. It's off until you do. If it doesn't work
+  on your PC, recording goes on in H.264.
+- Whole matches and clips you save from AV1 recordings are converted to H.264, so they play anywhere. That
+  also goes for videos from other recorders that aren't H.264.
+- "Import videos" is on Highlights too, and opens the same page as on Matches.
+- Recording no longer leaves an empty file behind when a match ends just before the next part starts.
 - Matches from another year show the year.
 - Drag the window from anywhere on the top bar, tabs and logo included. A click on a tab still opens it.
 
 ## 0.15.2 (2026-12-27)
 
-- Old recordings: add a folder of THE FINALS videos on Highlights, from any recorder, and the app
-  finds the best moments in them while the game is closed. Pick a weapon to put the best of it in
-  a reel. Your videos are only read, never changed.
-- Your reel is made in steps: the clips, then the layout and the name, then the music.
-- Reel of the night: a vertical video of your best moments, made when you close the game. It's off
-  until you turn it on in Settings, under Reports.
-- Copy for Discord: makes a small copy of a video, ready to paste in a chat with Ctrl+V.
-- Your rank over time, on Stats under Rank.
-- "Check recording" in Settings records a few seconds and tells you if something's wrong. The first
-  setup does it too.
-- Once a video is on YouTube, its button becomes "View on YouTube" and opens it there.
-
-## 0.15.1 (2026-12-26)
-
+- Highlights from recordings you already have: on Highlights, open "Old recordings" and add a folder
+  of THE FINALS videos, from any recorder. The app reads them in the background while the game is
+  closed, and finds your multiple elims, team wipes, paybacks and wins in them. You can pause it.
+- Full matches give moments like your own matches do. A short clip stays one moment, named after what
+  happens in it.
+- Pick a weapon to see what you have with it and for how long, then put the best of it, up to ten
+  minutes, in your reel with one press.
+- Your videos are only read. The app never changes, moves or deletes them, and they stay out of your
+  matches and stats.
+- The kill feed of older seasons, which was drawn at an angle, can be read too, with its weapons.
 - Old recordings count your elims right: each row of the kill feed is followed while it's on screen, so
   an elim counts once however often its name is read, and at the time it happened. More of them have
   their weapon.
@@ -164,13 +106,7 @@ Everything since 0.15.2:
 - A video of three minutes or less is a clip and stays whole. Longer ones are read as matches.
 - Old recordings are read many times faster: only the pictures that are looked at are unpacked, and
   several videos are read at once. What was read is kept, so a later version or a new name doesn't
-  have to go through the videos again. This version reads them once more.
-- An elim read twice in one of your own matches is shown once in your highlights.
-- Your reel is made in steps now: the clips, then the layout and the name, then the music. Next and
-  Back go through them, and you can open any step by its name. The songs are listed right there.
-
-## 0.14.0 (2026-12-26)
-
+  have to go through the videos again.
 - The first setup now checks that recording works. It records 6 seconds, plays them back, and checks
   the picture, the game's sound, your microphone, and that Windows can read the text the app needs.
   If something's wrong, it says what to do. With THE FINALS open it checks the game itself. You can
@@ -192,19 +128,9 @@ Everything since 0.15.2:
 - In Diamond 1 and above, your own score on the public leaderboard is saved whenever the app compares
   you with the Top 500, and fills in the graph where no match was recorded. It needs your in-game name
   with its number, like Name#1234.
-
-## 0.13.0 (2026-12-26)
-
-- Highlights from recordings you already have: on Highlights, open "Old recordings" and add a folder
-  of THE FINALS videos, from any recorder. The app reads them in the background while the game is
-  closed, and finds your multiple elims, team wipes, paybacks and wins in them. You can pause it.
-- Full matches give moments like your own matches do. A short clip stays one moment, named after what
-  happens in it.
-- Pick a weapon to see what you have with it and for how long, then put the best of it, up to ten
-  minutes, in your reel with one press.
-- Your videos are only read. The app never changes, moves or deletes them, and they stay out of your
-  matches and stats.
-- The kill feed of older seasons, which was drawn at an angle, can be read too, with its weapons.
+- Your reel is made in steps now: the clips, then the layout and the name, then the music. Next and
+  Back go through them, and you can open any step by its name. The songs are listed right there.
+- An elim read twice in one of your own matches is shown once in your highlights.
 - Once a video is on YouTube, its button becomes "View on YouTube" and opens it there. Publishing
   it again is in the "..." menu and asks first. While a video goes up, the button shows how far
   it is.
@@ -231,13 +157,6 @@ Everything since 0.15.2:
 
 ## 0.11.1 (2026-12-26)
 
-- Two matches played back to back are no longer joined into one. The countdown before the second
-  match was taken for the first match's clock still running.
-- Matches already joined that way are split in two again by themselves, each with its own numbers,
-  kill feed, map and video. Names and weapons you confirmed stay.
-
-## 0.11.0 (2026-12-26)
-
 - When the app isn't sure of a name or a weapon, it suggests one and you confirm it: open a
   finished match and press Start next to "things to confirm" above the feed. Each question has a
   picture from the video. Pick someone else if the guess is wrong, or skip it.
@@ -261,6 +180,10 @@ Everything since 0.15.2:
 - A kill feed row read twice, once with the wrong name in front, counts as one elimination.
 - Videos made without the graphics card keep every frame, at its own time. Windows evened out the
   frames on the way, which lost some and showed others twice.
+- Two matches played back to back are no longer joined into one. The countdown before the second
+  match was taken for the first match's clock still running.
+- Matches already joined that way are split in two again by themselves, each with its own numbers,
+  kill feed, map and video. Names and weapons you confirmed stay.
 
 ## 0.10.0 (2026-12-25)
 
@@ -295,13 +218,15 @@ Everything since 0.15.2:
   what's changed, and installs when you say so, once THE FINALS is closed and no video is
   being saved. This version is the last one to install by hand.
 
-## 0.9.1 (2026-12-25)
+The first public version. The versions before it were only for testing:
+
+### 0.9.1 (2026-12-25)
 
 - "Show in folder" opens the clip's own folder with the clip selected. It opened Documents
   whenever the path had a space in it.
 - Opening a folder that can't be reached, or a file that was moved or deleted, says so.
 
-## 0.9.0 (2026-12-25)
+### 0.9.0 (2026-12-25)
 
 - Match review: a match page has "What cost you" next to the feed. It lists the moments that
   hurt most, the worst first, up to five a round: your team wiped, fights you lost, going down
@@ -309,7 +234,7 @@ Everything since 0.15.2:
   three times or more. Click one to watch it.
 - It's worked out from what the app already read, so matches saved earlier have it too.
 
-## 0.8.0 (2026-12-25)
+### 0.8.0 (2026-12-25)
 
 - Highlights from your voice: with your microphone in the recording, the app hears when you
   laugh or shout and adds what led up to it to your highlights, at most three a match. When
@@ -319,7 +244,7 @@ Everything since 0.15.2:
   a switch under Microphone in Settings.
 - Matches recorded before this version don't get them: their sound has the game mixed in.
 
-## 0.7.0 (2026-12-25)
+### 0.7.0 (2026-12-25)
 
 - The app reads the weapon or gadget of each elim from its icon in the kill feed, for new
   matches. It's shown under your elims and deaths and in the full kill feed. An icon that
@@ -340,7 +265,7 @@ Everything since 0.15.2:
   changed, and installs when you say so. It waits until THE FINALS is closed and no video
   is being saved. Still off until the first public release.
 
-## 0.6.0 (2026-12-25)
+### 0.6.0 (2026-12-25)
 
 - Clips and reels can go straight to your YouTube channel. You connect the channel once, in
   your browser, then fill in a title, a description and who can watch it. It starts as
@@ -350,7 +275,7 @@ Everything since 0.15.2:
 - This only shows in versions set up with a Google project, which this one isn't yet
   (`docs/youtube.md`).
 
-## 0.5.0 (2026-12-25)
+### 0.5.0 (2026-12-25)
 
 - Reels can have music. Add a file of your own (MP3, M4A, AAC, WAV or FLAC), listen to it,
   choose where in the song it starts and how much you hear of the game and of the music. In
@@ -361,7 +286,7 @@ Everything since 0.15.2:
 - Videos can be made without the graphics card again, when that one can't do it. Windows'
   own encoder stopped partway with real recordings.
 
-## 0.4.0 (2026-12-25)
+### 0.4.0 (2026-12-25)
 
 - Reels have transitions: one clip whips, swipes, zooms, spins, flashes or glitches into
   the next, and its sound fades over. They're picked for you, all different before any
@@ -370,7 +295,7 @@ Everything since 0.15.2:
   play in full and the video stays as long as before. A title or banner in front of the
   game stays still.
 
-## 0.3.3 (2026-12-25)
+### 0.3.3 (2026-12-25)
 
 - Matches no longer use loading screens as map pictures, since they have the game's
   interface on them. A map shows the pictures in its own folder
@@ -379,18 +304,18 @@ Everything since 0.15.2:
 - The top of a match page shows more of the map's picture, and in a small window the map's
   color no longer runs under the numbers.
 
-## 0.3.2 (2026-12-25)
+### 0.3.2 (2026-12-25)
 
 - Resizing a layer with the slider keeps it centered; it used to grow to the right and
   down. Layers have handles on their edges too, buttons to center them, and lines that
   show when one is level with the middle of the video or with another layer.
 
-## 0.3.1 (2026-12-25)
+### 0.3.1 (2026-12-25)
 
 - The ready-made square and portrait layouts show the clock and the objectives. The kill
   feed covered them.
 
-## 0.3.0 (2026-12-25)
+### 0.3.0 (2026-12-25)
 
 - Layouts have their own page. Shape, layers, images, title, banner and background are
   edited only there, every change is saved, and Undo steps back.
@@ -406,7 +331,7 @@ Everything since 0.15.2:
   your first clip. One clip on its own works the same way.
 - A layout with a title shows the name of the video, so each video gets its own.
 
-## 0.2.1 (2026-12-25)
+### 0.2.1 (2026-12-25)
 
 - Running a newer installer updates the app in place, from any earlier version. It no
   longer asks whether to uninstall first, never deletes anything, and opens the app
@@ -414,7 +339,7 @@ Everything since 0.15.2:
 - Uninstalling asks once more before it deletes saved layouts, the reel and the
   highlight color. That only happens if you tick the box for it.
 
-## 0.2.0 (2026-12-25)
+### 0.2.0 (2026-12-25)
 
 - The clip editor packs the kill feed, health and other parts of the game's display
   around the action in a tight grid, with no empty areas.
@@ -430,7 +355,7 @@ Everything since 0.15.2:
 - "Pick the best" fills the reel for you, where you can see and change what it picked.
 - Settings shows the version at the top.
 
-## 0.1.0 (2026-12-25)
+### 0.1.0 (2026-12-25)
 
 - Its own app: name, icon, settings and installer, so it sits next to Finals
   Replay and opens the same recordings.
