@@ -20,7 +20,7 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::core::{GUID, HSTRING, Interface, PCSTR};
 
-use crate::accent::{Accent, Slowed, nearer};
+use crate::accent::{Accent, Slowed, Steady, nearer};
 use crate::clip::TICKS_PER_MS;
 use crate::export::Part;
 use crate::ocr::Image;
@@ -1256,8 +1256,7 @@ fn make(hardware: bool, shots: &[Shot], joins: &[usize], accents: &[Accent], pic
         let mut out: Option<Output> = None;
         let mut drawn = 0u64;
         let mut pace: Option<Pace> = None;
-        // How long a frame of the video is.
-        let mut one = SECOND / 60;
+        let mut steady = Steady::new(SECOND / 60);
         let mut coming: Option<Playing> = None;
         let mut offset = 0i64;
         for (i, shot) in shots.iter().enumerate() {
@@ -1274,7 +1273,7 @@ fn make(hardware: bool, shots: &[Shot], joins: &[usize], accents: &[Accent], pic
                         rate.1 *= p.one_in;
                         pace = Some(p);
                     }
-                    one = SECOND * rate.1 as i64 / rate.0 as i64;
+                    steady = Steady::new(SECOND * rate.1 as i64 / rate.0 as i64);
                     out.insert(Output::create(tmp, &card, now.scene, rate, has_sound, mixed.take(), squeeze)?)
                 }
             };
@@ -1301,19 +1300,17 @@ fn make(hardware: bool, shots: &[Shot], joins: &[usize], accents: &[Accent], pic
                 // In slow motion a frame lasts for several. It's drawn again for
                 // each, so that zooms and transitions stay smooth.
                 let slow = now.accent.slows(now.footage_at(t + dur / 2));
-                let times = if slow { ((dur + one / 2) / one).max(1) } else { 1 };
+                let times = steady.draw(t, dur, slow);
                 let rough = now.video.rate.0 < SMOOTH_FPS * now.video.rate.1;
-                let after = if times > 1 && rough { now.peek()? } else { None };
+                let after = if slow && rough { now.peek()? } else { None };
                 if let Some(s) = &after {
                     card.load(1, s, &now.video.size)?;
                 }
                 let whole = (t, dur);
-                for k in 0..times {
-                    let (t, next_t) = (whole.0 + whole.1 * k / times, whole.0 + whole.1 * (k + 1) / times);
-                    let dur = next_t - t;
+                for (t, dur) in times {
                     // A transition loads frames of the next clip in between.
                     card.load(0, &s, &now.video.size)?;
-                    card.mixed = if after.is_some() { k as f32 / times as f32 } else { 0.0 };
+                    card.mixed = if after.is_some() { ((t - whole.0) as f32 / whole.1 as f32).clamp(0.0, 1.0) } else { 0.0 };
                     card.closer = now.accent.closer(now.footage_at(t + dur / 2));
                     let ahead = (t + SOUND_AHEAD).min(end);
                     if let Some((_, start, _)) = join.filter(|(_, start, _)| coming.is_none() && ahead.max(t + dur) >= *start) {
@@ -1680,7 +1677,7 @@ mod tests {
         let accent = Accent { at: 2_000 * TICKS_PER_MS, slow: true, zoom: false };
         make(false, &shots, &[1], &[accent], &[], None, None, &out, &mut |_| {}, &|| false).unwrap();
         let h = crate::health::check_file(&out);
-        assert!(h.error.is_none(), "{h:?}");
+        assert!(h.error.is_none() && h.gaps <= 2, "{h:?}");
         assert!(h.video_frames.abs_diff(245) <= 4, "{h:?}");
         assert!((h.audio_s.unwrap() - 8.175).abs() < 0.06, "{h:?}");
         // Before, in the middle of it, after, and in the next clip.

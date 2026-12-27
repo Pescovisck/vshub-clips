@@ -19,10 +19,10 @@ struct Hump {
     gone: f64,
 }
 
-/// The moment is known from the kill feed, which is read up to a third of a
-/// second after the elim. So most of it is before.
+/// The moment is known from the kill feed, which is read a little after the
+/// elim: 0.2 s mostly, 0.6 s when it's hard to read. So most of it is before.
 const SLOW: Hump = Hump { from: -1200.0, full: -900.0, until: 200.0, gone: 600.0 };
-const NEAR: Hump = Hump { from: -1100.0, full: -500.0, until: 300.0, gone: 800.0 };
+const NEAR: Hump = Hump { from: -1200.0, full: -700.0, until: 300.0, gone: 800.0 };
 
 /// Slow, fast, slow, from 0 to 1.
 fn rise(x: f64) -> f64 {
@@ -111,6 +111,38 @@ impl Accent {
     /// How many times bigger the picture is at `t`.
     pub fn closer(&self, t: i64) -> f32 {
         if self.zoom { 1.0 + (CLOSER - 1.0) * NEAR.at(self.ms(t as f64)) as f32 } else { 1.0 }
+    }
+}
+
+/// When the frames of a video are drawn while the footage is slower: at a steady
+/// pace, whatever part of a frame each picture of the footage lasts.
+pub struct Steady {
+    /// How long a frame of the video is.
+    one: i64,
+    next: Option<i64>,
+}
+
+impl Steady {
+    pub fn new(one: i64) -> Self {
+        Self { one: one.max(1), next: None }
+    }
+
+    /// When to draw the picture that shows from `t` for `dur`, and for how long
+    /// each time. At its own pace it's once; slower, as often as it takes, which
+    /// is not at all when the video has fewer frames than the footage.
+    pub fn draw(&mut self, t: i64, dur: i64, slow: bool) -> Vec<(i64, i64)> {
+        if !slow {
+            self.next = None;
+            return vec![(t, dur)];
+        }
+        let (mut at, mut out) = (self.next.unwrap_or(t), Vec::new());
+        // Each frame shows what there is in the middle of it.
+        while at + self.one / 2 < t + dur {
+            out.push((at, self.one));
+            at += self.one;
+        }
+        self.next = Some(at);
+        out
     }
 }
 
@@ -231,6 +263,25 @@ mod tests {
             for t in (from..12_000).step_by(37) {
                 assert!((a.after(ms(from), a.length(ms(from), ms(t))) - ms(t)).abs() <= 2, "{from} {t}");
             }
+        }
+    }
+
+    #[test]
+    fn slow_frames_come_at_a_steady_pace() {
+        // Footage and video at 30 or 60 fps, a tick more or less.
+        for (footage, video) in [(333_333, 333_333), (333_334, 333_333), (166_667, 166_667), (166_666, 166_667), (333_333, 166_667), (166_667, 333_333)] {
+            let (a, mut steady) = (slow(2_000), Steady::new(video));
+            let mut at = Vec::new();
+            for i in 0..ms(4_000) / footage {
+                let (t, end) = (a.length(0, i * footage), a.length(0, (i + 1) * footage));
+                at.extend(steady.draw(t, end - t, a.slows((i * 2 + 1) * footage / 2)).iter().map(|f| f.0));
+            }
+            let gaps: Vec<i64> = at.windows(2).map(|w| w[1] - w[0]).collect();
+            let usual = video.max(footage);
+            assert!(gaps.iter().all(|g| *g >= video.min(footage) * 45 / 100 && *g <= usual * 16 / 10), "{footage} {video}: {gaps:?}");
+            // Only where it starts and ends may one be a little off.
+            let odd = gaps.iter().filter(|g| (**g - video).abs() > 10 && (**g - footage).abs() > 10).count();
+            assert!(odd <= 2, "{footage} {video}: {odd} of {gaps:?}");
         }
     }
 
