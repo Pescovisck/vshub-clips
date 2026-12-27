@@ -26,6 +26,7 @@ and 1.0.0 is the first public release.
   stays out of your stats until you answer. You can correct the others too.
 - A match that's in two videos, or that this app recorded as well, counts once.
 - Matches from another year show the year.
+- Drag the window from anywhere on the top bar, tabs and logo included. A click on a tab still opens it.
 
 ## 0.15.2 (2026-12-27)
 
