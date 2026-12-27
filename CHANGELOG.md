@@ -5,6 +5,22 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.19.2 (2026-12-27)
+
+- The contracts next to the scoreboard no longer decide a match's mode. A Heavy Hitters clip came out as
+  Power Shift because of one.
+- More videos from World Tour are recognized as Cashout, also when half of the title is covered.
+- Modes such as Team Deathmatch and Heavy Hitters no longer say "tournament".
+- "What went wrong": a death is counted in one team wipe, not in two that follow each other closely.
+- The window's own buttons stay on screen in a small window, also beside the update button.
+- The import bar shows the time left first, so a small window doesn't cut it off, and no longer counts
+  videos that were deleted.
+- "Correct" on a match from a video shows how the match ended as the app read it.
+- Choosing an event mode by hand also puts the match on that event's map.
+- Graphs show the year when they cover more than one.
+
+Videos you already added are sorted again once. That's quick: they aren't read again.
+
 ## 0.19.1 (2026-12-27)
 
 Everything since 0.15.2:

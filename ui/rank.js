@@ -139,11 +139,12 @@ function drawRankChart(el, pts, top = null) {
   const every = Math.max(1, Math.ceil(pts.length / 6));
   let xl = `<line x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}" class="axis"/>`;
   let lastLbl = "";
+  const year = yearsApart(pts.map((p) => p.at));
   pts.forEach((p, i) => {
     if (i % every === 0 || i === pts.length - 1) {
-      const lbl = new Date(p.at).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+      const lbl = shortDay(p.at, year);
       xl += `<line x1="${px(x(i))}" x2="${px(x(i))}" y1="${H - B}" y2="${H - B + 4}" class="tick"/>`;
-      if (lbl !== lastLbl && (i === pts.length - 1 || !i || x(pts.length - 1) - x(i) > 70)) xl += `<text x="${px(x(i))}" y="${H - 9}" class="gl" text-anchor="${i === pts.length - 1 ? "end" : i === 0 ? "start" : "middle"}">${lbl}</text>`;
+      if (lbl !== lastLbl && (i === pts.length - 1 || !i || x(pts.length - 1) - x(i) > (year ? 100 : 70))) xl += `<text x="${px(x(i))}" y="${H - 9}" class="gl" text-anchor="${i === pts.length - 1 ? "end" : i === 0 ? "start" : "middle"}">${lbl}</text>`;
       lastLbl = lbl;
     }
   });

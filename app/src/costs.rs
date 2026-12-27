@@ -134,10 +134,12 @@ fn of_match(round: usize, m: &Match, clock: &[(i64, u32)]) -> Vec<Cost> {
     let mut told: Vec<i64> = Vec::new();
 
     let wipes: Vec<_> = m.lobby.events.iter().filter(|e| e.kind == LobbyEventKind::Wipe && own(&e.team)).collect();
-    for w in &wipes {
-        // The last time each of you went down before it, and not picked up since.
+    for (i, w) in wipes.iter().enumerate() {
+        // The last time each of you went down before it, and not picked up
+        // since. What the wipe before it took isn't part of this one.
+        let from = wipes[..i].iter().map(|x| x.t_ms + WIPE_AFTER + 1).fold(w.t_ms - DEAD_MS, i64::max);
         let mut of: Vec<&Down> = Vec::new();
-        for d in downs.iter().filter(|d| (w.t_ms - DEAD_MS..=w.t_ms + WIPE_AFTER).contains(&d.t)) {
+        for d in downs.iter().filter(|d| (from..=w.t_ms + WIPE_AFTER).contains(&d.t)) {
             of.retain(|x| x.mate != d.mate);
             if !picked_up(d, (w.t_ms - d.t).max(0)) {
                 of.push(d);
@@ -350,6 +352,15 @@ mod tests {
         assert!(costs(&s).is_empty());
         s.matches[0].events = vec![died(516_000, "X")];
         assert_eq!(kinds(&s), [CostKind::Late]);
+    }
+
+    /// From a match: wiped at 619 s and again at 645 s, with a death at 631 s.
+    #[test]
+    fn a_death_is_part_of_one_wipe() {
+        let s = game(vec![died(603_000, "X"), died(645_000, "X")], vec![mate(631_000, "Moss")], &[619_000, 645_000], None);
+        let mut at: Vec<Vec<i64>> = costs(&s).into_iter().filter(|c| c.kind == CostKind::Wiped).map(|c| c.at).collect();
+        at.sort();
+        assert_eq!(at, [vec![603_000, 631_000], vec![645_000]]);
     }
 
     #[test]

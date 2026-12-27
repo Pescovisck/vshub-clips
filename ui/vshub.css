@@ -6,16 +6,16 @@
 /* ---------- header ---------- */
 .topbar { display: flex; align-items: stretch; gap: 12px; height: 60px; flex: none; padding-left: 22px; background: var(--fin); color: var(--on-fin); }
 .stripe { flex: none; height: 6px; background: var(--stripe); }
-.brand { display: flex; align-items: center; gap: 12px; }
+.brand { flex: none; display: flex; align-items: center; gap: 12px; }
 .brand svg { height: 26px; width: auto; display: block; }
 .brand i { width: 2px; height: 26px; background: currentColor; transform: skewX(-14deg); }
 .brand span { font: 400 24px/1 var(--font-title); }
-.nav { display: flex; align-items: center; gap: 4px; margin: 0 auto; }
+.nav { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 4px; margin: 0 auto; }
 .nav a { display: flex; align-items: center; height: 40px; padding: 0 clamp(10px, 1.35vw, 20px); font-weight: 700; font-size: 15px; transform: skewX(-8deg); }
 .nav a span { transform: skewX(8deg); }
 .nav a:hover { background: color-mix(in srgb, var(--on-fin) 16%, transparent); }
 .nav a.active { background: var(--on-fin); color: var(--on-fin-2); }
-.topside { display: flex; align-items: center; gap: 8px; }
+.topside { flex: none; display: flex; align-items: center; gap: 8px; }
 .topbar .pill { border: 0; padding: 0 6px; background: none; color: inherit; font-size: 13px; }
 .topbar .pill .dot { background: color-mix(in srgb, var(--on-fin) 55%, transparent); }
 .topbar .pill-ready .dot { background: #22FF98; }
@@ -26,11 +26,11 @@
 .gear svg { width: 22px; height: 22px; }
 .gear:hover { background: color-mix(in srgb, var(--on-fin) 16%, transparent); }
 .gear.active { background: var(--on-fin); color: var(--on-fin-2); }
-.update-btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 0; border-radius: 2px; background: var(--card); color: var(--card-ink); box-shadow: 0 0 0 2px var(--card-ink); font-weight: 700; font-size: 13px; cursor: pointer; }
+.update-btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 0; border-radius: 2px; background: var(--card); color: var(--card-ink); box-shadow: 0 0 0 2px var(--card-ink); font-weight: 700; font-size: 13px; white-space: nowrap; cursor: pointer; }
 .update-btn[hidden] { display: none; }
 .update-btn svg { width: 15px; height: 15px; }
 .update-btn.busy { cursor: default; }
-.winctl { display: flex; }
+.winctl { flex: none; display: flex; }
 .winctl button { width: 46px; border: 0; background: none; color: inherit; display: grid; place-items: center; cursor: default; }
 .winctl svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; }
 .winctl button:hover { background: color-mix(in srgb, var(--on-fin) 16%, transparent); }
@@ -498,6 +498,17 @@ body:has(#clips-page) #toast { right: auto; left: 24px; }
 /* Room for the menu: in a narrow window, or beside an update or upload button, it's text only. */
 @media (max-width: 1350px) { .nav .lu { display: none; } }
 @media (max-width: 1520px) { .topbar:has(.update-btn:not([hidden])) .nav .lu { display: none; } }
+/* The window's own buttons always stay on screen, down to its smallest size. */
+@media (max-width: 1120px) {
+  .topbar { gap: 8px; padding-left: 14px; }
+  .nav { gap: 0; }
+  .nav a { padding: 0 9px; font-size: 14px; }
+  .winctl button { width: 40px; }
+  .update-btn { width: 36px; justify-content: center; padding: 0; }
+  .update-btn > span { display: none; }
+  .update-btn.busy { width: auto; padding: 0 8px; }
+  .update-btn.busy > span { display: inline; }
+}
 
 /* How the import goes, under the menu on every page but its own. */
 .im-bar { position: relative; flex: none; display: flex; align-items: center; gap: 12px; height: 46px; padding: 0 22px; border-bottom: 1px solid var(--line-2); background: var(--panel); }

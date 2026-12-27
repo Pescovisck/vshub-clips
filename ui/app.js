@@ -27,6 +27,9 @@ function clock(ms) {
   const body = h ? `${h}:${pad(m % 60)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`;
   return (neg ? "-" : "") + body;
 }
+// For the axis of a graph, with the year only when it covers more than one.
+const yearsApart = (all) => new Set(all.map((ms) => new Date(ms).getFullYear())).size > 1;
+const shortDay = (ms, year) => new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short", ...(year && { year: "numeric" }) });
 function when(ms) {
   const d = new Date(ms);
   const today = new Date(); const yest = new Date(Date.now() - 864e5);
@@ -2453,7 +2456,7 @@ function renderUpdateBtn() {
   if (!u) return;
   b.classList.toggle("busy", p != null);
   b.querySelector("span").textContent = p != null ? `Updating ${Math.round(p * 100)}%` : `Update ${u.version}`;
-  b.title = `VSHUB Clips ${u.version}`;
+  b.title = `Update to VSHUB Clips ${u.version}`;
 }
 function showUpdate() {
   const u = state.update; if (!u || $(".update-dlg")) return;
@@ -2734,7 +2737,7 @@ var MockBackend = (() => {
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
         case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;
-        case "app_version": return "0.19.1-dev";
+        case "app_version": return "0.19.2-dev";
         case "mic_test_start": mockMic = { volume: args.volume, t0: performance.now() }; return null;
         case "mic_test_stop": mockMic = null; return null;
         case "mic_test_volume": if (mockMic) mockMic.volume = args.volume; return null;

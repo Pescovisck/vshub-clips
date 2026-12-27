@@ -26,7 +26,7 @@ use crate::vod::{self, Analysis};
 
 /// Raised when more can be made of what was read: quick, the videos aren't
 /// gone through again.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 /// Raised when the videos have to be read again.
 const READS: u32 = 1;
 /// Raised when the graphics card reads better than it did: the videos are read
@@ -518,7 +518,7 @@ impl Library {
         let i = self.0.lock();
         let most = self.1.most();
         let (mut now, mut then) = (Vec::new(), Vec::new());
-        for v in i.list.videos.iter().filter(|v| v.state == State::Waiting) {
+        for v in i.list.videos.iter().filter(|v| v.state == State::Waiting && v.path.exists()) {
             match going.iter().find(|g| g.0 == v.id) {
                 Some(g) => now.push(v.work((v.length_ms as f32 * (1.0 - g.1)) as i64, v.readers().min(most))),
                 None => then.push(v),

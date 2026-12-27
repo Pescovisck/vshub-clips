@@ -979,19 +979,28 @@ impl Detector {
     fn detect_heading_mode(&mut self, t: i64, lines: &[OcrLine], board: bool, out: &mut Vec<Signal>) {
         let Some(text) = lines.iter().find_map(|l| self.heading_text(l)) else { return };
         let mode = heading_mode(&text);
+        let world_tour = mode.is_none() && is_world_tour(&text);
         // A worse read of a known one doesn't put it in doubt.
-        if mode.is_none() && (!board || t - self.heading_cand.1 < 10_000 && crate::modes::is_known(&self.heading_cand.0)) {
+        if mode.is_none() && !(world_tour && board) && (!board || t - self.heading_cand.1 < 10_000 && crate::modes::is_known(&self.heading_cand.0)) {
             return;
         }
         let name = match mode {
             // Tournaments and private matches have their own handling.
             Some((n, tournament)) if tournament || n == crate::session::PRIVATE_MATCH => return,
+            None if world_tour => "Cashout".into(),
             Some((n, _)) => n.to_string(),
             None => title_case(&text),
         };
         let agreed = self.heading_cand.0 == name && t - self.heading_cand.1 < 10_000;
         self.heading_cand = (name.clone(), t);
         if !agreed {
+            return;
+        }
+        if world_tour {
+            if !(self.last_mode.0 == name && t - self.last_mode.1 < 60_000) {
+                out.push(Signal::Mode { t, name: name.clone(), tournament: true });
+            }
+            self.last_mode = (name, t);
             return;
         }
         if !(self.last_heading.0 == name && t - self.last_heading.1 < 60_000) {
@@ -1054,6 +1063,9 @@ impl Detector {
             // for, not what you're playing.
             let playlist_box = l.words.first().is_some_and(|w| w.x > 0.68 && w.y > 0.74 && w.y < 0.88);
             let in_menu = t - self.last_menu < 5_000;
+            // Contracts next to the scoreboard name the modes they're for
+            // ("... on the platform in Power Shift").
+            let contract = l.words.first().is_some_and(|w| w.x > 0.68 && w.y > 0.1 && w.y <= 0.74);
             // The playlist menu lists every mode down the left edge.
             let mode_list = l.words.first().is_some_and(|w| w.x < 0.12 && w.y > 0.1 && w.y < 0.95);
             // The results header names the mode: "WINNERS QUICKCASH / MONACO".
@@ -1066,7 +1078,7 @@ impl Detector {
                     continue;
                 }
             }
-            let noisy = playlist_box || mode_list || in_menu || u.contains(':') || u.chars().any(|c| c.is_ascii_digit() && !u.contains("CA5H")) || ["BADGE", "SCORE", "PLAY AGAIN", "CHANGE", "LEADERBOARD"].iter().any(|k| u.contains(k));
+            let noisy = playlist_box || contract || mode_list || in_menu || u.contains(':') || u.chars().any(|c| c.is_ascii_digit() && !u.contains("CA5H")) || ["BADGE", "SCORE", "PLAY AGAIN", "CHANGE", "LEADERBOARD"].iter().any(|k| u.contains(k));
             let mode = if noisy || self.prof.private_match.is_match(u) { None } else { self
                 .prof
                 .tournament_mode
@@ -2342,6 +2354,13 @@ fn heading_mode(s: &str) -> Option<(&'static str, bool)> {
     all.first().map(|(m, _)| (m.name, m.tournament))
 }
 
+/// A scoreboard heading that starts with WORLD: only World Tour's does, and
+/// its second word is often lost ("A WORLD", "A WORLD RON").
+fn is_world_tour(s: &str) -> bool {
+    let k = mode_key(s);
+    k.strip_prefix('A').unwrap_or(&k).starts_with("WORLD")
+}
+
 /// The mode on the button after a match, "PLAY AGAIN - BLAST OFF!": the one
 /// that was just played.
 fn again_mode(s: &str) -> Option<(&'static str, bool)> {
@@ -3366,6 +3385,31 @@ mod tests {
 
     fn modes_in(s: &[Signal]) -> Vec<(String, bool)> {
         s.iter().filter_map(|x| match x { Signal::Mode { name, tournament, .. } => Some((name.clone(), *tournament)), _ => None }).collect()
+    }
+
+    /// From a video of Heavy Hitters (2025-05-23): with the scoreboard up, a
+    /// contract next to it said "... on the platform in Power Shift".
+    #[test]
+    fn a_contract_does_not_name_the_mode() {
+        for (contract, y) in [(["platform", "in", "Power", "Shift"], 0.33), (["match", "of", "World", "Tour"], 0.2)] {
+            let mut lines = headed_board(&["HEAVY", "HITTERS"]);
+            lines.push(line(contract.iter().enumerate().map(|(i, x)| w(x, 0.71 + 0.03 * i as f32, y, 0.025)).collect()));
+            let mut d = det();
+            let mut s = d.feed(&obs(1_000, "full", lines.clone()));
+            s.extend(d.feed(&obs(2_000, "full", lines)));
+            assert!(modes_in(&s).is_empty(), "{s:?}");
+            assert_eq!(headings_in(&s), vec!["Heavy Hitters"]);
+        }
+    }
+
+    #[test]
+    fn half_of_world_tour_is_still_world_tour() {
+        for h in [&["A", "WORLD"][..], &["WORLD"], &["A", "WORLD", "RON"]] {
+            let mut d = det();
+            assert!(modes_in(&d.feed(&obs(1_000, "full", headed_board(h)))).is_empty(), "one read isn't enough");
+            let s = d.feed(&obs(2_000, "full", headed_board(h)));
+            assert_eq!((modes_in(&s), headings_in(&s).len()), (vec![("Cashout".to_string(), true)], 0), "{h:?}");
+        }
     }
 
     /// Results headers name every mode, Cashout included (a bare CASHOUT is

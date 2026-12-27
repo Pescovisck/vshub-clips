@@ -126,9 +126,9 @@ function drawStatChart(list) {
   const x = (i) => L + (i * (W - L - R)) / (pts.length - 1), y = (v) => T + (1 - v / hi) * (H - T - B), px = (n) => n.toFixed(1);
   let grid = "";
   for (let v = 0; v <= hi + 1e-6; v += st) grid += `<line x1="${L}" x2="${W - R}" y1="${px(y(v))}" y2="${px(y(v))}" class="${v ? "g" : "axis"}"/><text x="${L - 8}" y="${px(y(v) + 4)}" class="gl" text-anchor="end">${m.top ? pct(v) : +v.toFixed(2)}</text>`;
-  const day = (p) => new Date(p.g[p.g.length - 1].started_ms).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  const at = (p) => p.g[p.g.length - 1].started_ms, year = yearsApart(pts.map(at)), day = (p) => shortDay(at(p), year);
   // Dates that fit, always the first and the last.
-  const every = Math.max(1, Math.ceil(pts.length / Math.floor((W - L - R) / 90)));
+  const every = Math.max(1, Math.ceil(pts.length / Math.floor((W - L - R) / (year ? 120 : 90))));
   const dates = pts.map((p, i) => ((i % every === 0 && pts.length - 1 - i >= every) || i === pts.length - 1 ? `<text x="${px(x(i))}" y="${H - 9}" class="gl" text-anchor="${i === pts.length - 1 ? "end" : i ? "middle" : "start"}">${day(p)}</text>` : "")).join("");
   const say = (p) => `${weekly ? "Week of " : ""}${day(p)}: ${m.show(p.v)}, ${plural(p.t.n, "match", "matches")}`;
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" class="rsvg stsvg" role="group" aria-label="${m.name} ${weekly ? "each week" : "each evening"}">
