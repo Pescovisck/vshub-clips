@@ -5,6 +5,17 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.18.0 (2026-12-27)
+
+- Smaller recordings: with a graphics card that can record in AV1, you can turn it on in Settings, under
+  Recording. It's off until you do. If it doesn't work on your PC, recording goes on in H.264.
+- Whole matches and clips you save from AV1 recordings are converted to H.264, so they play anywhere. That
+  also goes for videos from other recorders that aren't H.264.
+- While your videos are imported, a bar on every page shows how far it is. Click it to watch them being
+  sorted, or pause it there. When it's done it says how many matches and clips there were, and if any need
+  an answer from you.
+- "Import videos" is on Highlights too, and opens the same page as on Matches.
+
 ## 0.17.0 (2026-12-27)
 
 - Your elims are counted better in videos: a name that was only read in part no longer counts an elim
