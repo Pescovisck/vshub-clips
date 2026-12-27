@@ -654,6 +654,27 @@ fn copy_clip(app: AppHandle, state: State<'_, AppState>, key: String, id: Option
     Ok(())
 }
 
+/// Puts a match card on the clipboard. The picture (a PNG) is the body of the call.
+#[tauri::command(async)]
+fn copy_card(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(png) = request.body() else { return Err("That picture can't be read.".into()) };
+    let img = tauri::image::Image::from_bytes(png).map_err(|e| e.to_string())?;
+    let window = app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize);
+    finals_core::clipboard::put_picture(png, img.rgba(), img.width(), img.height(), window).map_err(|e| {
+        log::warn!("clipboard: {e:#}");
+        format!("{e:#}")
+    })
+}
+
+/// Saves a match card as a file and returns where. The picture is the body of
+/// the call, its name (percent-encoded) a header.
+#[tauri::command(async)]
+fn save_card(state: State<'_, AppState>, request: tauri::ipc::Request<'_>) -> Result<std::path::PathBuf, String> {
+    let tauri::ipc::InvokeBody::Raw(png) = request.body() else { return Err("That picture can't be read.".into()) };
+    let name = percent_decode(request.headers().get("name").and_then(|v| v.to_str().ok()).unwrap_or_default());
+    finals_core::card::save(&state.store()?.root, &name, png).map_err(|e| format!("{e:#}"))
+}
+
 /// Where the files that come with the app are.
 fn app_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
     // Without the \\?\ in front, which the window can't ask for.
@@ -1980,6 +2001,8 @@ fn main() {
             render_reel,
             cancel_export,
             copy_clip,
+            copy_card,
+            save_card,
             list_music,
             add_music,
             open_music_folder,

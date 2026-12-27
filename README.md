@@ -46,6 +46,8 @@ The app is in early development. Version 1.0.0 will be the first full release.
 - **What cost you the match.** The moments that hurt most, worst first: team
   wipes, lost fights, going down in the last minute, or the same player getting
   you again and again.
+- **Match card.** A picture of a match with the result, your numbers and your best
+  weapon, to copy into a chat or save. Other players' names stay off it unless you add them.
 - **The whole lobby.** A scoreboard like the game's own, with everyone who
   played, including people who left early.
 

@@ -29,7 +29,7 @@
 //!
 //! Pure logic (testable without the game): `types`, `hud`, `text`, `detector`,
 //! `session`, `calibrate`, `lobby`, `ranked`, `settings`, `store`,
-//! `audio_mix`, `clip`, `costs`, `highlights`, `idents`, `leaderboard`, `music`, `voice`, `youtube`.
+//! `audio_mix`, `card`, `clip`, `costs`, `highlights`, `idents`, `leaderboard`, `music`, `voice`, `youtube`.
 //! Windows plumbing: `av1`, `clipboard`, `clock`, `ocr`, `encoder`, `audio`, `mic`, `ears`, `capture`, `check`,
 //! `game`, `diagnostics`, `engine`, `explorer`, `import`, `share`, `vod`.
 
@@ -42,6 +42,7 @@ pub mod bucket;
 pub mod browser;
 pub mod calibrate;
 pub mod capture;
+pub mod card;
 pub mod check;
 pub mod cleanup;
 pub mod clip;

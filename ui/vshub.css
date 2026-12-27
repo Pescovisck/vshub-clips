@@ -627,9 +627,15 @@ body:has(#im-bar:not([hidden])) { --bar: 47px; }
 /* ---------- matches you keep ---------- */
 .keep-gap, .mrow .keep { flex: none; width: 30px; margin-right: -12px; padding: 4px 0; }
 .mrow .keep.on { color: var(--pick); }
-.tabs .keep-btn { margin-left: auto; align-self: center; margin-bottom: 6px; }
-.tabs .keep-btn + .export-btn { margin-left: 8px; }
+.tabs .card-btn { margin-left: auto; align-self: center; margin-bottom: 6px; }
+.tabs .keep-btn { align-self: center; margin-bottom: 6px; }
+.tabs .card-btn ~ .btn { margin-left: 8px; }
 .keep-btn[aria-pressed=true] { border-color: var(--pick); }
 .st-what { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
 .st-what b { color: var(--text); }
 .st-what .lu { width: 14px; height: 14px; vertical-align: -2px; }
+
+/* ---------- match card ---------- */
+.card-dlg > canvas { flex: 999 1 560px; min-width: 0; max-width: 100%; height: auto; aspect-ratio: 16 / 9; align-self: flex-start; background: #0D0D0D; }
+.card-dlg h2 { margin: 0; font: 400 22px/1.2 var(--font-title); }
+.card-dlg .cn-b p { margin: 10px 0 0; } .card-dlg #card-said { min-height: 28px; }

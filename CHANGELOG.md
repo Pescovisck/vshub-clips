@@ -7,6 +7,9 @@ and 1.0.0 is the first public release.
 
 ## Unreleased
 
+- Match card: a picture of a match with the result, your numbers, the score and your best weapon. Open a match
+  and press Match card, then copy it into a chat or save it. Your name can be left off, and your teammates'
+  names are only on it if you add them.
 - Settings > Storage: let the app delete the videos of matches older than 7 to 180 days. It's off unless you
   turn it on, and tells you first how many matches lose their video. Results and stats stay, and so do saved
   clips, reels and videos you imported.
