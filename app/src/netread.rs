@@ -19,8 +19,9 @@ use ort::value::Tensor;
 use crate::ocr::Image;
 use crate::types::{OcrLine, OcrWord};
 
-pub const FIND: &str = "PP-OCRv6_det_small.onnx";
-pub const READ: &str = "PP-OCRv6_rec_small.onnx";
+/// Made by devtest/make_textnet.py.
+const FIND: &str = "find.onnx";
+const READ: &str = "read.onnx";
 
 /// The finder's picture sides are multiples of this.
 const STEP: u32 = 32;
@@ -86,7 +87,7 @@ struct Net {
 /// Loads ONNX Runtime from `dll`, once.
 fn runtime(dll: &Path) -> Result<()> {
     static DONE: OnceLock<std::result::Result<(), String>> = OnceLock::new();
-    DONE.get_or_init(|| ort::init_from(dll).map(|b| drop(b.commit())).map_err(|e| e.to_string())).clone().map_err(|e| anyhow!("ONNX Runtime: {e}"))
+    DONE.get_or_init(|| ort::init_from(dll).map(|b| { b.commit(); }).map_err(|e| e.to_string())).clone().map_err(|e| anyhow!("ONNX Runtime: {e}"))
 }
 
 /// The model for one size: `sizes` are the numbers it leaves open.
@@ -110,10 +111,9 @@ impl Net {
         runtime(dll)?;
         let mut net = Self { models: models.to_path_buf(), card, made: HashMap::new(), letters: Vec::new() };
         let first = (Kind::Read(READ_W[1]), READ_N[1]);
-        let all = net.model(first)?.metadata().map_err(|e| anyhow!("{e}"))?.custom("character").context("the text model has no letters")?;
-        // Its first answer is "nothing", its last a space.
-        net.letters = all.split('\n').enumerate().filter_map(|(i, s)| Some((i + 1, s.chars().next().filter(|c| c.is_ascii_graphic())?))).collect();
-        net.letters.push((all.trim_end_matches('\n').split('\n').count() + 1, ' '));
+        let all = net.model(first)?.metadata().map_err(|e| anyhow!("{e}"))?.custom("letters").context("the text model has no letters")?;
+        // Its first answer is "nothing".
+        net.letters = all.chars().enumerate().map(|(i, c)| (i + 1, c)).collect();
         Ok(net)
     }
 
@@ -241,12 +241,18 @@ fn words(p: &[f32], all: usize, letters: &[(usize, char)]) -> Vec<(String, f32, 
     if n == 0 || sure / (n as f32) < SURE { Vec::new() } else { out }
 }
 
-/// Where the files this needs are kept, in the app's own folder.
+/// Where the models are, next to the app, and what's downloaded for them, in
+/// the app's own folder.
 pub const FOLDER: &str = "textnet";
 
+fn models() -> PathBuf {
+    let here = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join(FOLDER)));
+    here.filter(|d| d.join(FIND).exists()).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(FOLDER))
+}
+
 /// One of the files: a part of a package on PyPI, where Microsoft publishes
-/// ONNX Runtime with DirectML, and RapidOCR PaddleOCR's models. The installer
-/// doesn't bring them: most of it is of no use without a fast card.
+/// ONNX Runtime with DirectML. The installer doesn't bring them: they're of no
+/// use without a fast card.
 struct Part {
     name: &'static str,
     from: &'static str,
@@ -258,15 +264,12 @@ struct Part {
 }
 
 const RUNTIME: &str = "https://files.pythonhosted.org/packages/88/ea/33814eb0ec96775eda4c1d30b0d86e91d7d2cd0d84c66d3915aef0e06fa3/onnxruntime_directml-1.24.4-cp312-cp312-win_amd64.whl";
-const MODELS: &str = "https://files.pythonhosted.org/packages/95/6b/9867b4316ef83931a631470c9a79145a4f1206866085363b012b7bf58c75/rapidocr-3.10.1-py3-none-any.whl";
-const PARTS: [Part; 4] = [
+const PARTS: [Part; 2] = [
     Part { name: "DirectML.dll", from: RUNTIME, at: 42_715, long: 9_332_752, size: 18_527_776, sha256: "b73972115320e906a49602f2027a3266622881b0d325ba685e0f165a9482a8d7" },
     Part { name: "onnxruntime.dll", from: RUNTIME, at: 9_377_518, long: 6_706_812, size: 21_111_832, sha256: "302c69f9779d63ef4ab90316e59444c4acbaca7fe3455020d79d10bcfcb00715" },
-    Part { name: FIND, from: MODELS, at: 147_223, long: 8_054_212, size: 9_929_594, sha256: "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f" },
-    Part { name: READ, from: MODELS, at: 8_201_504, long: 18_539_123, size: 21_234_383, sha256: "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884" },
 ];
 
-/// Downloads what's missing in `dir`, about 43 MB in all, once. Every file has
+/// Downloads what's missing in `dir`, about 16 MB in all, once. Every file has
 /// to be exactly the one this was made with.
 pub fn fetch(dir: &Path) -> Result<()> {
     use sha2::{Digest, Sha256};
@@ -329,7 +332,7 @@ pub fn on_the_card(dir: &Path) -> Result<Option<NetReader>> {
     // Windows has an older DirectML of its own, which would be taken instead.
     let _ = ort::util::preload_dylib(dir.join("DirectML.dll"));
     let started = std::time::Instant::now();
-    let net = NetReader::start(dir.join("onnxruntime.dll"), dir.to_path_buf(), Some(card)).and_then(|net| {
+    let net = NetReader::start(dir.join("onnxruntime.dll"), models(), Some(card)).and_then(|net| {
         let ms = net.pace()?;
         log::info!("text on graphics card {card}: {ms:.1} ms a picture, ready in {:.1} s", started.elapsed().as_secs_f32());
         Ok((net, ms))
