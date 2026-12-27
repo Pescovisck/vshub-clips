@@ -54,6 +54,8 @@ pub struct Moment {
     pub to_ms: i64,
     /// Better moments score higher.
     pub score: u32,
+    /// Your last elim in it, for slow motion and a zoom in a reel.
+    pub big_ms: Option<i64>,
     /// When each thing that counts in it happened, in order.
     #[serde(skip)]
     at: Vec<i64>,
@@ -118,6 +120,7 @@ pub fn singles(s: &Session, footage: &[(i64, i64)], found: &[Moment]) -> Vec<Mom
             continue;
         }
         x.weapons = vec![e.weapon.clone()];
+        x.big_ms = Some(e.t_ms);
         // Nothing is shown twice.
         x.from_ms = x.from_ms.max(shown_to);
         shown_to = x.to_ms;
@@ -139,7 +142,7 @@ pub fn whole(s: &Session, (from_ms, to_ms): (i64, i64)) -> Moment {
         (best.kind, best.count, best.at) = (MomentKind::Elims, elims.len() as u32, elims.iter().map(|e| e.t_ms).collect());
         best.span_ms = best.at[best.at.len() - 1] - best.at[0];
     }
-    Moment { from_ms, to_ms, weapons: elims.iter().map(|e| e.weapon.clone()).collect(), ..best }
+    Moment { from_ms, to_ms, big_ms: elims.last().map(|e| e.t_ms), weapons: elims.iter().map(|e| e.weapon.clone()).collect(), ..best }
 }
 
 /// Whether most of your elims have a weapon: then your name was found in the
@@ -227,7 +230,7 @@ fn runs<'a>(events: &[&'a Event], gap: i64) -> Vec<Vec<&'a Event>> {
 /// `at` is when each thing that counts happened, in order.
 fn moment(kind: MomentKind, count: usize, at: Vec<i64>, score: u32) -> Moment {
     let (first, last) = (at[0], at[at.len() - 1]);
-    Moment { kind, count: count as u32, wipes: 0, span_ms: last - first, who: None, also: Vec::new(), weapons: Vec::new(), from_ms: first - LEAD, to_ms: last + TAIL, score, at }
+    Moment { kind, count: count as u32, wipes: 0, span_ms: last - first, who: None, also: Vec::new(), weapons: Vec::new(), from_ms: first - LEAD, to_ms: last + TAIL, score, big_ms: None, at }
 }
 
 fn times(events: &[&Event]) -> Vec<i64> {
@@ -332,6 +335,9 @@ fn of_match(m: &Match, reactions: &[Reaction], settled: bool) -> Vec<Moment> {
     });
     for x in &mut out {
         x.weapons = elims.iter().filter(|e| x.at.contains(&e.t_ms)).map(|e| e.weapon.clone()).collect();
+        // One that counts in it, or else any that's shown: you marked it, or laughed.
+        let last = |own: &dyn Fn(i64) -> bool| elims.iter().map(|e| e.t_ms).filter(|t| own(*t)).max();
+        x.big_ms = last(&|t| x.at.contains(&t)).or_else(|| last(&|t| (x.from_ms..=x.to_ms).contains(&t)));
     }
     out
 }
@@ -441,7 +447,7 @@ mod tests {
         let m = find(&game(vec![elim(100_000, "A", "pink"), elim(106_000, "B", "orange"), elim(115_000, "C", "pink"), elim(130_000, "D", "pink")], &[], None));
         assert_eq!(m.len(), 1, "{m:?}");
         assert_eq!((m[0].kind, m[0].count, m[0].span_ms), (MomentKind::Elims, 3, 15_000));
-        assert_eq!((m[0].from_ms, m[0].to_ms), (92_000, 119_000));
+        assert_eq!((m[0].from_ms, m[0].to_ms, m[0].big_ms), (92_000, 119_000, Some(115_000)));
     }
 
     #[test]

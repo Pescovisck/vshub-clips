@@ -111,6 +111,12 @@ pub fn clip_parts(footage: &[(PathBuf, (i64, i64))], from_ms: i64, to_ms: i64) -
         .collect()
 }
 
+/// The moment `at_ms` of a game on the clock of a part's file. It can be before
+/// or after what's in it.
+pub fn in_part(footage: &[(PathBuf, (i64, i64))], part: &Part, at_ms: i64) -> Option<i64> {
+    footage.iter().find(|(p, _)| *p == part.path).map(|(_, (start, _))| at_ms - start)
+}
+
 /// Is this file H.264, which everything plays? Recordings can be AV1, and
 /// videos from other recorders HEVC. A file that can't be told counts as it,
 /// and copying it says what's wrong.

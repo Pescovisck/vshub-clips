@@ -304,13 +304,24 @@ async function editClip(item, after) {
 // items: { key, id | path, mode, from, to, name, why, still, stillMs, base }
 const REEL_KEY = "vs.reel", REEL_MOST = 8, REEL_MS = 150000;
 function getReel() {
-  if (!state.reel) { state.reel = { title: "", layout: null, transitions: true, music: null, items: [] }; try { Object.assign(state.reel, JSON.parse(localStorage.getItem(REEL_KEY) || "{}")); } catch {} state.reel.items = state.reel.items.filter((i) => !i.off); }
+  if (!state.reel) { state.reel = { title: "", layout: null, transitions: true, slow: false, zoom: false, music: null, items: [] }; try { Object.assign(state.reel, JSON.parse(localStorage.getItem(REEL_KEY) || "{}")); } catch {} state.reel.items = state.reel.items.filter((i) => !i.off); }
   return state.reel;
 }
 const keepReel = () => { try { localStorage.setItem(REEL_KEY, JSON.stringify(state.reel)); } catch {} };
-const reelMs = (list) => list.reduce((n, i) => n + i.to - i.from, 0);
+// The big moment of a clip: the last elim in it, on the clock of its start and
+// end. Clips from before this was kept, and saved ones, are looked up in their match.
+const SLOW_MORE = 2175; // how much longer slow motion makes a clip: MORE_MS in accent.rs
+function bigOf(i) {
+  if (i.big != null && !i.path && i.big > i.from && i.big < i.to) return i.big;
+  const f = i.path && clipFrom()[clipName(i.path)], id = i.path ? f?.id : i.id, by = f ? f.to - (i.base || i).to : 0;
+  const all = (state.sessions?.find((s) => s.id === id)?.moments || []).filter((m) => m.big_ms != null).map((m) => m.big_ms - by).filter((t) => t > i.from && t < i.to);
+  return all.length ? Math.max(...all) : null;
+}
+// The same, if the reel does something there and it isn't turned off for this clip.
+const bigNow = (r, i) => ((r.slow || r.zoom) && !i.plain ? bigOf(i) : null);
+const reelMs = (r) => r.items.reduce((n, i) => n + i.to - i.from + (r.slow && bigNow(r, i) != null ? SLOW_MORE : 0), 0);
 const inReel = (item) => getReel().items.some((i) => i.key === item.key);
-const momentItem = (m) => withCut({ key: `${m.s.id}@${m.from_ms}`, id: m.s.id, mode: m.s.mode, from: m.from_ms, to: m.to_ms, name: momentName(m), map: m.s.map, weapons: (m.weapons || []).filter(Boolean), why: [m.s.map && mapLook(m.s.map).title, momentWhy(m)].filter(Boolean).join(", "), still: m.path, stillMs: m.still_ms });
+const momentItem = (m) => withCut({ key: `${m.s.id}@${m.from_ms}`, id: m.s.id, mode: m.s.mode, from: m.from_ms, to: m.to_ms, big: m.big_ms, name: momentName(m), map: m.s.map, weapons: (m.weapons || []).filter(Boolean), why: [m.s.map && mapLook(m.s.map).title, momentWhy(m)].filter(Boolean).join(", "), still: m.path, stillMs: m.still_ms });
 // Changes what's in the reel, wherever it shows. With a note, the change can be undone.
 function setReel(items, note, also = {}) {
   const r = getReel(), was = { items: r.items, title: r.title }; for (const k in also) was[k] = r[k];
@@ -361,7 +372,8 @@ const REEL_STEPS = ["Clips", "Layout", "Music"];
 const reelPanel = () => `<aside class="rl" aria-label="Your reel"><div class="rl-h"><h2>Your reel</h2><span id="rl-sum"></span></div>
     <div class="rl-steps" role="group" aria-label="Steps">${REEL_STEPS.map((s, n) => `<button data-step="${n}"><i>${n + 1}</i>${s}</button>`).join("")}</div>
     <div class="rl-p" data-part="0"><div class="rl-list" id="rl-list" role="list"></div>
-      <div class="rl-f rl-cl" id="rl-cl"><label class="switch" id="rl-trans"><input type="checkbox"><span>Transitions between clips</span></label><button class="btn small" id="rl-clear">${ico("trash-2")}Clear</button></div></div>
+      <div class="rl-f rl-cl" id="rl-cl"><label class="switch" id="rl-trans"><input type="checkbox"><span>Transitions between clips</span></label><button class="btn small" id="rl-clear">${ico("trash-2")}Clear</button></div>
+      <div class="rl-f rl-big" id="rl-big" role="group" aria-label="On the last elim of each clip"><b>On the last elim</b><label class="switch"><input type="checkbox" data-big="slow"><span>Slow motion</span></label><label class="switch"><input type="checkbox" data-big="zoom"><span>Zoom in</span></label><p id="rl-big-n" role="status"></p></div></div>
     <div class="rl-p rl-f" data-part="1"><div class="rl-lays" id="rl-lays" role="group" aria-label="Layout"></div>
       <a class="btn small" href="#/layouts" id="rl-edit">${ico("layout-template")}Edit layouts</a>
       <label for="rl-title">Name</label><input type="text" id="rl-title" maxlength="60"><p id="rl-note" hidden>This layout shows it as the title.</p></div>
@@ -385,6 +397,7 @@ async function wireReel() {
   const r = getReel(); if (!$("#rl-list")) return;
   $("#rl-title").oninput = (e) => { r.title = e.target.value; keepReel(); reelThumbs(); };
   $("#rl-trans input").checked = r.transitions; $("#rl-trans input").onchange = (e) => { r.transitions = e.target.checked; keepReel(); };
+  $$("[data-big]").forEach((b) => { b.checked = !!r[b.dataset.big]; b.onchange = () => { r[b.dataset.big] = b.checked; keepReel(); paintReel(); }; });
   wireMusic();
   $$(".rl [data-step]").forEach((b) => (b.onclick = () => reelStep(+b.dataset.step)));
   $("#rl-back").onclick = () => reelStep(state.reelStep - 1, true); $("#rl-next").onclick = () => reelStep(state.reelStep + 1, true);
@@ -417,16 +430,21 @@ function paintName() {
 function paintReel(focus) {
   markPicks();
   const el = $("#rl-list"); if (!el) return;
-  const { items } = getReel(), top = el.scrollTop, more = items.length > (el._n ?? items.length); el._n = items.length;
-  $("#rl-sum").textContent = items.length ? `${plural(items.length, "clip")}, ${clock(reelMs(items))}` : "No clips yet";
+  const r = getReel(), { items } = r, top = el.scrollTop, more = items.length > (el._n ?? items.length); el._n = items.length;
+  $("#rl-sum").textContent = items.length ? `${plural(items.length, "clip")}, ${clock(reelMs(r))}` : "No clips yet";
   $("#rl-cl").hidden = !items.length; $("#rl-trans").hidden = items.length < 2;
+  const does = r.slow && r.zoom ? "slow motion and zoom" : r.slow ? "slow motion" : "zoom", bigs = items.map((i) => (r.slow || r.zoom ? bigOf(i) : null)), none = bigs.filter((t) => t == null).length;
+  $("#rl-big").hidden = !items.length;
+  $("#rl-big-n").textContent = !(r.slow || r.zoom) || !none ? "" : none === items.length ? "No elim was found in these clips, so they play as they are." : `${plural(none, "clip")} without an elim ${none === 1 ? "plays as it is" : "play as they are"}.`;
   el.innerHTML = items.map((i, n) => `<div class="rl-row" role="listitem" tabindex="0" data-n="${n}" aria-label="${n + 1}, ${esc(i.name)}. Up and down arrows move it, Enter edits it, Delete takes it out" title="Click to edit, drag to move"><span class="rl-i">${n + 1}</span><span class="cc-v">${stillTag(i.still, i.stillMs)}</span>
-      <div class="rl-n"><b>${esc(i.name)}</b><small title="${esc(i.why)}">${clock(i.to - i.from)}, ${esc(i.why)}</small></div><button class="rl-x" aria-label="Take ${esc(i.name)} out of the reel" title="Take out">${ico("x")}</button></div>`).join("")
+      <div class="rl-n"><b>${esc(i.name)}</b><small title="${esc(i.why)}">${clock(i.to - i.from)}, ${esc(i.why)}</small></div>${bigs[n] == null ? "" : `<button class="rl-b" aria-pressed="${!i.plain}" aria-label="${does} in ${esc(i.name)}" title="${i.plain ? `No ${does} in this clip. Click to turn it on` : `With ${does}. Click to turn it off for this clip`}">${ico("sparkles")}</button>`}<button class="rl-x" aria-label="Take ${esc(i.name)} out of the reel" title="Take out">${ico("x")}</button></div>`).join("")
     || `<p class="rl-none">Click the clips you want and they line up here. Drag them to change the order, or click one to change where it starts and ends.</p>`;
   const moved = (from, to) => { const list = [...items]; list.splice(to, 0, ...list.splice(from, 1)); setReel(list); paintReel(to); };
+  const plain = (n) => { setReel(items.map((i, k) => (k === n ? { ...i, plain: !i.plain } : i))); $(`[data-n="${n}"] .rl-b`, el)?.focus(); };
   const out = (n) => { setReel(items.filter((_, k) => k !== n), `${items[n].name} is out of the reel.`); };
   $$(".rl-row", el).forEach((row, n) => {
     $(".rl-x", row).onclick = () => { out(n); ($(`[data-n="${Math.min(n, items.length - 2)}"]`, el) || $('.rl [data-step="0"]')).focus(); };
+    if ($(".rl-b", row)) $(".rl-b", row).onclick = () => plain(n);
     row.onkeydown = (e) => {
       if (e.target !== row) return;
       const to = n + ({ ArrowUp: -1, ArrowDown: 1 }[e.key] || 0);
@@ -575,7 +593,8 @@ async function sendReel(r, look, title, [vw, vh]) {
     for (const l of s.scene.layers) if (l.kind === "picture") l.index += pictures.length;
     scenes.push(s.scene); pictures.push(...s.pictures);
   }
+  const big = { slow: !!r.slow, zoom: !!r.zoom }, bigMs = (i) => { const t = bigNow(r, i); return t == null ? null : Math.round(t); };
   // One clip keeps its map and time in the name of the file.
-  if (on.length === 1) { const [i] = on; await invoke("render_clip", { id: i.id || null, path: i.path || null, fromMs: Math.round(i.from), toMs: Math.round(i.to), title, scene: scenes[0], pictures, music: reelMusic(r) }); return; }
-  await invoke("render_reel", { items: on.map((i) => ({ id: i.id || null, path: i.path || null, from_ms: Math.round(i.from), to_ms: Math.round(i.to), scene: huds.indexOf(hudOf(i.mode)) })), title: title || "Reel", scenes, pictures, transitions: r.transitions, music: reelMusic(r) });
+  if (on.length === 1) { const [i] = on; await invoke("render_clip", { id: i.id || null, path: i.path || null, fromMs: Math.round(i.from), toMs: Math.round(i.to), title, scene: scenes[0], pictures, music: reelMusic(r), bigMs: bigMs(on[0]), big }); return; }
+  await invoke("render_reel", { items: on.map((i) => ({ id: i.id || null, path: i.path || null, from_ms: Math.round(i.from), to_ms: Math.round(i.to), scene: huds.indexOf(hudOf(i.mode)), big_ms: bigMs(i) })), title: title || "Reel", scenes, pictures, transitions: r.transitions, music: reelMusic(r), big });
 }
