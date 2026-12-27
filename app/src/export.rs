@@ -1,6 +1,7 @@
-//! Export a game, or a clip of it, as one video file: the chunks' compressed
+//! Export a game, or a clip of it, as one video file (`save`). Normally the chunks' compressed
 //! H.264 and AAC samples are copied into a single MP4 (no re-encoding, so
-//! it's fast and lossless). Gaps between chunks (recording paused in menus)
+//! it's fast and lossless); footage in anything but H.264 is converted, so the
+//! video plays anywhere. Gaps between chunks (recording paused in menus)
 //! are closed up. `clip` decides which samples go in and where.
 
 use std::path::{Path, PathBuf};
@@ -105,11 +106,34 @@ pub fn clip_parts(footage: &[(PathBuf, (i64, i64))], from_ms: i64, to_ms: i64) -
         .collect()
 }
 
-/// Merges whole `chunks` (in order) into `out`; see `write_parts`.
-pub fn merge_chunks(chunks: &[PathBuf], out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
-    let parts: Vec<Part> = chunks.iter().map(|p| Part { path: p.clone(), from_ms: 0, to_ms: None }).collect();
-    write_parts(&parts, out, progress, cancel)
+/// Is this file H.264, which everything plays? Recordings can be AV1, and
+/// videos from other recorders HEVC. A file that can't be told counts as it,
+/// and copying it says what's wrong.
+pub fn plays_anywhere(path: &Path) -> bool {
+    let kind = crate::health::mf_start().and_then(|()| unsafe { Ok(open(path)?.GetNativeMediaType(VIDEO, 0)?.GetGUID(&MF_MT_SUBTYPE)?) });
+    kind.map_or(true, |k| k == MFVideoFormat_H264)
 }
+
+/// Saves `parts` as one H.264 video: copied when they are that already (see
+/// `write_parts`), else made again, cut exactly.
+pub fn save(parts: &[Part], out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
+    if parts.iter().all(|p| plays_anywhere(&p.path)) {
+        return write_parts(parts, out, progress, cancel);
+    }
+    let size = unsafe { open(&parts[0].path)?.GetNativeMediaType(VIDEO, 0)?.GetUINT64(&MF_MT_FRAME_SIZE)? };
+    let scene = crate::scene::Scene::plain((size >> 32) as u32 & !1, size as u32 & !1);
+    let shots: Vec<_> = parts.iter().map(|p| (p.clone(), &scene)).collect();
+    // Twice what the recording has keeps its quality without a huge file.
+    let rate = parts.iter().filter_map(|p| Some(p.path.metadata().ok()?.len() as i64 * 8_000 / crate::store::mp4_duration_ms(&p.path)?.max(1))).max();
+    let video = rate.map_or(u32::MAX, |r| (r * 2).clamp(MIN_RATE, u32::MAX as i64) as u32).min(scene.bitrate(MAX_FPS as f64));
+    let squeeze = crate::render::Squeeze { video, sound: 192_000, fps: MAX_FPS };
+    crate::render::render_small(&shots, &squeeze, out, progress, cancel)
+}
+
+/// The least a converted video gets, in bits per second.
+const MIN_RATE: i64 = 2_000_000;
+/// No recording has more frames per second.
+const MAX_FPS: u32 = 240;
 
 /// Copies `parts` one after the other into `out`. Each starts at the last
 /// keyframe at or before its `from_ms`. `progress` gets 0..1; `cancel` stops

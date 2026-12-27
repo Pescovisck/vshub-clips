@@ -239,6 +239,12 @@ fn get_settings(state: State<AppState>) -> Settings {
     state.settings.lock().clone()
 }
 
+/// Whether this PC can record in AV1. Async: the first time it tries it out.
+#[tauri::command(async)]
+fn av1_support() -> finals_core::av1::Support {
+    finals_core::av1::support()
+}
+
 /// Microphones to choose from, the default first.
 #[tauri::command]
 async fn list_mics() -> Vec<finals_core::mic::MicDevice> {
@@ -342,7 +348,8 @@ struct ExportEvent {
 
 /// How the footage becomes the video.
 enum How {
-    /// As it is, which is quick and keeps the quality.
+    /// As it is, which is quick and keeps the quality (converted when it isn't
+    /// H.264).
     Copy,
     /// Drawn again. Each part has its scene, by index; the pictures (image
     /// files) are shared. The parts in `joins` come in with a transition.
@@ -391,7 +398,7 @@ fn run_export(app: AppHandle, state: &AppState, id: String, clip: bool, how: How
         };
         let cancel = &|| stop.load(Ordering::Relaxed);
         let res = match &how {
-            How::Copy => finals_core::export::write_parts(&parts, &out, progress, cancel),
+            How::Copy => finals_core::export::save(&parts, &out, progress, cancel),
             How::Draw { scenes, which, joins, files, music } => files
                 .iter()
                 .map(|f| finals_core::render::picture(f))
@@ -1875,6 +1882,7 @@ fn main() {
             rename_clip,
             delete_clip,
             get_settings,
+            av1_support,
             save_settings,
             list_mics,
             mic_test_start,

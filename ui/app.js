@@ -775,7 +775,7 @@ function updateDashboardLive() {
 
   const used = s?.footage_gb ?? 0, cap = s?.cap_gb ?? state.settings?.storage_cap_gb ?? 40;
   const q = state.settings?.quality ?? "low";
-  const perHour = { low: 1.2, medium: 2.3, high: 4.5, max: 18.1 }[q] ?? 1.2;
+  const perHour = gbPerHour(q, state.settings?.av1);
   $("#dash-storage").innerHTML = `<h2>Storage</h2>
     <div class="row"><span class="num" style="font-size:20px;font-weight:650">${gb(used * 1e9)}</span><span class="sub">of ${cap} GB</span></div>
     <div class="meter"><div style="width:${Math.min(100, (used / cap) * 100).toFixed(1)}%"></div></div>
@@ -1065,7 +1065,7 @@ function makeClipTool(r, { origin, pct, items }) {
         <button class="btn small" id="ct-reel">${ico("list-plus")}Add to reel</button>
         <button class="btn small primary" id="ct-save" ${state.exporting ? "disabled" : ""}>${CLIP_BTN()}</button>
       </div>
-      <div class="note">Saving copies the original quality. To do that quickly, a clip can start up to 2 seconds before the point you pick. Videos you create from the reel are cut exactly.</div>`;
+      <div class="note">Saving copies the original quality. To do that quickly, a clip can start up to 2 seconds before the point you pick. Videos you create from the reel are cut exactly.${state.settings?.av1 ? " Clips from AV1 recordings are converted and cut exactly too, which takes a little longer." : ""}</div>`;
     const strip = $(".ct-strip", el);
     const at = (ev) => { const b = strip.getBoundingClientRect(); return win[0] + ((ev.clientX - b.left) / b.width) * (win[1] - win[0]); };
     strip.onclick = (ev) => { if (!ev.target.closest(".ct-h")) { preview = false; footage.seek(at(ev)); } };
@@ -2168,6 +2168,10 @@ function micOptions(list, chosen, chosenName) {
 // committed, so a half-typed storage limit never deletes footage). Controls
 // that depend on a toggle sit nested under it and fold away when it's off.
 const QUALITIES = [["low", "Low", "720p30", 1.2], ["medium", "Medium", "900p30", 2.3], ["high", "High", "1080p60", 4.5], ["max", "Max", "1440p120", 18]];
+// An AV1 recording next to an H.264 one (AV1_SIZE in settings.rs).
+const AV1_SIZE = 0.6;
+const gbPerHour = (q, av1) => (QUALITIES.find((x) => x[0] === q)?.[3] ?? 1.2) * (av1 ? AV1_SIZE : 1);
+const gbLabel = (q, av1) => { const n = gbPerHour(q, av1); return `~${n < 10 ? +n.toFixed(1) : Math.round(n)} GB/h`; };
 const SET_ICONS = { play: ico("play", "solid"), stop: ico("square", "solid"), chev: ico("chevron-right"), check: ico("check") };
 
 async function renderSettings() {
@@ -2182,7 +2186,8 @@ async function renderSettings() {
     sec("rec", "video", "Recording", `<div class="slist">
       ${state.records ? row(key("Check recording", "Records 6 seconds and tells you if anything needs fixing"), `<button class="btn" id="run-check">${ico("video")}Check recording</button>`) : ""}
       ${row(key("In-game name", "", "f-name"), `<input id="f-name" type="text" placeholder="Name#1234" value="${esc(s.player_name)}"/>`)}
-      <div class="srow stack">${key("Quality")}<div class="qlist" role="radiogroup" aria-label="Quality">${QUALITIES.map(([v, l, res, gb]) => `<label><input type="radio" name="f-q" value="${v}" ${s.quality === v ? "checked" : ""}/><span class="n">${l}</span><span>${res}${v === "max" ? `<span class="w" id="f-qwarn" ${s.quality === "max" ? "" : "hidden"}>FPS cost, very large files</span>` : ""}</span><span class="gb">~${gb} GB/h</span></label>`).join("")}</div></div>
+      <div class="srow stack">${key("Quality")}<div class="qlist" role="radiogroup" aria-label="Quality">${QUALITIES.map(([v, l, res]) => `<label><input type="radio" name="f-q" value="${v}" ${s.quality === v ? "checked" : ""}/><span class="n">${l}</span><span>${res}${v === "max" ? `<span class="w" id="f-qwarn" ${s.quality === "max" ? "" : "hidden"}>FPS cost, very large files</span>` : ""}</span><span class="gb" data-gb="${v}">${gbLabel(v, s.av1)}</span></label>`).join("")}</div></div>
+      <div class="srow" id="av1-row" hidden>${key("Smaller recordings (AV1)", `<span id="av1-why"></span>`)}<div class="c"><button class="btn" id="av1-get" hidden>${ico("download")}Get it</button><span id="av1-sw">${sw("f-av1", s.av1, "Smaller recordings")}</span></div></div>
       <div class="srow stack"><div class="srow-top">${key("Games to record")}<div class="seg" id="f-rf" role="radiogroup" aria-label="Games to record">${["all", "ranked", "custom"].map((v) => `<button type="button" data-rf="${v}" role="radio" aria-checked="${rf === v}" class="${rf === v ? "active" : ""}">${{ all: "All", ranked: "Ranked only", custom: "Custom" }[v]}</button>`).join("")}</div></div>
         <div class="modes" id="f-modes" ${rf === "custom" ? "" : "hidden"}>${MODE_GROUPS.map(([title, kind, modes]) => `<div class="mgroup ${kind}"><div class="mg-h">${title}</div>${modes.map(([v, l]) => `<label class="mpick"><span class="mi">${MODE_ICONS[v === "Private Match" ? "private" : kind]}</span><span class="mn">${esc(l)}</span><input type="checkbox" value="${esc(v)}" ${(s.record_modes || ["Ranked", "Cashout"]).some((m) => m === v || (v === "Cashout" && m === "World Tour")) ? "checked" : ""}/><span class="mc" aria-hidden="true"></span></label>`).join("")}</div>`).join("")}</div></div>
     </div>`),
@@ -2241,7 +2246,7 @@ async function renderSettings() {
   const flash = (html, err) => { savedTag.innerHTML = html; savedTag.classList.toggle("err", !!err); savedTag.classList.add("show"); clearTimeout(flash.t); if (!err) flash.t = setTimeout(() => savedTag.classList.remove("show"), 1600); };
   const collect = () => {
     const dev = $("#f-mic-dev");
-    return { ...state.settings, player_name: $("#f-name").value.trim(), quality, storage_cap_gb: Number($("#f-cap").value) || 40, recordings_dir: $("#f-dir").value.trim(), record_audio: $("#f-audio").checked, record_mic: $("#f-mic").checked, mic_device: dev.value, mic_device_name: dev.value ? dev.selectedOptions[0]?.textContent || "" : "", mic_volume: Number($("#f-mic-vol").value), voice_highlights: $("#f-voice").checked, reel_of_night: $("#f-night").checked, diagnostics: $("#f-diag").checked, close_to_tray: $("#f-tray").checked, start_with_windows: $("#f-startup").checked, check_updates: $("#f-updates").checked, top500: $("#f-top500").checked, lead_in_s: Math.max(0, Math.min(30, Number($("#f-lead").value) || 0)), game_process: $("#f-proc").value.trim() || "Discovery*.exe", chunk_seconds: Number($("#f-chunk").value) || 120, capture_engine: engine, record_filter: recordFilter, record_modes: $$("#f-modes input:checked").map((i) => i.value) };
+    return { ...state.settings, player_name: $("#f-name").value.trim(), quality, storage_cap_gb: Number($("#f-cap").value) || 40, recordings_dir: $("#f-dir").value.trim(), record_audio: $("#f-audio").checked, av1: $("#f-av1").checked, record_mic: $("#f-mic").checked, mic_device: dev.value, mic_device_name: dev.value ? dev.selectedOptions[0]?.textContent || "" : "", mic_volume: Number($("#f-mic-vol").value), voice_highlights: $("#f-voice").checked, reel_of_night: $("#f-night").checked, diagnostics: $("#f-diag").checked, close_to_tray: $("#f-tray").checked, start_with_windows: $("#f-startup").checked, check_updates: $("#f-updates").checked, top500: $("#f-top500").checked, lead_in_s: Math.max(0, Math.min(30, Number($("#f-lead").value) || 0)), game_process: $("#f-proc").value.trim() || "Discovery*.exe", chunk_seconds: Number($("#f-chunk").value) || 120, capture_engine: engine, record_filter: recordFilter, record_modes: $$("#f-modes input:checked").map((i) => i.value) };
   };
   // Saves run one at a time, the latest form winning.
   let saving = null, again = false;
@@ -2289,8 +2294,26 @@ async function renderSettings() {
     if (engine === b.dataset.v) return;
     engine = b.dataset.v;
     $$("#f-engine button").forEach((x) => { x.classList.toggle("active", x === b); x.setAttribute("aria-checked", String(x === b)); });
-    save();
+    av1Show(); save();
   }));
+
+  // AV1: only where it works, and only the Hardware engine does it. Without
+  // Windows' decoder it says where to get that.
+  let av1 = "no";
+  const av1Show = () => {
+    const needs = av1 === "needs_decoder";
+    $("#av1-row").hidden = av1 === "no" || engine !== "hardware";
+    $("#av1-get").hidden = !needs; $("#av1-sw").hidden = needs;
+    $("#av1-why").textContent = needs ? "Your graphics card can, but Windows needs Microsoft's free AV1 Video Extension to play them"
+      : "About 40% less space. Videos you save are converted so they play anywhere, which takes longer. Your older recordings stay as they are.";
+  };
+  const av1Ask = () => invoke("av1_support").then((v) => { if (document.body.contains(page)) { av1 = v || "no"; av1Show(); } }).catch(() => {});
+  av1Ask();
+  $("#av1-get").onclick = () => {
+    window.addEventListener("focus", av1Ask, { once: true });
+    invoke("open_windows_settings", { page: "av1" }).catch((e) => toast(esc(e)));
+  };
+  $("#f-av1").addEventListener("change", () => { $$("[data-gb]").forEach((x) => (x.textContent = gbLabel(x.dataset.gb, $("#f-av1").checked))); usage(); });
 
   const check = $("#run-check");
   if (check) check.onclick = () => { micTest.stop(); showCheck(); };
@@ -2369,7 +2392,7 @@ async function renderSettings() {
   // Storage: footage held against the limit, and about how many hours fit.
   const usage = () => {
     if (!document.body.contains(page)) return;
-    const cap = Math.max(2, Number($("#f-cap").value) || 0), used = state.status?.footage_gb ?? 0, gb = QUALITIES.find((x) => x[0] === quality)?.[3] || 1.2;
+    const cap = Math.max(2, Number($("#f-cap").value) || 0), used = state.status?.footage_gb ?? 0, gb = gbPerHour(quality, $("#f-av1").checked);
     $("#f-ubar").style.width = `${Math.min(100, (used / cap) * 100)}%`;
     $("#f-ulab").textContent = `${used.toFixed(1)} of ${cap} GB used`;
     $("#f-uhrs").textContent = `≈ ${Math.floor(cap / gb)} h at ${QUALITIES.find((x) => x[0] === quality)?.[1] || ""}`;
@@ -2466,7 +2489,6 @@ function showUpdate() {
 // The recording check (check.js) comes after it.
 function showSetup() {
   const s = state.settings;
-  const perHour = { low: 1.2, medium: 2.3, high: 4.5, max: 18.1 };
   const pick = { quality: s.quality || "low", filter: s.record_filter === "ranked" ? "ranked" : "all" };
   const seg = (id, key, opts) => `<div class="seg" id="${id}" role="radiogroup">${opts.map(([v, l, sub]) => `<button type="button" role="radio" data-v="${v}" aria-checked="${pick[key] === v}" class="${pick[key] === v ? "active" : ""}">${l}${sub ? `<small>${sub}</small>` : ""}</button>`).join("")}</div>`;
   const el = document.createElement("div");
@@ -2492,7 +2514,7 @@ function showSetup() {
     <div class="row setup-actions"><button class="btn ghost" id="su-skip">Skip</button><span class="spacer"></span><button class="btn primary" id="su-done">${ico("chevron-right")}Next: check recording</button></div>
   </div>`;
   document.body.appendChild(el);
-  const est = () => { const cap = Number($("#su-cap").value) || 0; $("#su-est").textContent = `≈ ${Math.max(0, Math.floor(cap / perHour[pick.quality]))} h of footage`; };
+  const est = () => { const cap = Number($("#su-cap").value) || 0; $("#su-est").textContent = `≈ ${Math.max(0, Math.floor(cap / gbPerHour(pick.quality, s.av1)))} h of footage`; };
   const wire = (id, key) => $$(`#${id} button`).forEach((b) => (b.onclick = () => {
     pick[key] = b.dataset.v;
     $$(`#${id} button`).forEach((x) => { x.classList.toggle("active", x === b); x.setAttribute("aria-checked", String(x === b)); });
@@ -2693,6 +2715,8 @@ var MockBackend = (() => {
     invoke: async (cmd, args, options) => {
       switch (cmd) {
         case "get_settings": return settings;
+        // Dev hook: ?av1 = this PC can, ?av1=needs_decoder = without the decoder
+        case "av1_support": { const v = new URLSearchParams(location.search).get("av1"); return v === null ? "no" : v || "yes"; }
         case "save_settings": settings = args.settings; status.player_name_missing = !settings.player_name; return settings;
         case "get_status": return status;
         case "start_overhead_test": status.overhead_test = "Measuring: recording only (no OCR) (9:12 left)"; status.overhead_measuring = true; return null;
