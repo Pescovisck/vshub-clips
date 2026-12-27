@@ -5,8 +5,11 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
-## Unreleased
+## 0.21.0 (2026-12-27)
 
+- Tonight compares your session with your usual: K/D, win rate, elims and revives, against your own earlier
+  matches in the same modes. If something went wrong clearly more often than usual, it gives you one thing to
+  work on, with the moment that shows it.
 - Videos you imported stay imported after an update. When a new version sorts them better, it goes through what
   it already read quietly in the background, without showing it as a new import. The same goes for another
   name you add, and for trying a video again that couldn't be read.
