@@ -525,10 +525,11 @@ function sumUp(list) {
   }
   return t;
 }
-// "Tonight" while the last match is fresh, otherwise the day it was.
+// "Tonight" while the last match is fresh, otherwise the day it was. One that
+// went on past midnight is "Last night": part of it was today.
 function sessionName(g) {
   const last = g[0], first = g[g.length - 1], end = last.ended_ms ?? last.started_ms;
-  const d = when(first.started_ms).day;
+  const from = when(first.started_ms).day, d = from === "Yesterday" && when(last.started_ms).day === "Today" ? "Last night" : from;
   return { fresh: Date.now() - end < 8 * 3600e3, day: d, span: g.length > 1 ? `${hhmm(first.started_ms)} to ${hhmm(last.started_ms)}` : hhmm(first.started_ms) };
 }
 const rsInk = (v) => (v > 0 ? "var(--elim)" : v < 0 ? "var(--death)" : "var(--muted)");
@@ -596,14 +597,14 @@ function paintTonight() {
     return;
   }
   const g = playSessions(done)[0], t = sumUp(g), name = sessionName(g), last = g[0], look = mapLook(last.map, last.id);
-  const head = name.fresh ? `${plural(t.n, "match", "matches")} tonight` : `${plural(t.n, "match", "matches")}, ${name.day.toLowerCase() === "today" ? "earlier today" : name.day === "Yesterday" ? "yesterday" : name.day}`;
+  const head = name.fresh ? `${plural(t.n, "match", "matches")} tonight` : `${plural(t.n, "match", "matches")}, ${name.day.toLowerCase() === "today" ? "earlier today" : ["Yesterday", "Last night"].includes(name.day) ? name.day.toLowerCase() : name.day}`;
   const best = bestOf(g), len = best.reduce((n, m) => n + momentMs(m), 0), recap = recapOf(g, done);
   el.innerHTML = `<div class="tn-top">
       <section class="hero ${look?.img ? "" : "plain"}" style="${mapVars(look)}">
         <div><h1>${esc(head)}</h1><p>${making ? "Your reel of the night is being made. You can go on using the app." : reel ? "Your reel of the night is ready." : best.length ? `A reel of your best ${best.length === 1 ? "moment" : `${best.length} moments`} is ready, ${clock(len)} long.` : "Open one, find the moment and press C to cut a clip."}</p></div>
         <div class="row">${making ? "" : reel ? `<a class="btn primary" href="${videoLink(reel)}">${ico("play")}Watch your reel</a>` : best.length ? `<button class="btn primary" id="tn-reel">${ico("clapperboard")}Open the reel</button>` : ""}<button class="btn${!making && (best.length || reel) ? "" : " primary"}" data-open="${esc(last.id)}">${ico("play")}Open last match</button><a class="btn" href="#/matches">${ico("swords")}All matches</a></div>
       </section>
-      ${rankCard(g, t, !recap)}
+      ${rankCard(g, t, !!recap)}
     </div>
     ${recap ? recapPart(recap, name.fresh) : ""}
     <h2 class="sect">${name.fresh ? "Tonight's matches" : "Your last session"}</h2>
@@ -616,10 +617,13 @@ function paintTonight() {
 }
 
 // The yellow card: what the session did to your rank, or how it went.
-// Its three numbers are left out when the recap below shows them.
-function rankCard(g, t, numbers) {
+// With the recap below, which has K/D and wins over the matches it can compare,
+// this one only counts: the same number twice, over other matches, looks wrong.
+function rankCard(g, t, recap) {
   const rs = currentRs(), r = rs == null ? null : rankAt(rs);
-  const top = t.rs != null ? [`${signed(t.rs)} RS`, r ? `You're at ${r.name}` : "Ranked this session"] : r ? [r.name, `${fmt(rs)} RS`] : [kd(t.elims, t.deaths), "K/D this session"];
+  const top = t.rs != null ? [`${signed(t.rs)} RS`, r ? `You're at ${r.name}` : "Ranked this session"] : r ? [r.name, `${fmt(rs)} RS`] : recap ? [plural(t.elims, "elim"), "This session"] : [kd(t.elims, t.deaths), "K/D this session"];
+  const count = (k) => [fmt(t[k]), t[k] === 1 ? k.slice(0, -1) : k];
+  const three = !recap ? [[`${t.won} of ${t.decided}`, "won"], [kd(t.elims, t.deaths), "K/D"], count("revives")] : (t.rs != null || r ? ["elims", "deaths", "assists"] : ["deaths", "assists", "revives"]).map(count);
   const ids = new Set(g.map((s) => s.id));
   const pts = (state.ranked || []).filter((e) => ids.has(e.id));
   const vals = pts.length ? [pts[0].rs_before, ...pts.map(rsAfter)].filter((v) => v != null) : [];
@@ -629,7 +633,7 @@ function rankCard(g, t, numbers) {
     chart = `<svg viewBox="0 0 300 96" role="img" aria-label="Rank score this session, from ${fmt(vals[0])} to ${fmt(vals[vals.length - 1])}"><path d="${vals.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join("")}" fill="none" stroke="var(--card-line)" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
   }
   return `<section class="rankcard"><div><h1>${esc(top[0])}</h1><div>${esc(top[1])}</div></div>${chart}
-    ${numbers ? `<div class="rc-n"><div><b>${t.won} of ${t.decided}</b>won</div><div><b>${kd(t.elims, t.deaths)}</b>K/D</div><div><b>${fmt(t.revives)}</b>revive${t.revives === 1 ? "" : "s"}</div></div>` : ""}
+    <div class="rc-n">${three.map(([n, of]) => `<div><b>${n}</b>${of}</div>`).join("")}</div>
     <a class="btn" href="#/stats">${ico("chart-column")}See your stats</a></section>`;
 }
 

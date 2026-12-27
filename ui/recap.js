@@ -81,8 +81,10 @@ function recapPart(r, fresh) {
     return `<div class="stile"><span>${m.name}</span><b>${v == null ? "–" : m.show(v)}</b>${than ? `<small>${than}</small>` : ""}</div>`;
   };
   const too = [...new Set(r.left.filter((s) => !s.video && statMode(s)).map(statMode))];
-  const part = r.left.length ? ` Counts ${r.now.length} of ${fresh ? "tonight's" : "the session's"} ${r.of} matches${too.length ? `: too few earlier ones in ${esc(listed(too))} to compare` : ""}.` : "";
-  return `<section class="recap"><h2 class="sect">${fresh ? "Tonight" : "This session"} against your usual</h2>
+  // Not all of them: that's said first, since the numbers are of these only.
+  const head = r.left.length ? `${r.now.length} of ${fresh ? "tonight's" : "the session's"} ${r.of} matches` : fresh ? "Tonight" : "This session";
+  const part = too.length ? ` ${esc(listed(too))} ${too.length > 1 ? "aren't" : "isn't"} compared yet: that takes ${FEW} earlier matches.` : "";
+  return `<section class="recap"><h2 class="sect">${head} against your usual</h2>
     <p class="sub lead">Your usual is from your last ${listed(r.modes.map(({ m, n }) => `${n} ${esc(m)}`))} matches before ${fresh ? "tonight" : "it"}.${part}</p>
     <div class="stiles">${Object.keys(METRICS).map(tile).join("")}</div>
     ${r.tip ? tipPart(r.tip) : ""}</section>`;
