@@ -5,6 +5,20 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.15.2 (2026-12-27)
+
+- Old recordings: add a folder of THE FINALS videos on Highlights, from any recorder, and the app
+  finds the best moments in them while the game is closed. Pick a weapon to put the best of it in
+  a reel. Your videos are only read, never changed.
+- Your reel is made in steps: the clips, then the layout and the name, then the music.
+- Reel of the night: a vertical video of your best moments, made when you close the game. It's off
+  until you turn it on in Settings, under Reports.
+- Copy for Discord: makes a small copy of a video, ready to paste in a chat with Ctrl+V.
+- Your rank over time, on Stats under Rank.
+- "Check recording" in Settings records a few seconds and tells you if something's wrong. The first
+  setup does it too.
+- Once a video is on YouTube, its button becomes "View on YouTube" and opens it there.
+
 ## 0.15.1 (2026-12-26)
 
 - Old recordings count your elims right: each row of the kill feed is followed while it's on screen, so
