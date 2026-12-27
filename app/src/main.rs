@@ -1204,6 +1204,8 @@ struct OldProgress {
     /// How much of them, added up.
     progress: f32,
     waiting: usize,
+    /// How many are gone through again, which the player needn't see.
+    again: usize,
     /// How many there are, read or not.
     total: usize,
     /// Each of them, and how far it is.
@@ -1229,7 +1231,7 @@ fn game_open(app: &AppHandle) -> bool {
 
 fn old_progress(app: &AppHandle) -> OldProgress {
     let st = app.state::<AppState>();
-    let reading = st.reading.lock().clone();
+    let reading = st.old.shown(st.reading.lock().clone());
     let held = if st.old.paused() {
         Some("paused")
     } else if !engine::records() {
@@ -1241,7 +1243,7 @@ fn old_progress(app: &AppHandle) -> OldProgress {
     };
     let left_ms = held.is_none().then(|| st.old.left(&reading)).flatten().map(|d| d.as_millis() as u64);
     let level = st.settings.lock().import_level;
-    OldProgress { level, left_ms, id: reading.first().map(|r| r.0.clone()), at_once: reading.len(), progress: reading.iter().map(|r| r.1).sum(), waiting: st.old.waiting(), total: st.old.count(), reading, held }
+    OldProgress { level, left_ms, id: reading.first().map(|r| r.0.clone()), at_once: reading.len(), progress: reading.iter().map(|r| r.1).sum(), waiting: st.old.waiting(), again: st.old.again(), total: st.old.count(), reading, held }
 }
 
 fn old_view(app: &AppHandle) -> Result<OldView, String> {
@@ -1398,7 +1400,7 @@ fn read_old_recordings(app: AppHandle) {
                     }
                 });
             }
-            if st.old.waiting() == 0 {
+            if st.old.waiting() + st.old.again() == 0 {
                 // Kept when it can't be had, not to ask for it all the time.
                 if matches!(net, Some(Some(_))) {
                     net = None;
@@ -1433,10 +1435,10 @@ fn read_old_recordings(app: AppHandle) {
             crew_now(&st);
             // A video being made gets the PC once those at it are done.
             let enough = || st.exporting.lock().is_some();
-            log::info!("old recordings: {} to read, PC use {:?}", st.old.waiting(), st.settings.lock().import_level);
+            log::info!("old recordings: {} to read, {} to go through again, PC use {:?}", st.old.waiting(), st.old.again(), st.settings.lock().import_level);
             let res = st.old.read_waiting(&player, &prof, &enough, net.as_ref().and_then(Option::as_ref), &stop, &told);
             st.reading.lock().clear();
-            log::info!("old recordings: stopped with {} left to read", st.old.waiting());
+            log::info!("old recordings: stopped with {} left to read, {} to go through again", st.old.waiting(), st.old.again());
             if let Err(e) = res {
                 // The disk is full or the like: not again and again.
                 log::warn!("old recordings: {e:#}");

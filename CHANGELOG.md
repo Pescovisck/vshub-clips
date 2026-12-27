@@ -5,6 +5,12 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## Unreleased
+
+- Videos you imported stay imported after an update. When a new version sorts them better, it goes through what
+  it already read quietly in the background, without showing it as a new import. The same goes for another
+  name you add, and for trying a video again that couldn't be read.
+
 ## 0.20.1 (2026-12-27)
 
 Everything since 0.19.1:

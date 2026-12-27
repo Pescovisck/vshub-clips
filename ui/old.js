@@ -30,6 +30,8 @@ async function addOldFolder() {
   toast(n ? `${plural(n, "video")} added.` : "There's nothing new in that folder.");
 }
 
+// Videos to read, and to go through again for another name.
+const toGo = () => state.old.now.waiting + (state.old.now.again || 0);
 const noName = () => !state.settings?.player_name;
 // What the reading is doing, while there's something left to read.
 function oldLine(now, file) {
@@ -74,18 +76,18 @@ function wireOldStatus(tick) {
   if ($("#old-pause")) $("#old-pause").onclick = async () => { try { state.old = await invoke("pause_old", { on: !state.old.paused }); importBar(state.old.now); } catch (e) { toast(esc(e)); } wireOldStatus(); $("#old-pause")?.focus(); };
   if ($("#old-new")) $("#old-new").onclick = async () => { state.oldNew = false; await loadOld(); paintMoments(true); };
   $$("[data-me]", box).forEach((b) => (b.onclick = async () => {
-    const [name] = state.old.maybe[0], before = state.old.now.waiting;
+    const [name] = state.old.maybe[0], before = toGo();
     try { state.old = await invoke("say_old_name", { name, mine: !!b.dataset.me }); } catch (e) { toast(esc(e)); return; }
-    const n = state.old.now.waiting - before;
+    const n = toGo() - before;
     oldAgain(); toast(!b.dataset.me ? "Okay, not you." : n > 0 ? `Saved. Counting your elims again in ${plural(n, "video")}.` : "Saved.");
   }));
   if (!$("details", box)) return;
   $("details", box).ontoggle = (e) => { state.oldOpen = e.target.open; };
   $("#old-names").onsubmit = async (e) => {
     e.preventDefault();
-    const names = $("#old-n").value.split(","), before = state.old.now.waiting;
+    const names = $("#old-n").value.split(","), before = toGo();
     try { state.old = await invoke("set_old_names", { names }); } catch (x) { toast(esc(x)); return; }
-    const n = state.old.now.waiting - before;
+    const n = toGo() - before;
     $("#old-n").value = $("#old-n").defaultValue;
     oldAgain(); toast(n > 0 ? `Saved. Checking ${plural(n, "video")} for that name.` : "Saved.");
   };
@@ -100,7 +102,8 @@ function wireOldStatus(tick) {
 function oldNow(now) {
   importBar(now);
   const o = state.old; if (!o) return;
-  const next = now.waiting !== o.now.waiting, first = !momentsOf(oldMatches(o)).length;
+  // Videos gone through again are only shown once all of them were.
+  const next = now.waiting !== o.now.waiting || (!now.again && !!o.now.again), first = !momentsOf(oldMatches(o)).length;
   o.now = now;
   if ($("#im")) {
     if (!next) { wireOldStatus(true); importProgress(); return; }
