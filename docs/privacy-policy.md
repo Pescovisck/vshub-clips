@@ -1,6 +1,6 @@
 # VSHUB Clips privacy policy
 
-*Last updated: December 26, 2026*
+*Last updated: December 27, 2026*
 
 VSHUB Clips is a Windows app that records and clips matches of THE FINALS. It is made by
 Versus Hub. This policy covers the app, not the Versus Hub website.
@@ -8,7 +8,9 @@ Versus Hub. This policy covers the app, not the Versus Hub website.
 ## What stays on your computer
 
 Your recordings, clips, match reports, statistics, settings and in-game name are stored on
-your computer. If you turn the microphone on, your voice is part of the recordings. We don't
+your computer. If you turn the microphone on, your voice is part of the recordings. If you
+also turn captions on, your voice is kept by itself next to them, until the video of the match is
+deleted, and turned into words on your computer. We don't
 receive any of this. The app has no account, no ads and no usage tracking, and it lets no
 one else show ads or other content in it. It stores its own settings on your computer and
 uses no tracking cookies.
@@ -18,6 +20,7 @@ uses no tracking cookies.
 - **GitHub**, to look for and download new versions. You can turn the check off in Settings.
 - **the-finals-leaderboard.com**, to download the public leaderboard when your rank is
   Diamond 1 or higher. Your name isn't sent. You can turn this off in Settings ("Top 500").
+- **Hugging Face**, to download what writes captions, once and only if you turn captions on.
 - **YouTube and Google**, only if you connect your YouTube channel.
 
 As with any website, these services see your IP address. Their own privacy policies apply.

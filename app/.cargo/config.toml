@@ -1,0 +1,6 @@
+# How whisper.cpp is built (whisper-rs, see speech.rs). Only read when cargo runs
+# in this folder, which is where the app is built.
+[env]
+# For any processor with AVX2, not only for the one it's built on. THE FINALS
+# needs one of those too, and speech.rs checks.
+GGML_NATIVE = "OFF"

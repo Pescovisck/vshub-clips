@@ -1,6 +1,6 @@
 [package]
 name = "vshub-clips"
-version = "0.23.0"
+version = "0.24.0"
 edition = "2024"
 description = "Clips, replays and match reports for THE FINALS, by Versus Hub"
 default-run = "vshub-clips"
@@ -54,6 +54,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 tauri = { version = "2", features = ["tray-icon", "protocol-asset", "image-png"] }
+# Turning speech into captions (speech.rs): whisper.cpp, built into the app. How
+# it's built is in .cargo/config.toml.
+whisper-rs = "0.16"
 windows-capture = "2.0.1"
 windows-future = "0.3"
 windows-core = "0.62"

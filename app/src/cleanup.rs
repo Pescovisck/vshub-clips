@@ -93,6 +93,8 @@ impl Store {
             log::warn!("footage of {} is in use: cleared later", s.id);
             return Ok(false);
         }
+        let spans: Vec<(i64, i64)> = s.chunks.iter().filter(own).map(|c| (c.start_ms, c.end_ms)).collect();
+        crate::ownvoice::clear(&self.root, &spans);
         // Read again: it may have been corrected in the meantime.
         let mut now = self.load_session(&s.id)?;
         now.chunks.clear();
@@ -216,6 +218,24 @@ mod tests {
         assert!(report.footage_deleted && report.result == Some(EndKind::Out), "the report stays");
         assert!(!st.load_session(&new).unwrap().footage_deleted);
         assert!(st.clear_old(30, NOW, None).unwrap().is_empty(), "once");
+    }
+
+    #[test]
+    fn the_voice_goes_with_the_video() {
+        let st = folder("voice");
+        let voice = |days: i64, m: i64| st.root.join("voice").join(format!("{}.voice", NOW - days * DAY_MS - m * 60_000));
+        played(&st, 31, &["a.mp4"]);
+        played(&st, 3, &["b.mp4"]);
+        fs::create_dir_all(st.root.join("voice")).unwrap();
+        for v in [voice(31, 5), voice(3, 5)] {
+            fs::write(v, [0u8; 500]).unwrap();
+        }
+        assert_eq!(st.footage_bytes(), 3000);
+        st.clear_old(30, NOW, None).unwrap();
+        assert!(!voice(31, 5).exists() && voice(3, 5).exists());
+        // Over the limit only because of the voice.
+        assert_eq!(st.enforce_cap(1200, None).unwrap().len(), 1);
+        assert_eq!(st.footage_bytes(), 0);
     }
 
     #[test]

@@ -42,7 +42,7 @@ pub struct Heard {
 // ------------------------------------------------------------- the model
 
 /// The model's sample rate.
-const RATE: usize = 16_000;
+pub const RATE: usize = 16_000;
 /// Samples in the window it hears.
 pub const WINDOW: usize = 15_600;
 const HOP: usize = 7_680;
@@ -281,15 +281,21 @@ const GAP: i64 = 300;
 
 /// 48 kHz to the model's 16 kHz, one channel, with what 16 kHz can't hold
 /// filtered out first.
-struct Thinner {
+pub struct Thinner {
     taps: Vec<f32>,
     held: Vec<f32>,
 }
 
 const THIN: usize = AUDIO_RATE as usize / RATE;
 
+impl Default for Thinner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Thinner {
-    fn new() -> Self {
+    pub fn new() -> Self {
         const N: usize = 48;
         let cut = 7_200.0 / AUDIO_RATE as f32;
         let mut taps: Vec<f32> = (0..N)
@@ -303,7 +309,7 @@ impl Thinner {
         Self { held: vec![0.0; N], taps }
     }
 
-    fn put(&mut self, frames: &[[i16; 2]], out: &mut Vec<f32>) {
+    pub fn put(&mut self, frames: &[[i16; 2]], out: &mut Vec<f32>) {
         self.held.extend(frames.iter().map(|f| (f[0] as f32 + f[1] as f32) / 65_536.0));
         let n = self.taps.len();
         let mut i = 0;
@@ -321,6 +327,37 @@ fn level(sound: &[f32]) -> f32 {
     let mut tenths: Vec<f32> = sound.chunks_exact(RATE / 10).map(|c| c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).collect();
     tenths.sort_by(|a, b| b.total_cmp(a));
     10.0 * tenths.get(2).copied().unwrap_or(0.0).max(1e-12).log10()
+}
+
+/// Sound that is this loud, as loud as the model is used to.
+fn raised(sound: &[f32], level: f32) -> Vec<f32> {
+    let by = 10f32.powf((HEAR_AT - level).clamp(0.0, MOST_RAISE) / 20.0);
+    sound.iter().map(|x| x * by).collect()
+}
+
+/// It's talk, or shouting that may have words in it. Less sure than `VOICE`: a
+/// word that's left out can't be put back by whoever reads it.
+const WORDS: f32 = 0.15;
+
+/// The stretches of `sound` (at `RATE`) with somebody talking, in samples.
+pub fn talk(sound: &[f32], mut model: impl FnMut(&[f32]) -> Heard) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    while at < sound.len() {
+        let mut w = sound[at..sound.len().min(at + WINDOW)].to_vec();
+        w.resize(WINDOW, 0.0);
+        let level = level(&w);
+        let h = if level < QUIET { Heard::default() } else { model(&raised(&w, level)) };
+        if h.talk.max(h.shout) >= WORDS {
+            let end = sound.len().min(at + WINDOW);
+            match out.last_mut().filter(|l| l.1 >= at) {
+                Some(l) => l.1 = end,
+                None => out.push((at, end)),
+            }
+        }
+        at += HOP;
+    }
+    out
 }
 
 /// One that may still go on.
@@ -406,13 +443,7 @@ impl<M: FnMut(&[f32]) -> Heard> Listener<M> {
         let to = from + (WINDOW * 1000 / RATE) as i64;
         let sound = &self.sound[..WINDOW];
         let level = level(sound);
-        let h = if level < QUIET {
-            Heard::default()
-        } else {
-            let raise = (HEAR_AT - level).clamp(0.0, MOST_RAISE);
-            let by = 10f32.powf(raise / 20.0);
-            (self.model)(&sound.iter().map(|x| x * by).collect::<Vec<_>>())
-        };
+        let h = if level < QUIET { Heard::default() } else { (self.model)(&raised(sound, level)) };
         let over = self.usual().map_or(0.0, |u| level - u);
         let voice = h.talk.max(h.shout).max(h.laugh) >= VOICE;
         let laugh = h.laugh >= MAYBE_LAUGH;
@@ -459,6 +490,20 @@ mod tests {
                 ((1..17).map(|k| (k as f64 * phase).sin() * formant(k as f64 * F0)).sum::<f64>() * loud) as f32
             })
             .collect()
+    }
+
+    #[test]
+    fn finds_where_somebody_talks() {
+        let talking = |s: &[f32]| Heard { talk: if s.iter().any(|x| x.abs() > 0.1) { 0.9 } else { 0.0 }, ..Heard::default() };
+        let mut sound = vec![0.0f32; RATE * 10];
+        assert!(talk(&sound, talking).is_empty());
+        sound[RATE * 4..RATE * 6].iter_mut().enumerate().for_each(|(i, x)| *x = (i as f32 * 0.3).sin() * 0.05);
+        let found = talk(&sound, talking);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].0 <= RATE * 4 && found[0].0 >= RATE * 3 && found[0].1 >= RATE * 6 && found[0].1 <= RATE * 7, "{found:?}");
+        // To the very end, and for less than a window.
+        let short: Vec<f32> = sound[RATE * 5..RATE * 5 + RATE / 2].to_vec();
+        assert_eq!(talk(&short, talking), [(0, RATE / 2)]);
     }
 
     #[test]

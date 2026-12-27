@@ -680,6 +680,9 @@ impl Store {
             true
         });
         self.save_chunks(&chunks)?;
+        // The voice that goes with them, and with any chunk not in the index yet.
+        let spans: Vec<(i64, i64)> = chunks.iter().map(|c| (c.start_ms, c.end_ms)).chain(sessions.iter().flat_map(|s| s.chunks.iter().map(|c| (c.start_ms, c.end_ms)))).chain(protect).collect();
+        crate::ownvoice::prune(&self.root, &spans, at);
         // Stray mp4s that never made it into the index (e.g. after a crash) and are old.
         // Finished ones were put back in the index above; what's left is
         // unreadable (no movie header): a crash mid-chunk.
@@ -699,9 +702,10 @@ impl Store {
         Ok(removed)
     }
 
-    /// Bytes used by all chunks.
+    /// Bytes used by all chunks, and the voice kept with them.
     pub fn footage_bytes(&self) -> u64 {
-        fs::read_dir(self.chunks_dir())
+        let voice = crate::ownvoice::bytes(&self.root);
+        voice + fs::read_dir(self.chunks_dir())
             .map(|rd| rd.flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum())
             .unwrap_or(0)
     }

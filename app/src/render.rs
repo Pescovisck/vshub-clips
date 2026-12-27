@@ -25,6 +25,7 @@ use crate::clip::TICKS_PER_MS;
 use crate::export::Part;
 use crate::ocr::Image;
 use crate::audio_mix::{MicConverter, SampleFormat};
+use crate::captions::{self, Caption};
 use crate::music::{Loudness, Mix, Track};
 use crate::scene::{Frame, Layer, Rect, SOUND_BLOCK, Scene, SoundRun, Stretch};
 use crate::transition::{Join, crossfade};
@@ -62,21 +63,22 @@ pub type Shot<'a> = (Part, &'a Scene);
 
 /// Makes the `shots`, one after the other, into `out`. Their scenes are all
 /// the same size. Those whose index is in `joins` come in with a transition.
-/// `accents` has what happens at the big moment of each, or is empty.
+/// `accents` has what happens at the big moment of each, or is empty, and so
+/// for `captions`, the lines that show in front of everything else.
 /// `pictures` have premultiplied alpha (see `picture`). `music` plays from
 /// start to end. `progress` gets 0..1; `cancel` stops early. A file that isn't finished is removed.
 #[allow(clippy::too_many_arguments)]
-pub fn render(shots: &[Shot], joins: &[usize], accents: &[Accent], pictures: &[Image], music: Option<&Track>, out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
-    render_as(shots, joins, accents, pictures, music, None, out, progress, cancel)
+pub fn render(shots: &[Shot], joins: &[usize], accents: &[Accent], captions: &[Vec<Caption>], pictures: &[Image], music: Option<&Track>, out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
+    render_as(shots, joins, accents, captions, pictures, music, None, out, progress, cancel)
 }
 
 /// The `shots`, one after the other, in a file that is kept small.
 pub fn render_small(shots: &[Shot], squeeze: &Squeeze, out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
-    render_as(shots, &[], &[], &[], None, Some(squeeze), out, progress, cancel)
+    render_as(shots, &[], &[], &[], &[], None, Some(squeeze), out, progress, cancel)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_as(shots: &[Shot], joins: &[usize], accents: &[Accent], pictures: &[Image], music: Option<&Track>, squeeze: Option<&Squeeze>, out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
+fn render_as(shots: &[Shot], joins: &[usize], accents: &[Accent], captions: &[Vec<Caption>], pictures: &[Image], music: Option<&Track>, squeeze: Option<&Squeeze>, out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
     crate::health::mf_start()?;
     let Some((_, first)) = shots.first() else { bail!("no footage to export") };
     for (_, scene) in shots {
@@ -85,11 +87,14 @@ fn render_as(shots: &[Shot], joins: &[usize], accents: &[Accent], pictures: &[Im
             bail!("the parts of a video have different sizes");
         }
     }
+    if captions.iter().flatten().any(|c| c.index >= pictures.len() || !c.place.valid()) {
+        bail!("a caption is out of place");
+    }
     let tmp = out.with_extension("mp4.part");
     let mut res = Err(anyhow!("not started"));
     for hardware in [true, false] {
         let started = Instant::now();
-        res = make(hardware, shots, joins, accents, pictures, music, squeeze, &tmp, progress, cancel);
+        res = make(hardware, shots, joins, accents, captions, pictures, music, squeeze, &tmp, progress, cancel);
         // Some graphics cards write footage that plays as solid green.
         if hardware && res.is_ok() {
             res = crate::health::check_picture(&tmp).map_err(|e| anyhow!("the picture is broken: {e}"));
@@ -522,6 +527,16 @@ impl Card {
         }
     }
 
+    /// The caption that shows with the footage at `t`, over what is drawn.
+    unsafe fn say(&self, all: &[Caption], t: i64) {
+        if let Some(c) = captions::at(all, t) {
+            unsafe {
+                self.piece(&self.pictures[c.index], &Rect::FULL, &c.place, 1.0, 0.0);
+                self.ctx.PSSetShaderResources(0, Some(&[None]));
+            }
+        }
+    }
+
     unsafe fn draw_to(&self, target: &ID3D11RenderTargetView, scene: &Scene, layers: usize) {
         unsafe {
             let [r, g, b] = scene.background.map(|c| c as f32 / 255.0);
@@ -793,6 +808,27 @@ pub fn listen(path: &Path, mut put: impl FnMut(i64, &[[i16; 2]])) -> Result<()> 
         }
     }
     Ok(())
+}
+
+/// The sound of a part as `voice` takes it, with silence where the file has none.
+pub fn heard(p: &Part, cancel: &dyn Fn() -> bool) -> Result<Vec<f32>> {
+    crate::health::mf_start()?;
+    let to = p.to_ms.or_else(|| crate::store::mp4_duration_ms(&p.path)).with_context(|| format!("no video in {}", p.path.display()))?;
+    let mut left = sound_frames((to - p.from_ms).max(0) * TICKS_PER_MS);
+    let (mut out, mut thin) = (Vec::new(), crate::voice::Thinner::new());
+    unsafe {
+        let mut s = Sound::open(&p.path, p.from_ms.max(0) * TICKS_PER_MS)?;
+        while left > 0 {
+            if cancel() {
+                bail!(CANCELLED);
+            }
+            let n = left.min(SOUND_RATE);
+            let frames: Vec<[i16; 2]> = s.take(n)?.chunks_exact(SOUND_BLOCK).map(|b| [i16::from_le_bytes([b[0], b[1]]), i16::from_le_bytes([b[2], b[3]])]).collect();
+            thin.put(&frames, &mut out);
+            left -= n;
+        }
+    }
+    Ok(out)
 }
 
 /// Can this file be music: does it play, and is there anything to hear?
@@ -1234,7 +1270,7 @@ fn moving_area(a: &Scene, b: &Scene, steady: usize) -> Rect {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn make(hardware: bool, shots: &[Shot], joins: &[usize], accents: &[Accent], pictures: &[Image], music: Option<&Track>, squeeze: Option<&Squeeze>, tmp: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
+fn make(hardware: bool, shots: &[Shot], joins: &[usize], accents: &[Accent], captions: &[Vec<Caption>], pictures: &[Image], music: Option<&Track>, squeeze: Option<&Squeeze>, tmp: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
     let mut ends = Vec::new();
     let mut stretches = Vec::new();
     for (p, _) in shots {
@@ -1245,6 +1281,7 @@ fn make(hardware: bool, shots: &[Shot], joins: &[usize], accents: &[Accent], pic
     }
     let joins = crate::transition::plan(&mut stretches, &ends, joins, TICKS_PER_MS);
     let accent = |i: usize| accents.get(i).copied().unwrap_or_default();
+    let said = |i: usize| captions.get(i).map_or(&[][..], |c| c);
     let total = (stretches.iter().enumerate().map(|(i, s)| accent(i).length(s.from, s.to)).sum::<i64>() - joins.iter().flatten().map(|j| j.len).sum::<i64>()).max(1);
     unsafe {
         let mut card = Card::new(hardware, shots[0].1, pictures)?;
@@ -1316,6 +1353,8 @@ fn make(hardware: bool, shots: &[Shot], joins: &[usize], accents: &[Accent], pic
                     if let Some((_, start, _)) = join.filter(|(_, start, _)| coming.is_none() && ahead.max(t + dur) >= *start) {
                         coming = Some(Playing::open(&shots[i + 1], stretches[i + 1], accent(i + 1), start, &card)?);
                     }
+                    // Whose caption shows, and when in its footage.
+                    let mut says = (said(i), now.footage_at(t + dur / 2));
                     match (&join, &mut coming) {
                         (Some((j, start, steady)), Some(next)) if t >= *start => {
                             card.draw_side(0, now.scene, *steady)?;
@@ -1327,13 +1366,18 @@ fn make(hardware: bool, shots: &[Shot], joins: &[usize], accents: &[Accent], pic
                                 arrived = true;
                             }
                             if arrived {
-                                card.draw_join(j, (t + dur / 2 - start) as f32 / j.len as f32, &area, next.scene, *steady);
+                                let p = (t + dur / 2 - start) as f32 / j.len as f32;
+                                card.draw_join(j, p, &area, next.scene, *steady);
+                                if p >= 0.5 {
+                                    says = (said(i + 1), next.footage_at(t + dur / 2));
+                                }
                             } else {
                                 card.draw_join(j, 0.0, &area, now.scene, *steady);
                             }
                         }
                         _ => card.draw(now.scene),
                     }
+                    card.say(says.0, says.1);
                     // A pause at the end of a clip can last longer than the clip.
                     let dur = if card.manager.is_none() { dur.min(end - t) } else { dur };
                     out.picture(&card, now.scene, t, dur)?;
@@ -1376,7 +1420,7 @@ mod tests {
         crate::health::mf_start().unwrap();
         let out = temp(name);
         let shots: Vec<Shot> = parts.iter().map(|p| (p.clone(), scene)).collect();
-        make(false, &shots, &[], &[], pictures, None, None, &out, &mut |_| {}, &|| false).unwrap();
+        make(false, &shots, &[], &[], &[], pictures, None, None, &out, &mut |_| {}, &|| false).unwrap();
         out
     }
 
@@ -1491,13 +1535,49 @@ mod tests {
     }
 
     #[test]
+    fn captions_stay_with_what_is_said() {
+        crate::health::mf_start().unwrap();
+        let block = |bgra: [u8; 4]| Image { width: 2, height: 2, bgra: bgra.repeat(4) };
+        let place = Rect { x: 0.25, y: 0.7, w: 0.5, h: 0.2 };
+        let line = |from: i64, to: i64, index| Caption { from: from * TICKS_PER_MS, to: to * TICKS_PER_MS, index, place };
+        // The second clip starts at 1 s, and its line at 2.5 s, a second and a
+        // half in.
+        let captions = [vec![line(500, 1_000, 0), line(3_000, 3_500, 1)], vec![line(0, 900, 1), line(2_500, 2_900, 1)]];
+        let scene = Scene::plain(640, 360);
+        let shots = [(part(1, 0, Some(4_000)), &scene), (part(2, 1_000, Some(4_000)), &scene)];
+        let red = |path: &Path, ms: i64| {
+            let f = frame(path, ms);
+            let o = ((f.height * 4 / 5 * f.width + f.width / 2) * 4) as usize;
+            match f.bgra[o..o + 3] {
+                [b, g, r] if r > 200 && g < 60 && b < 60 => 'r',
+                [b, g, r] if b > 200 && g < 60 && r < 60 => 'b',
+                _ => '-',
+            }
+        };
+        let out = temp("captions");
+        let pictures = [block([0, 0, 255, 255]), block([255, 0, 0, 255])];
+        make(false, &shots, &[], &[], &captions, &pictures, None, None, &out, &mut |_| {}, &|| false).unwrap();
+        let seen: String = [200, 700, 1_200, 3_200, 3_700, 4_100, 5_300, 5_700, 6_000].iter().map(|t| red(&out, *t)).collect();
+        assert_eq!(seen, "-r-b---b-");
+        // Slower around 2.8 s: what's said after it comes later, by as much.
+        let slow = Accent { at: 2_800 * TICKS_PER_MS, slow: true, zoom: false };
+        make(false, &shots[..1], &[], &[slow], &captions, &pictures, None, None, &out, &mut |_| {}, &|| false).unwrap();
+        let when = |ms: i64| slow.length(0, ms * TICKS_PER_MS) / TICKS_PER_MS;
+        assert!(when(3_000) > 4_000);
+        let seen: String = [700, 3_200, when(3_000) - 100, when(3_000) + 100, when(3_500) - 100, when(3_500) + 100].iter().map(|t| red(&out, *t)).collect();
+        assert_eq!(seen, "r--bb-");
+        let _ = std::fs::remove_file(&out);
+        assert!(render(&shots[..1], &[], &[], &[vec![line(0, 1, 2)]], &pictures, None, &out, &mut |_| {}, &|| false).is_err(), "no such picture");
+    }
+
+    #[test]
     fn each_part_is_drawn_its_own_way() {
         crate::health::mf_start().unwrap();
         let red = Image { width: 2, height: 2, bgra: [0, 0, 255, 255].repeat(4) };
         let (plain, mut covered) = (Scene::plain(1280, 720), Scene::plain(1280, 720));
         covered.layers.push(Layer::Picture { index: 0, place: Rect::FULL, opacity: 1.0 });
         let out = temp("ways");
-        make(false, &[(part(1, 0, Some(500)), &plain), (part(1, 0, Some(500)), &covered)], &[], &[], &[red], None, None, &out, &mut |_| {}, &|| false).unwrap();
+        make(false, &[(part(1, 0, Some(500)), &plain), (part(1, 0, Some(500)), &covered)], &[], &[], &[], &[red], None, None, &out, &mut |_| {}, &|| false).unwrap();
         // Inside the fourth bar: blue in the footage, red under the picture.
         let px = |ms| {
             let f = frame(&out, ms);
@@ -1507,7 +1587,7 @@ mod tests {
         let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) <= 20);
         assert!(near(px(100), [0, 0, 255]), "{:?}", px(100));
         assert!(near(px(700), [255, 0, 0]), "{:?}", px(700));
-        let sizes = render(&[(part(1, 0, None), &plain), (part(1, 0, None), &Scene::plain(320, 180))], &[], &[], &[], None, &out, &mut |_| {}, &|| false);
+        let sizes = render(&[(part(1, 0, None), &plain), (part(1, 0, None), &Scene::plain(320, 180))], &[], &[], &[], &[], None, &out, &mut |_| {}, &|| false);
         assert!(sizes.is_err());
         let _ = std::fs::remove_file(&out);
     }
@@ -1515,9 +1595,9 @@ mod tests {
     #[test]
     fn a_stopped_or_failed_render_leaves_nothing() {
         let out = temp("stopped");
-        let e = render(&[(part(1, 0, None), &Scene::plain(320, 180))], &[], &[], &[], None, &out, &mut |_| {}, &|| true).unwrap_err();
+        let e = render(&[(part(1, 0, None), &Scene::plain(320, 180))], &[], &[], &[], &[], None, &out, &mut |_| {}, &|| true).unwrap_err();
         assert_eq!(e.to_string(), CANCELLED);
-        assert!(render(&[(part(1, 60_000, Some(61_000)), &Scene::plain(320, 180))], &[], &[], &[], None, &out, &mut |_| {}, &|| false).is_err());
+        assert!(render(&[(part(1, 60_000, Some(61_000)), &Scene::plain(320, 180))], &[], &[], &[], &[], None, &out, &mut |_| {}, &|| false).is_err());
         assert!(!out.exists() && !out.with_extension("mp4.part").exists());
     }
 
@@ -1526,7 +1606,7 @@ mod tests {
     fn renders_with_what_the_pc_has() {
         let out = temp("any");
         let mut last = 0.0;
-        render(&[(part(1, 500, Some(2_500)), &Scene::plain(1280, 720))], &[], &[], &[], None, &out, &mut |p| last = p, &|| false).unwrap();
+        render(&[(part(1, 500, Some(2_500)), &Scene::plain(1280, 720))], &[], &[], &[], &[], None, &out, &mut |p| last = p, &|| false).unwrap();
         assert_eq!(last, 1.0);
         let h = crate::health::check_file(&out);
         assert!(h.ok(), "{h:?}");
@@ -1585,7 +1665,7 @@ mod tests {
         let out = temp("joined");
         // The files go on past the cut, so nothing gets shorter.
         let shots = [(part(1, 1_000, Some(3_000)), &scene), (part(2, 2_000, Some(4_000)), &scene), (part(1, 2_000, Some(4_000)), &scene)];
-        make(false, &shots, &[1, 2], &[], &[], None, None, &out, &mut |_| {}, &|| false).unwrap();
+        make(false, &shots, &[1, 2], &[], &[], &[], None, None, &out, &mut |_| {}, &|| false).unwrap();
         let h = crate::health::check_file(&out);
         assert!(h.ok(), "{h:?}");
         assert!(h.video_frames.abs_diff(180) <= 2, "{h:?}");
@@ -1608,7 +1688,7 @@ mod tests {
         b.layers.push(title(1));
         assert_eq!(steady_layers(&a, &b, &[red(), red()]), 1);
         let out = temp("title");
-        make(false, &[(part(1, 0, Some(1_500)), &a), (part(2, 0, Some(1_500)), &b)], &[1], &[], &[red(), red()], None, None, &out, &mut |_| {}, &|| false).unwrap();
+        make(false, &[(part(1, 0, Some(1_500)), &a), (part(2, 0, Some(1_500)), &b)], &[1], &[], &[], &[red(), red()], None, None, &out, &mut |_| {}, &|| false).unwrap();
         for ms in [1_300, 1_400, 1_500, 1_600] {
             let f = frame(&out, ms);
             let o = ((f.height / 10 * f.width + f.width / 2) * 4) as usize;
@@ -1675,7 +1755,7 @@ mod tests {
         // 2.175 s longer, also with a transition into a clip that has none.
         let shots = [(part(1, 0, Some(4_000)), &scene), (part(2, 1_000, Some(3_000)), &scene)];
         let accent = Accent { at: 2_000 * TICKS_PER_MS, slow: true, zoom: false };
-        make(false, &shots, &[1], &[accent], &[], None, None, &out, &mut |_| {}, &|| false).unwrap();
+        make(false, &shots, &[1], &[accent], &[], &[], None, None, &out, &mut |_| {}, &|| false).unwrap();
         let h = crate::health::check_file(&out);
         assert!(h.error.is_none() && h.gaps <= 2, "{h:?}");
         assert!(h.video_frames.abs_diff(245) <= 4, "{h:?}");
@@ -1695,7 +1775,7 @@ mod tests {
         let scene = Scene::plain(320, 180);
         let out = temp("near");
         let accent = Accent { at: 2_000 * TICKS_PER_MS, slow: false, zoom: true };
-        make(false, &[(part(1, 0, Some(4_000)), &scene)], &[], &[accent], &[], None, None, &out, &mut |_| {}, &|| false).unwrap();
+        make(false, &[(part(1, 0, Some(4_000)), &scene)], &[], &[accent], &[], &[], None, None, &out, &mut |_| {}, &|| false).unwrap();
         let h = crate::health::check_file(&out);
         assert!(h.ok() && h.video_frames == 120, "{h:?}");
         let off = |ms| difference(&frame(&out, ms), (0, 0), &frame(&media(1), ms), (0, 0), (320, 180));
@@ -1746,7 +1826,7 @@ mod tests {
         let make_it = |name: &str, balance: f32| {
             let out = temp(name);
             let track = Track { path: file.clone(), from_ms: 500, balance };
-            make(false, &shots, &[1], &[], &[], Some(&track), None, &out, &mut |_| {}, &|| false).unwrap();
+            make(false, &shots, &[1], &[], &[], &[], Some(&track), None, &out, &mut |_| {}, &|| false).unwrap();
             out
         };
         let out = make_it("music", 1.0);

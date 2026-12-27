@@ -538,7 +538,7 @@ fn cmd_old(args: &[String]) -> Result<()> {
         let part = finals_core::export::Part { path: m.path.clone(), from_ms: m.moment.from_ms - v.at_ms, to_ms: Some(m.moment.to_ms - v.at_ms) };
         let scene: finals_core::scene::Scene = serde_json::from_str(r#"{"width":1920,"height":1080,"background":[13,13,13],"layers":[{"kind":"video","crop":{"x":0,"y":0,"w":1,"h":1},"place":{"x":0,"y":0,"w":1,"h":1}}]}"#)?;
         let out = finals_core::export::unique_path(&root, "best.mp4");
-        finals_core::render::render(&[(part, &scene)], &[], &[], &[], None, &out, &mut |_| (), &|| false)?;
+        finals_core::render::render(&[(part, &scene)], &[], &[], &[], &[], None, &out, &mut |_| (), &|| false)?;
         println!("best moment, from {}: {}", v.name, out.display());
     }
     Ok(())
@@ -1133,6 +1133,16 @@ fn draw(edit: &str, out: &str, clips: &[String], transitions: bool, accents: &[f
     struct Edit {
         scene: finals_core::scene::Scene,
         pictures: Vec<String>,
+        /// The lines that show in each clip, counted in its file.
+        #[serde(default)]
+        captions: Vec<Vec<Said>>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Said {
+        from_ms: i64,
+        to_ms: i64,
+        index: usize,
+        place: finals_core::scene::Rect,
     }
     let e: Edit = serde_json::from_str(&std::fs::read_to_string(edit)?)?;
     let pictures = e.pictures.iter().map(|p| finals_core::render::picture(&base64::engine::general_purpose::STANDARD.decode(p)?)).collect::<Result<Vec<_>>>()?;
@@ -1144,8 +1154,10 @@ fn draw(edit: &str, out: &str, clips: &[String], transitions: bool, accents: &[f
         })
         .collect::<Result<Vec<_>>>()?;
     let joins: Vec<usize> = if transitions { (1..shots.len()).collect() } else { Vec::new() };
+    let tick = finals_core::clip::TICKS_PER_MS;
+    let captions: Vec<Vec<_>> = e.captions.iter().map(|c| c.iter().map(|c| finals_core::captions::Caption { from: c.from_ms * tick, to: c.to_ms * tick, index: c.index, place: c.place }).collect()).collect();
     let t = Instant::now();
-    finals_core::render::render(&shots, &joins, accents, &pictures, music, out.as_ref(), &mut |_| {}, &|| false)?;
+    finals_core::render::render(&shots, &joins, accents, &captions, &pictures, music, out.as_ref(), &mut |_| {}, &|| false)?;
     println!("made in {:.1} s: {:?}", t.elapsed().as_secs_f32(), finals_core::health::check_file(out.as_ref()));
     Ok(())
 }
@@ -1386,6 +1398,39 @@ fn main() -> Result<()> {
                 for r in found {
                     println!("  {:?} {}:{:04.1} for {:.1}s, {:.2}", r.kind, r.start_ms / 60_000, (r.start_ms % 60_000) as f32 / 1000.0, (r.end_ms - r.start_ms) as f32 / 1000.0, r.strength);
                 }
+            }
+            Ok(())
+        }
+        // words <model folder> <file> [from ms] [to ms] [--language=<code>] [--json]: the
+        // captions of a video or a sound file. The model is downloaded if it isn't there.
+        Some("words") => {
+            use finals_core::{captions, speech, voice};
+            static GO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            let language = args.iter().find_map(|a| a.strip_prefix("--language=")).map(str::to_string);
+            let json = args.iter().any(|a| a == "--json");
+            let args: Vec<String> = args.iter().filter(|a| !a.starts_with("--")).cloned().collect();
+            let [_, _, dir, file, range @ ..] = args.as_slice() else { anyhow::bail!("usage: words <model folder> <file> [from ms] [to ms] [--language=<code>] [--json]") };
+            let dir = Path::new(dir);
+            speech::fetch(dir, &mut |_| {}, &|| false)?;
+            let from: i64 = range.first().map_or(Ok(0), |v| v.parse())?;
+            let to: i64 = match range.get(1) {
+                Some(v) => v.parse()?,
+                None => finals_core::video::duration_ms(Path::new(file))?.context("how long is it?")?,
+            };
+            let sound = finals_core::render::heard(&finals_core::export::Part { path: file.into(), from_ms: from, to_ms: Some(to) }, &|| false)?;
+            let t = Instant::now();
+            let ears = voice::Model::load();
+            let talk = voice::talk(&sound, |s| ears.hear(s));
+            let threads = std::thread::available_parallelism().map_or(4, |n| n.get() / 2).clamp(2, 8);
+            let said = speech::hear(&speech::file(dir), &sound, &talk, language.as_deref(), threads, &GO)?;
+            let took = t.elapsed().as_secs_f32();
+            let mut lines = captions::lines(&said.words);
+            lines.iter_mut().for_each(|l| (l.from, l.to) = (l.from + from, l.to + from));
+            if json {
+                println!("{}", serde_json::json!({ "language": said.language, "lines": lines, "words": said.words.iter().map(|w| (w.from + from, w.to + from, &w.text)).collect::<Vec<_>>() }));
+            } else {
+                println!("{file}: {:?}, {} words in {took:.1} s", said.language, said.words.len());
+                lines.iter().for_each(|l| println!("  {:7.2} to {:7.2}  {}", l.from as f32 / 1000.0, l.to as f32 / 1000.0, l.text));
             }
             Ok(())
         }
