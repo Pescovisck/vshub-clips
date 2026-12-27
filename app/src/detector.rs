@@ -2295,6 +2295,14 @@ pub(crate) fn is_known_mode(name: &str) -> bool {
     MODES.iter().any(|m| m.1 == name)
 }
 
+/// The modes a match can be of, to pick from.
+pub fn mode_names() -> Vec<String> {
+    let mut v: Vec<String> = MODES.iter().map(|m| m.1).filter(|m| *m != "Practice Range" && *m != crate::session::PRIVATE_MATCH).map(String::from).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
 /// Mode names with OCR spacing normalised ("QUICKCASH" -> "Quick Cash").
 fn canonical_mode(s: &str) -> String {
     known_mode(s).map(|m| m.0.to_string()).unwrap_or_else(|| title_case(s))

@@ -441,7 +441,7 @@ fn cmd_old(args: &[String]) -> Result<()> {
     let t = Instant::now();
     lib.read_waiting(&player, &prof, slots, most, &|| false, &|_| ())?;
     println!("read in {:.1} s with {slots} readers", t.elapsed().as_secs_f32());
-    let view = lib.view()?;
+    let view = lib.view(&[])?;
     let mut best: Option<(u32, &finals_core::store::SavedMoment, &finals_core::import::VideoView)> = None;
     for v in view.videos.iter().filter(|v| v.state != finals_core::import::State::Waiting) {
         println!("{} / {} {:?} {}", v.group, v.name, v.state, v.error.as_deref().unwrap_or(""));
