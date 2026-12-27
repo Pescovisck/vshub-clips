@@ -5,6 +5,27 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.19.1 (2026-12-27)
+
+Everything since 0.15.2:
+
+- Import your videos: add a folder of THE FINALS videos from any recorder and watch the app sort them.
+  Full matches go into Matches and Stats, marked "From a video", and clips go to Highlights. If one is in
+  the wrong place, move it with one click. Your videos are only read, never changed.
+- If the app couldn't read a match's mode, map or how it ended, it asks you. You can correct all of that
+  on the import page and on the match's own page.
+- While videos are imported, a bar on every page shows how far it is and how long it still takes.
+- Choose how much of your PC importing uses: Light, Balanced or Fast. You can change it at any time.
+- Your elims are counted better in videos. With a fast graphics card, the kill feed is read on it, for
+  which the app downloads about 16 MB once. Videos you already added are read once more.
+- If you played under another name in some videos, the app notices and asks if it was you.
+- Limited-time and past modes, such as Heavy Hitters, Blast Off, Bank It and Terminal Attack, in a group
+  of their own.
+- Smaller recordings: with a graphics card that can record in AV1, matches take about 30% less space.
+  It's off until you turn it on in Settings, under Recording. What you save or share from them is H.264,
+  so it plays anywhere.
+- Drag the window from anywhere on the top bar.
+
 ## 0.19.0 (2026-12-27)
 
 - Importing videos tells how long it still takes, from how fast it's going on your PC.
@@ -22,7 +43,8 @@ and 1.0.0 is the first public release.
 ## 0.18.0 (2026-12-27)
 
 - Smaller recordings: with a graphics card that can record in AV1, matches take about 30% less space and
-  look about the same. Turn it on in Settings, under Recording. It's off until you do. If it doesn't work on your PC, recording goes on in H.264.
+  look about the same. Turn it on in Settings, under Recording. It's off until you do. If it doesn't work
+  on your PC, recording goes on in H.264.
 - Whole matches and clips you save from AV1 recordings are converted to H.264, so they play anywhere. That
   also goes for videos from other recorders that aren't H.264.
 - While your videos are imported, a bar on every page shows how far it is. Click it to watch them being
