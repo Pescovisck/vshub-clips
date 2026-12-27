@@ -46,6 +46,8 @@ The app is in early development. Version 1.0.0 will be the first full release.
 - **What cost you the match.** The moments that hurt most, worst first: team
   wipes, lost fights, going down in the last minute, or the same player getting
   you again and again.
+- **Match card.** A picture of a match with the result, your numbers and your best
+  weapon, to copy into a chat or save. Other players' names stay off it unless you add them.
 - **The whole lobby.** A scoreboard like the game's own, with everyone who
   played, including people who left early.
 
@@ -93,6 +95,7 @@ is running, VSHUB Clips just shows its matches.
 | Microphone | Off | Records your voice with the game |
 | Find when you laugh or shout | On | Only works with the microphone on |
 | Storage limit | 40 GB | Over the limit, the oldest matches lose their video first. Their stats stay. |
+| Delete old match videos | Never | Deletes the video of matches older than 7 to 180 days. Their stats, your saved clips and matches you keep (the pin in Matches) stay. |
 | Start with Windows | On | Opens hidden in the tray |
 
 ## Your privacy

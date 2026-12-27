@@ -110,7 +110,8 @@ impl Said {
             s.mode = Some(m.clone());
             s.tournament = crate::modes::is_tournament(m);
         }
-        let only = self.mode.as_deref().and_then(crate::modes::only_map).filter(|_| s.map.is_none()).map(String::from);
+        // An event's only map is surer than what was read off the screen.
+        let only = self.mode.as_deref().and_then(crate::modes::only_map).map(String::from);
         if let Some(map) = self.map.as_ref().or(only.as_ref()) {
             // A tournament can go on somewhere else.
             let was = std::mem::replace(&mut s.map, Some(map.clone()));
@@ -201,8 +202,10 @@ mod tests {
         Said { mode: Some("Power Shift".into()), map: Some("Seoul".into()), end: Some(End::Won) }.apply(&mut s);
         assert_eq!((s.mode.as_deref(), s.map.as_deref(), s.result), (Some("Power Shift"), Some("Seoul"), Some(EndKind::Victory)));
         assert_eq!((s.matches[0].map.as_deref(), s.matches[0].end_kind), (Some("Seoul"), Some(EndKind::Victory)));
+        Said { mode: Some("Heavy Hitters".into()), ..Default::default() }.apply(&mut s);
+        assert_eq!((s.map.as_deref(), s.matches[0].map.as_deref()), (Some("Pop Drop Stadium"), Some("Pop Drop Stadium")), "it was only ever on one map");
         Said { end: Some(End::Cut), ..Default::default() }.apply(&mut s);
-        assert_eq!((s.mode.as_deref(), s.result), (Some("Power Shift"), None));
+        assert_eq!((s.mode.as_deref(), s.result), (Some("Heavy Hitters"), None));
     }
 
     #[test]

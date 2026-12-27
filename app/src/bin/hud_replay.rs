@@ -435,6 +435,29 @@ fn parse_secs(v: &str) -> Option<i64> {
     v.split(':').try_fold(0i64, |acc, p| p.trim().parse::<f64>().ok().map(|x| acc * 60 + (x * 1000.0) as i64 / 1000)).map(|s| s * 1000)
 }
 
+/// What this process holds, and how much of that its heaps know of: what's
+/// committed there and not in use is only kept for later.
+fn memory(at: &str) {
+    use windows::Win32::System::Memory::{GetProcessHeaps, HEAP_SUMMARY, HeapSummary};
+    use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+    let mb = |b: usize| b >> 20;
+    unsafe {
+        let mut m = PROCESS_MEMORY_COUNTERS_EX::default();
+        let _ = K32GetProcessMemoryInfo(windows::Win32::System::Threading::GetCurrentProcess(), (&raw mut m).cast::<PROCESS_MEMORY_COUNTERS>(), size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32);
+        let mut heaps = [windows::Win32::Foundation::HANDLE::default(); 256];
+        let n = (GetProcessHeaps(&mut heaps) as usize).min(heaps.len());
+        let (mut used, mut held) = (0, 0);
+        for h in &heaps[..n] {
+            let mut s = HEAP_SUMMARY { cb: size_of::<HEAP_SUMMARY>() as u32, ..Default::default() };
+            if HeapSummary(*h, 0, &mut s).as_bool() {
+                used += s.cbAllocated;
+                held += s.cbCommitted;
+            }
+        }
+        println!("memory {at}: working set {} MB, private {} MB; {n} heaps: {} MB in use of {} MB", mb(m.WorkingSetSize), mb(m.PrivateUsage), mb(used), mb(held));
+    }
+}
+
 /// Reads a folder of old recordings the way the app does, into its own test
 /// recordings folder, and makes a video of the best moment found.
 fn cmd_old(args: &[String]) -> Result<()> {
@@ -462,7 +485,9 @@ fn cmd_old(args: &[String]) -> Result<()> {
     println!("{} readers on {cores} processors", lib.1.most());
     // --change 4@60: that many readers after so many seconds.
     let change = arg_value(args, "--change").and_then(|v| v.split_once('@').and_then(|(n, s)| Some((n.parse::<usize>().ok()?, s.parse::<u64>().ok()?))));
+    memory("before");
     let net = net_of(args);
+    memory("with the card's reader");
     let t = Instant::now();
     let first = lib.waiting();
     let enough = || first - lib.waiting().min(first) >= most;
@@ -478,9 +503,26 @@ fn cmd_old(args: &[String]) -> Result<()> {
         if s >= g.0 + 15 {
             g.0 = s;
             println!("{s} s: {} waiting, {} being read, left {:?} s", lib.waiting(), going.len(), lib.left(going).map(|d| d.as_secs()));
+            memory(&format!("at {s} s"));
         }
     })?;
     println!("read in {:.1} s", t.elapsed().as_secs_f32());
+    // --stay: what's left of the memory afterwards, step by step.
+    if args.iter().any(|a| a == "--stay") {
+        use windows::Win32::System::Memory::{GetProcessHeap, HEAP_FLAGS, HeapCompact};
+        let pause = |s| std::thread::sleep(Duration::from_secs(s));
+        memory("right after");
+        pause(5);
+        memory("5 s later");
+        drop(net);
+        pause(5);
+        memory("without the card's reader");
+        unsafe { HeapCompact(GetProcessHeap()?, HEAP_FLAGS(0)) };
+        memory("heap tidied up");
+        pause(20);
+        memory("20 s later");
+        return Ok(());
+    }
     let view = lib.view(&[])?;
     let mut best: Option<(u32, &finals_core::store::SavedMoment, &finals_core::import::VideoView)> = None;
     for v in view.videos.iter().filter(|v| v.state != finals_core::import::State::Waiting) {

@@ -162,6 +162,9 @@ pub struct SessionSummary {
     pub totals: Stats,
     pub footage_deleted: bool,
     pub footage_bytes: u64,
+    /// The player keeps its footage: no cleanup takes it (cleanup.rs).
+    #[serde(default)]
+    pub kept: bool,
     #[serde(default)]
     pub ranked: Option<crate::ranked::Ranked>,
     /// The best moments that still have footage, best first.
@@ -375,6 +378,8 @@ impl Store {
     /// The same with matches from elsewhere among them.
     pub fn summaries_with(&self, more: Vec<SessionSummary>) -> Vec<SessionSummary> {
         let mut all: Vec<SessionSummary> = self.list_sessions().iter().map(|s| self.summary(s)).chain(more).collect();
+        let kept = self.kept().unwrap_or_default();
+        all.iter_mut().for_each(|s| s.kept = kept.contains(&s.id));
         let mut companies: Vec<Company> = all.iter_mut().map(|s| std::mem::take(&mut s.company)).collect();
         one_spelling(&mut companies);
         all.iter_mut().zip(companies).for_each(|(s, c)| s.company = c);
@@ -398,6 +403,7 @@ impl Store {
             totals: s.totals.clone(),
             footage_deleted: s.footage_deleted,
             footage_bytes: s.chunks.iter().filter_map(|c| fs::metadata(self.chunk_path(&c.file)).ok()).map(|m| m.len()).sum(),
+            kept: false,
             ranked: s.ranked.clone(),
             video: None,
         }
@@ -608,6 +614,9 @@ impl Store {
 
     pub fn delete_session(&self, id: &str) -> Result<()> {
         let _ = fs::remove_file(self.session_path(id));
+        if let Err(e) = self.set_kept(id, false) {
+            log::warn!("{e:#}");
+        }
         self.prune_unreferenced(i64::MAX, None, 0)?;
         Ok(())
     }
@@ -668,41 +677,6 @@ impl Store {
         fs::read_dir(self.chunks_dir())
             .map(|rd| rd.flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum())
             .unwrap_or(0)
-    }
-
-    /// Delete footage of the oldest sessions until under `cap_bytes`.
-    /// Stats/reports are kept. Never touches `protect_id`.
-    pub fn enforce_cap(&self, cap_bytes: u64, protect_id: Option<&str>) -> Result<Vec<String>> {
-        let mut deleted = Vec::new();
-        if self.footage_bytes() <= cap_bytes {
-            return Ok(deleted);
-        }
-        let mut sessions = self.list_sessions();
-        sessions.sort_by_key(|s| s.started_ms); // oldest first
-        let keep_files: std::collections::HashSet<String> = sessions
-            .iter()
-            .filter(|s| Some(s.id.as_str()) == protect_id)
-            .flat_map(|s| s.chunks.iter().map(|c| c.file.clone()))
-            .collect();
-        for mut s in sessions {
-            if self.footage_bytes() <= cap_bytes {
-                break;
-            }
-            if Some(s.id.as_str()) == protect_id || s.footage_deleted || s.chunks.is_empty() {
-                continue;
-            }
-            for c in &s.chunks {
-                if !keep_files.contains(&c.file) {
-                    let _ = fs::remove_file(self.chunk_path(&c.file));
-                }
-            }
-            s.chunks.clear();
-            s.footage_deleted = true;
-            self.save_session(&s)?;
-            deleted.push(s.id.clone());
-        }
-        self.prune_unreferenced(i64::MAX, None, 0)?;
-        Ok(deleted)
     }
 }
 

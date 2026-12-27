@@ -409,6 +409,11 @@ impl Session {
         if self.mode.is_none() && !self.private && !self.tournament && self.ranked.is_none() && self.matches.len() == 1 && self.matches[0].ended_ms.is_some() && real_team_count(&self.matches[0].lobby) == 3 {
             self.mode = Some("Quick Cash".into());
         }
+        // The announcers also speak of rounds and finals in modes that aren't
+        // tournaments. One match of a mode that never is one isn't either.
+        if self.matches.len() == 1 && self.ranked.is_none() && self.mode.as_deref().is_some_and(|m| crate::modes::is_known(m) && !crate::modes::is_tournament(m)) {
+            self.tournament = false;
+        }
         if self.map.is_none() {
             self.map = self.matches.iter().find_map(|m| m.map.clone());
         }
@@ -1268,7 +1273,7 @@ impl SessionManager {
                 // banner (whose stylised text rarely reads): the round is over.
                 if self.session.is_some() {
                     let kind = if *place == 1 { EndKind::Victory } else { EndKind::Out };
-                    out.extend(self.on_signal(&Signal::MatchEnd { t: *t, kind, text: format!("{} place in the tournament", place) }));
+                    out.extend(self.on_signal(&Signal::MatchEnd { t: *t, kind, text: format!("{} place in the tournament", ordinal(*place as u32)) }));
                 }
                 if let Some(s) = self.session.as_mut() {
                     apply_placement(s, *place);
@@ -2079,6 +2084,18 @@ mod tests {
         let s = m.session.as_ref().expect("a new game");
         assert_eq!(s.matches[0].started_ms, 185_000);
         assert_eq!(s.matches[0].events.iter().filter(|e| e.kind == EventKind::Elim).count(), 2);
+    }
+
+    #[test]
+    fn a_casual_mode_is_no_tournament() {
+        let mut m = sm();
+        m.on_signal(&Signal::Mode { t: 0, name: "Team Deathmatch".into(), tournament: false });
+        hud(&mut m, 1_000, 300_000);
+        // An announcer's line about the final round.
+        m.on_signal(&Signal::RoundBanner { t: 200_000, label: "Final Round".into(), number: Some(3) });
+        m.on_signal(&Signal::MatchEnd { t: 301_000, kind: EndKind::Victory, text: "WINNERS".into() });
+        let s = m.finalize(400_000, FinalizeReason::TournamentOver).unwrap();
+        assert_eq!((s.mode.as_deref(), s.tournament), (Some("Team Deathmatch"), false));
     }
 
     #[test]

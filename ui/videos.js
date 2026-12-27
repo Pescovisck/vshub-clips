@@ -107,7 +107,7 @@ function paintVideos() {
   grid.classList.toggle("tall", now.shape === "tall");
   grid.innerHTML = shown.map(({ c, f }) => {
     const w = when(c.made_ms), item = clipItem(c), where = f.maps.length > 1 ? plural(f.maps.length, "map") : f.maps.length ? mapLook(f.maps[0]).title : "";
-    return `<button class="ccard vd ${f.shape}" data-path="${esc(c.path)}"><span class="cc-v">${item ? stillTag(c.path, Math.min(2000, c.length_ms / 2)) : ""}<i>${item ? clock(itemMs(item)) : "Can't be read"}</i>${ytGoing() && state.ytNow.path === c.path ? `<span class="vd-p">${ico("upload")}Uploading</span>` : f.posted ? `<span class="vd-p">${ico("check")}${ytOf(c.path) ? "On YouTube" : "Posted"}</span>` : ""}</span>
+    return `<button class="ccard vd ${f.shape}" data-path="${esc(c.path)}"><span class="cc-v">${item ? stillTag(c.path, Math.min(2000, c.length_ms / 2), c.made_ms) : ""}<i>${item ? clock(itemMs(item)) : "Can't be read"}</i>${ytGoing() && state.ytNow.path === c.path ? `<span class="vd-p">${ico("upload")}Uploading</span>` : f.posted ? `<span class="vd-p">${ico("check")}${ytOf(c.path) ? "On YouTube" : "Posted"}</span>` : ""}</span>
       <span class="cc-b"><b>${esc(c.title)}</b><small>${esc([f.kind === "reel" ? "Reel" : "Clip", where, f.weapons.length > 2 ? plural(f.weapons.length, "weapon") : f.weapons.join(" and ")].filter(Boolean).join(", "))}</small><small>${w.day} ${w.time}</small></span></button>`;
   }).join("") || (all.length ? `<section class="soon">${ico("search", "big")}<p>None of your videos fit these filters.</p><div class="row"><button class="btn" id="vd-all">Show all</button></div></section>`
     : `<section class="soon">${ico("clapperboard", "big")}<p>The clips and reels you make show up here. Pick your best moments in Highlights, or open a match and press C to cut a clip.</p><div class="row"><a class="btn primary" href="#/highlights">${ico("sparkles")}Open Highlights</a></div></section>`);
@@ -144,7 +144,7 @@ function closeClip() {
   const box = $("#clip-now"); if (!box) return;
   // Lets go of the file, so it can be renamed or deleted.
   if (box._film) { box._film.destroy(); box._film = null; }
-  const v = $("video", box); if (v) { v.pause(); v.removeAttribute("src"); v.load(); }
+  const v = $("video", box); if (v) letGo(v);
   ytButton = () => {}; copyOpen = null; box.innerHTML = ""; if (box.open) box.close();
 }
 async function playClip(c, at = 0, play = true) {

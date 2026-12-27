@@ -70,7 +70,9 @@ function importBar(now) {
   if (kind === "done") { say("b", "Your videos are sorted"); say("span", done.text); return; }
   const read = n.total - n.waiting, bar = $(".meter", el), hold = $("#im-hold"), held = n.held === "paused";
   say("b", held ? "Import paused" : "Importing your videos");
-  say("span", `${read} of ${n.total} read. ${held ? "" : oldLine(n)}`.trim());
+  // The time left goes first: a narrow window cuts off the end.
+  const left = !n.held && n.at_once ? timeLeft(n.left_ms) : "";
+  say("span", left ? `${read} of ${n.total} read, ${left}.` : `${read} of ${n.total} read. ${held ? "" : oldLine(n)}`.trim());
   $("div", bar).style.width = `${((read + n.progress) / Math.max(1, n.total) * 100).toFixed(1)}%`;
   bar.setAttribute("aria-valuemax", n.total); bar.setAttribute("aria-valuenow", read);
   const level = $("#im-level"); if (level && document.activeElement !== level) level.value = n.level;
@@ -123,6 +125,8 @@ function paintImport() {
 // page: its map and mode, how it ended, and that it's no match at all.
 function matchAsks({ f }, fix) {
   const s = f.summary, askEnd = !f.twin && !s.result && !s.video.said.end, open = (x) => !f.twin && (!x || fix);
+  // As the player said it, or else as it was read.
+  const end = s.video.said.end || { victory: "won", out: "lost" }[s.result];
   const pick = (what, now, groups, none) => {
     const other = now && !groups.some((g) => g[1].includes(now)) ? `<option selected>${esc(now)}</option>` : "";
     return `<select data-say="${what}" data-id="${esc(f.id)}" aria-label="${none}"><option value="">${none}</option>${other}${groups.map(([t, l]) => `<optgroup label="${esc(t)}">${l.map((x) => `<option value="${esc(x)}" ${x === now ? "selected" : ""}>${esc(MAP_TITLE[x] || x)}</option>`).join("")}</optgroup>`).join("")}</select>`;
@@ -131,7 +135,7 @@ function matchAsks({ f }, fix) {
     askEnd,
     map: open(f.map) ? pick("map", f.map, state.game?.maps || [], "Which map?") : "",
     mode: open(f.mode) ? pick("mode", f.mode, state.game?.modes || [], "Which mode?") : "",
-    end: askEnd || (fix && !f.twin) ? `<div class="im-q" role="group" aria-label="How it ended"><span>${askEnd ? "The end couldn't be read. Did you win?" : "How did it end?"}</span>${[["won", "Won"], ["lost", "Lost"], ["cut", "It's not the whole match"]].map(([k, t]) => `<button class="btn small" data-end="${k}" data-id="${esc(f.id)}" aria-pressed="${s.video.said.end === k}">${t}</button>`).join("")}</div>` : "",
+    end: askEnd || (fix && !f.twin) ? `<div class="im-q" role="group" aria-label="How it ended"><span>${askEnd ? "The end couldn't be read. Did you win?" : "How did it end?"}</span>${[["won", "Won"], ["lost", "Lost"], ["cut", "It's not the whole match"]].map(([k, t]) => `<button class="btn small" data-end="${k}" data-id="${esc(f.id)}" aria-pressed="${end === k}">${t}</button>`).join("")}</div>` : "",
     fix: f.twin ? "" : `<button class="btn small" data-fix="${esc(f.id)}" aria-pressed="${!!fix}">${fix ? `${ico("check")}Done` : `${ico("pencil")}Correct`}</button>`,
   };
 }

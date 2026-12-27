@@ -30,7 +30,7 @@ function ytChip() {
   ytButton();
   const b = $("#yt-btn"), n = state.ytNow; if (!b) return;
   b.hidden = !ytGoing(); if (b.hidden) return;
-  $("span", b).textContent = n.waiting ? "YouTube: waiting for the connection" : `YouTube ${Math.floor(n.p * 100)}%`;
+  $("span", b).textContent = b.title = n.waiting ? "YouTube: waiting for the connection" : `YouTube ${Math.floor(n.p * 100)}%`;
 }
 // The button in a video's box: Publish, how the upload goes, or the way to the
 // video on YouTube. Then publishing it again is in the "..." menu.
