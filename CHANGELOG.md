@@ -14,6 +14,7 @@ and 1.0.0 is the first public release.
 - While your videos are imported, a bar on every page shows how far it is. Click it to watch them being
   sorted, or pause it there. When it's done it says how many matches and clips there were, and if any need
   an answer from you.
+- Recording no longer leaves an empty file behind when a match ends just before the next part starts.
 - "Import videos" is on Highlights too, and opens the same page as on Matches.
 
 ## 0.17.0 (2026-12-27)

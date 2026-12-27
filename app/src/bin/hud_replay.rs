@@ -674,7 +674,10 @@ fn cmd_codecs(args: &[String]) -> Result<()> {
         }
         let cfg = EncoderConfig { src_width: w, src_height: h, out_width: w, out_height: h, fps: p.fps, bitrate: (p.bitrate as f64 * share) as u32, audio: false, av1 };
         let mut enc = HwEncoder::new(&out, cfg, &device)?;
-        VideoReader::open(video)?.frames_at(&there, &|| false, &mut |i, _, img| {
+        // The time each picture has in the source: not every video is an even 60 fps.
+        let mut taken = Vec::new();
+        VideoReader::open(video)?.frames_at(&there, &|| false, &mut |i, t, img| {
+            taken.push(t);
             let slot = loop {
                 if let Some(s) = ring.iter().find(|s| s.1.load(Ordering::Acquire) == 0) {
                     break s;
@@ -690,8 +693,8 @@ fn cmd_codecs(args: &[String]) -> Result<()> {
         })?;
         enc.finish()?;
         // Side by side again, every tenth picture.
-        let some: Vec<i64> = at.iter().copied().step_by(10).collect();
-        let (made, src) = (some.clone(), some.iter().map(|t| t + from).collect::<Vec<_>>());
+        let made: Vec<i64> = at.iter().copied().take(taken.len()).step_by(10).collect();
+        let src: Vec<i64> = taken.iter().copied().step_by(10).collect();
         let (tx, rx) = std::sync::mpsc::sync_channel::<Image>(4);
         let from_file = video.to_path_buf();
         let reader = std::thread::spawn(move || VideoReader::open(&from_file)?.frames_at(&src, &|| false, &mut |_, _, img| tx.send(img).map_err(|e| anyhow!("{e}"))));
@@ -1377,6 +1380,16 @@ fn main() -> Result<()> {
             finals_core::clipboard::put_file(&s.path, None)
         }
         Some("codecs") => cmd_codecs(&args),
+        // save <out.mp4> <recording>...: joined and saved as the app does it.
+        Some("save") => {
+            let out = Path::new(args.get(2).context("out")?);
+            let parts: Vec<_> = args[3..].iter().map(|p| finals_core::export::Part { path: p.into(), from_ms: 0, to_ms: None }).collect();
+            let t = Instant::now();
+            finals_core::export::save(&parts, out, &mut |_| {}, &|| false)?;
+            println!("saved in {:.1} s, {}", t.elapsed().as_secs_f32(), finals_core::mp4info::inspect(out).summary());
+            println!("{:#?}", finals_core::health::check_file(out));
+            Ok(())
+        }
         Some("clip") => {
             let [root, id, from, to, out] = args.get(2..7).context("clip <root> <id> <from s> <to s> <out.mp4>")? else { unreachable!() };
             let store = finals_core::store::Store::new(Path::new(root))?;

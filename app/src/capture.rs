@@ -492,7 +492,25 @@ fn make_encoder(shared: &Shared, device: &SendDevice, cfg: &RecordConfig, w: u32
     Ok((Enc::Std(enc), name))
 }
 
+/// Ends an encoder that got no footage, and deletes its file.
+fn discard(enc: Enc, path: &std::path::Path) {
+    let _ = enc.finish();
+    let _ = std::fs::remove_file(path);
+}
+
 impl Capture {
+    /// The next chunk's encoder won't be used after all: without this it
+    /// leaves an empty file.
+    fn drop_prepared(&mut self) {
+        let Some(rx) = self.prepared.take() else { return };
+        let dir = self.shared.config.lock().chunks_dir.clone();
+        std::thread::spawn(move || {
+            if let Ok(Ok((enc, file))) = rx.recv() {
+                discard(enc, &dir.join(file));
+            }
+        });
+    }
+
     /// A frame had to be dropped: send the previous frame again in its place.
     /// The MP4 is written at a constant frame rate, so skipping a frame would
     /// shorten the chunk and drift the footage against the timeline.
@@ -731,6 +749,7 @@ impl GraphicsCaptureApiHandler for Capture {
 
     fn on_closed(&mut self) -> Result<(), Self::Error> {
         self.finish_active();
+        self.drop_prepared();
         let _ = self.shared.events.send(CaptureEvent::Closed);
         Ok(())
     }
@@ -744,7 +763,7 @@ impl Capture {
             if self.active.is_some() {
                 self.finish_active();
             }
-            self.prepared = None;
+            self.drop_prepared();
             while self.shared.audio_rx.try_recv().is_ok() {}
             return Ok(false);
         }
@@ -765,16 +784,16 @@ impl Capture {
             let resized = ec.src_width != w || ec.src_height != h;
             let codec_changed = a.enc.is_hw() && ec.av1 != wants_av1(&self.shared, &cfg);
             let settings_changed = ec.fps != cfg.preset.fps || ec.bitrate != cfg.preset.bitrate_in(ec.av1) || ec.audio != cfg.audio || codec_changed;
-            if too_long || resized || cut || settings_changed || a.enc.failed() {
-                if a.enc.failed() {
+            let a_failed = a.enc.failed();
+            if too_long || resized || cut || settings_changed || a_failed {
+                if a_failed {
                     if let Enc::Hw(e) = &a.enc {
                         give_up(&self.shared, e.cfg.av1, &format!("failed mid-chunk: {}", e.fail_reason().unwrap_or_default()));
                     }
                     let _ = self.shared.events.send(CaptureEvent::Error("encoder failed; restarting chunk".into()));
-                    self.prepared = None;
                 }
-                if resized || settings_changed {
-                    self.prepared = None;
+                if a_failed || resized || settings_changed {
+                    self.drop_prepared();
                 }
                 self.finish_active();
             } else if self.prepared.is_none() && ts - a.t0 >= (cfg.chunk_seconds as i64 - 6) * 10_000_000 {
@@ -802,10 +821,7 @@ impl Capture {
             let made = match self.prepared.take().and_then(|rx| rx.try_recv().ok()) {
                 Some(Ok((enc, file))) if (enc.is_hw(), enc.is_av1()) != want => {
                     let path = cfg.chunks_dir.join(&file);
-                    std::thread::spawn(move || {
-                        let _ = enc.finish();
-                        let _ = std::fs::remove_file(path);
-                    });
+                    std::thread::spawn(move || discard(enc, &path));
                     make_encoder(&self.shared, &dev, &cfg, w, h)
                 }
                 Some(r) => r,
@@ -885,6 +901,7 @@ unsafe impl Send for Capture {}
 impl Drop for Capture {
     fn drop(&mut self) {
         self.finish_active();
+        self.drop_prepared();
     }
 }
 
