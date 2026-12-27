@@ -2256,7 +2256,7 @@ async function renderSettings() {
       ${row(key("Recordings folder", "", "f-dir"), `<input id="f-dir" type="text" value="${esc(s.recordings_dir)}"/><button class="btn" id="open-dir">${ico("folder-open")}Open</button>`)}
     </div>`),
     sec("reports", "file-text", "Reports", `<div class="slist">
-      ${row(key(NIGHT_NAME, "When you close THE FINALS, makes a vertical video of your best moments, with the music and transitions your reels use. It needs at least three good ones. Nothing is posted."), sw("f-night", s.reel_of_night, NIGHT_NAME))}
+      ${row(key(NIGHT_NAME, "When you close THE FINALS, makes a vertical video of your best moments, with the music, transitions, slow motion and zoom your reels use. It needs at least three good ones. Nothing is posted."), sw("f-night", s.reel_of_night, NIGHT_NAME))}
       ${row(key("Top 500", "In Diamond 1, compares you with the public leaderboard and saves your score from it"), sw("f-top500", s.top500 !== false, "Top 500"))}
       ${row(key("Jump lead-in", "", "f-lead"), `<input id="f-lead" class="num-in" type="number" min="0" max="30" step="1" value="${s.lead_in_s ?? 5}"/><span class="unit">s</span>`)}
       ${row(`<span class="k">Learned from your answers<small id="taught-n"></small></span>`, `<button class="btn small ghost" id="taught-x" hidden></button>`)}
@@ -2743,7 +2743,7 @@ var MockBackend = (() => {
   });
   // Dev hook: ?nomoments = none found
   if (!new URLSearchParams(location.search).has("nomoments")) {
-    const mo = (kind, count, at, span, score, i, more = {}) => ({ kind, count, wipes: kind === "team_wipe" ? 1 : 0, span_ms: span, who: null, also: [], from_ms: at - span - 8000, to_ms: at + 4000, score, path: `/devtest/recordings/chunks/c${i}.webm`, still_ms: 1000 * i, ...more });
+    const mo = (kind, count, at, span, score, i, more = {}) => ({ kind, count, wipes: kind === "team_wipe" ? 1 : 0, span_ms: span, who: null, also: [], from_ms: at - span - 8000, to_ms: at + 4000, big_ms: ["laugh", "shout", "revives"].includes(kind) ? null : at, score, path: `/devtest/recordings/chunks/c${i}.webm`, still_ms: 1000 * i, ...more });
     summaries[0].moments = [mo("team_wipe", 3, s0 + 5e5, 13e3, 120, 1, { also: ["elims", "winner", "shout"], weapons: ["AKM", "AKM", "AKM"] }), mo("elims", 2, s0 + 9e5, 6e3, 40, 2, { weapons: ["AKM", null] }), mo("payback", 1, s0 + 2e5, 19e3, 30, 3, { who: "BADGUY" }), mo("laugh", 1, s0 + 11e5, 4e3, 31, 1), mo("shout", 1, s0 + 7e5, 2e3, 26, 2)];
     summaries[1].moments = [mo("elims", 4, s0 - 0.5 * 3600e3, 21e3, 90, 2, { weapons: ["Sword", "Sword", "Throwing Knives", "Sword"] }), mo("winner", 1, s0 - 0.4 * 3600e3, 0, 50, 3), mo("revives", 2, s0 - 0.45 * 3600e3, 7e3, 35, 1)];
     summaries[6].moments = [mo("elims", 3, now - 29.9 * 3600e3, 11e3, 70, 1)];
@@ -2797,7 +2797,7 @@ var MockBackend = (() => {
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
         case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;
-        case "app_version": return "0.21.4-dev";
+        case "app_version": return "0.23.1-dev";
         case "mic_test_start": mockMic = { volume: args.volume, t0: performance.now() }; return null;
         case "mic_test_stop": mockMic = null; return null;
         case "mic_test_volume": if (mockMic) mockMic.volume = args.volume; return null;

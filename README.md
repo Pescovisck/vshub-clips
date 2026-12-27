@@ -56,6 +56,8 @@ The app is in early development. Version 1.0.0 will be the first full release.
 - K/D, win rate, elims and revives over time.
 - Your record by map, mode, build, weapon, teammate and opponent. Every number
   opens the matches behind it.
+- Patterns over many matches: what your wins have in common, what keeps going
+  wrong, and the maps, weapons, builds and teammates that make a difference.
 - Your rank and rank score after each ranked match, and how they change over time.
 
 The pictures on this page show sample data.

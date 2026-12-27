@@ -176,6 +176,20 @@ h1, h2 { font-family: var(--font-title); font-weight: 400; }
 .bh > b { color: var(--text); }
 .bh > :last-child { text-align: right; }
 .bh:hover { background: var(--panel-2); }
+.pt { margin-bottom: 14px; }
+.page .pt h2 { margin: 0 0 14px; }
+.pt > p { margin: 14px 0; }
+.pt > .btn { margin-top: 4px; }
+.pt-bar { display: grid; grid-template-columns: 210px 1fr 150px; gap: 16px; align-items: center; min-height: 40px; }
+.pt-bar > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pt-bar b small { margin-left: 8px; color: var(--muted); font-weight: 400; white-space: nowrap; }
+.rec-bar i.low { background: var(--death); }
+.pt-avg { margin-bottom: 14px; }
+.pt-avg .rec { grid-template-columns: minmax(150px, 1fr) 110px 110px 150px; }
+.pt-avg .rec > :nth-child(2) { text-align: right; font-variant-numeric: tabular-nums; }
+.recs.pt-near > button.rec { grid-template-columns: minmax(150px, 1fr) 1.4fr; }
+.pt-wrong .rec { grid-template-columns: 260px 1fr 60px 60px 76px; }
+.pt-near > p { margin: 0 0 10px; }
 .st-filters { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 20px; }
 .stiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 14px; }
 .stile { padding: 16px 18px; border-radius: 2px; background: var(--panel); }
@@ -417,6 +431,10 @@ h1, h2 { font-family: var(--font-title); font-weight: 400; }
 .rl-f input[type=text] { width: 100%; max-width: none; }
 .rl-f .switch { display: flex; padding: 0; } .rl-f .switch[hidden] { display: none; }
 .rl-f .switch input:checked { background: var(--pick); }
+.rl-big { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding-top: 6px; padding-bottom: 8px; } .rl-big[hidden] { display: none; }
+.rl-big b { width: 100%; font-size: 13.5px; font-weight: 400; color: var(--muted); } .rl-big .switch { margin: 0; } .rl-big p { width: 100%; } .rl-big p:empty { display: none; }
+.rl-b { flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 2px; background: none; color: var(--muted); opacity: .6; cursor: pointer; }
+.rl-b:hover { opacity: 1; background: var(--line-2); } .rl-b[aria-pressed=true] { opacity: 1; color: var(--pick); }
 .rl-f p { margin: 6px 0 0; color: var(--muted); font-size: 13.5px; }
 .rl-lays { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .rl-lays button { padding: 6px 4px; border: 2px solid transparent; border-radius: 2px; background: var(--panel-2); cursor: pointer; }

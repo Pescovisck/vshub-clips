@@ -538,7 +538,7 @@ fn cmd_old(args: &[String]) -> Result<()> {
         let part = finals_core::export::Part { path: m.path.clone(), from_ms: m.moment.from_ms - v.at_ms, to_ms: Some(m.moment.to_ms - v.at_ms) };
         let scene: finals_core::scene::Scene = serde_json::from_str(r#"{"width":1920,"height":1080,"background":[13,13,13],"layers":[{"kind":"video","crop":{"x":0,"y":0,"w":1,"h":1},"place":{"x":0,"y":0,"w":1,"h":1}}]}"#)?;
         let out = finals_core::export::unique_path(&root, "best.mp4");
-        finals_core::render::render(&[(part, &scene)], &[], &[], None, &out, &mut |_| (), &|| false)?;
+        finals_core::render::render(&[(part, &scene)], &[], &[], &[], None, &out, &mut |_| (), &|| false)?;
         println!("best moment, from {}: {}", v.name, out.display());
     }
     Ok(())
@@ -1127,7 +1127,7 @@ fn cmd_health(args: &[String]) -> Result<()> {
 }
 
 /// Draws `clips` (file, from ms, to ms, and again) into one video.
-fn draw(edit: &str, out: &str, clips: &[String], transitions: bool, music: Option<&finals_core::music::Track>) -> Result<()> {
+fn draw(edit: &str, out: &str, clips: &[String], transitions: bool, accents: &[finals_core::accent::Accent], music: Option<&finals_core::music::Track>) -> Result<()> {
     use base64::Engine;
     #[derive(serde::Deserialize)]
     struct Edit {
@@ -1145,7 +1145,7 @@ fn draw(edit: &str, out: &str, clips: &[String], transitions: bool, music: Optio
         .collect::<Result<Vec<_>>>()?;
     let joins: Vec<usize> = if transitions { (1..shots.len()).collect() } else { Vec::new() };
     let t = Instant::now();
-    finals_core::render::render(&shots, &joins, &pictures, music, out.as_ref(), &mut |_| {}, &|| false)?;
+    finals_core::render::render(&shots, &joins, accents, &pictures, music, out.as_ref(), &mut |_| {}, &|| false)?;
     println!("made in {:.1} s: {:?}", t.elapsed().as_secs_f32(), finals_core::health::check_file(out.as_ref()));
     Ok(())
 }
@@ -1422,7 +1422,7 @@ fn main() -> Result<()> {
             // edit <video.mp4> <from ms> <to ms> <edit.json> <out.mp4>: an edited clip, as the
             // interface asks for it (see devtest/edit-quick-cash.json).
             let [_, _, video, from, to, edit, out] = args.as_slice() else { anyhow::bail!("usage: edit <video.mp4> <from ms> <to ms> <edit.json> <out.mp4>") };
-            draw(edit, out, &[video.clone(), from.clone(), to.clone()], false, None)
+            draw(edit, out, &[video.clone(), from.clone(), to.clone()], false, &[], None)
         }
         // reel <edit.json> <out.mp4> [--cuts] [--music=<file>,<from ms>,<balance 0..1>] <video.mp4>
         // <from ms> <to ms> ...: several, with transitions between them, or plain cuts.
@@ -1433,9 +1433,13 @@ fn main() -> Result<()> {
                 let (Some(balance), Some(from), Some(path)) = (it.next(), it.next(), it.next()) else { anyhow::bail!("--music=<file>,<from ms>,<balance 0..1>") };
                 Ok(finals_core::music::Track { path: path.into(), from_ms: from.parse()?, balance: balance.parse()? })
             }).transpose()?;
-            let args: Vec<String> = args.iter().filter(|a| *a != "--cuts" && !a.starts_with("--music=")).cloned().collect();
+            // --at=<ms>,<ms>...: the big moment of each clip, counted in its file, with --slow, --zoom or both.
+            let on = |name: &str| args.iter().any(|a| a == name);
+            let at = args.iter().find_map(|a| a.strip_prefix("--at=")).unwrap_or_default();
+            let accents = at.split(',').filter(|a| !a.is_empty()).map(|a| Ok(finals_core::accent::Accent { at: a.parse::<i64>()? * finals_core::clip::TICKS_PER_MS, slow: on("--slow"), zoom: on("--zoom") })).collect::<Result<Vec<_>>>()?;
+            let args: Vec<String> = args.iter().filter(|a| !a.starts_with("--")).cloned().collect();
             let [_, _, edit, out, clips @ ..] = args.as_slice() else { anyhow::bail!("usage: reel <edit.json> <out.mp4> [--cuts] [--music=<file>,<from ms>,<balance>] <video.mp4> <from ms> <to ms> ...") };
-            draw(edit, out, clips, !cuts, music.as_ref())
+            draw(edit, out, clips, !cuts, &accents, music.as_ref())
         }
         // small <video.mp4> <from ms> <to ms>: a copy small enough for a chat, on the clipboard.
         Some("small") => {

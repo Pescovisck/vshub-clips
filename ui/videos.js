@@ -23,7 +23,7 @@ const clipMatch = (c) => (c.dated ? (state.sessions || []).find((s) => c.at_ms >
 function videoAbout(r) {
   const some = (list) => [...new Set(list.filter(Boolean))];
   return { made: r.items.length > 1 ? "reel" : "clip", maps: some(r.items.map((i) => i.map)), weapons: some(r.items.flatMap((i) => i.weapons || [])),
-    from: structuredClone({ items: r.items, title: r.title, layout: r.layout, transitions: r.transitions, music: r.music }) };
+    from: structuredClone({ items: r.items, title: r.title, layout: r.layout, transitions: r.transitions, slow: !!r.slow, zoom: !!r.zoom, music: r.music }) };
 }
 // A new file, even if there was one by that name before.
 function videoMade(path, about) { const all = videoNotes(), n = clipName(path); delete all[n]; if (about) all[n] = about; keepVideos(); }

@@ -68,7 +68,7 @@ async function makeNight() {
   const mine = getReel(), layout = nightLayout(), size = await footageSize(pick.items);
   let music = mine.music && { ...mine.music };
   if (music) { const songs = await invoke("list_music").catch(() => []); if (!songs.some((s) => s.path === music.path)) music = null; }
-  const r = { title: NIGHT_NAME, layout: layout.id, transitions: mine.transitions, music, items: pick.items };
+  const r = { title: NIGHT_NAME, layout: layout.id, transitions: mine.transitions, slow: mine.slow, zoom: mine.zoom, music, items: pick.items };
   // Someone started playing, or saves a video of their own: later.
   if (state.exporting || state.status?.game_running) { night.due = true; return; }
   const span = { from: pick.from, to: pick.to };

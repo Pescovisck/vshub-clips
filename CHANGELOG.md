@@ -6,6 +6,17 @@ one for fixes and small changes. Every build has its own number, also the ones
 only made for testing, so some numbers are skipped here: what was new in those
 is under the version that was published after them.
 
+## 0.23.1 (2026-12-27)
+
+- Slow motion and zoom in reels: turn on either or both, and the last elim of every clip is slowed down, or the
+  picture moves in on your crosshair. The game's sound slows down along with it, and your music plays on. The
+  button on a clip in the reel turns it off for that one. Both are off unless you turn them on.
+- Stats > Patterns: what repeats over many matches. It compares the matches you win with the ones you lose, shows
+  what keeps going wrong, and tells you when a map, weapon, build, teammate or moment in a session clearly makes
+  a difference. Differences that could still be luck are said to be just that. Each pattern opens the matches
+  behind it, at the moment itself when there's video.
+- Matches from videos aren't in the patterns: people keep the ones they won, so they can't show what wins.
+
 ## 0.21.4 (2026-12-27)
 
 - Tonight compares your session with your usual: K/D, win rate, elims and revives, against your own earlier

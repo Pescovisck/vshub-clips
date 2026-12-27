@@ -33,6 +33,7 @@
 //! Windows plumbing: `av1`, `clipboard`, `clock`, `ocr`, `encoder`, `audio`, `mic`, `ears`, `capture`, `check`,
 //! `game`, `diagnostics`, `engine`, `explorer`, `import`, `share`, `vod`.
 
+pub mod accent;
 pub mod align;
 pub mod audio;
 pub mod audio_mix;

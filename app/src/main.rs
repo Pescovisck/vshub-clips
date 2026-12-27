@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use finals_core::accent::Accent;
 use finals_core::engine::{self, Command, EngineEvent, EngineHandle, Status};
 use finals_core::cleanup::Room;
 use finals_core::confirm::{self, Answered, Question, Reply};
@@ -359,8 +360,9 @@ enum How {
     /// H.264).
     Copy,
     /// Drawn again. Each part has its scene, by index; the pictures (image
-    /// files) are shared. The parts in `joins` come in with a transition.
-    Draw { scenes: Vec<Scene>, which: Vec<usize>, joins: Vec<usize>, files: Vec<Vec<u8>>, music: Option<Track> },
+    /// files) are shared. The parts in `joins` come in with a transition, and
+    /// `accents` has what happens at the big moment of each.
+    Draw { scenes: Vec<Scene>, which: Vec<usize>, joins: Vec<usize>, accents: Vec<Accent>, files: Vec<Vec<u8>>, music: Option<Track> },
 }
 
 /// The interface's pictures: image files in base64.
@@ -406,14 +408,14 @@ fn run_export(app: AppHandle, state: &AppState, id: String, clip: bool, how: How
         let cancel = &|| stop.load(Ordering::Relaxed);
         let res = match &how {
             How::Copy => finals_core::export::save(&parts, &out, progress, cancel),
-            How::Draw { scenes, which, joins, files, music } => files
+            How::Draw { scenes, which, joins, accents, files, music } => files
                 .iter()
                 .map(|f| finals_core::render::picture(f))
                 .collect::<anyhow::Result<Vec<_>>>()
                 .and_then(|pictures| {
                     // One scene is for every part.
                     let shots: Vec<_> = parts.iter().enumerate().map(|(i, p)| (p.clone(), &scenes[which.get(i).copied().unwrap_or(0)])).collect();
-                    finals_core::render::render(&shots, joins, &pictures, music.as_ref(), &out, progress, cancel)
+                    finals_core::render::render(&shots, joins, accents, &pictures, music.as_ref(), &out, progress, cancel)
                 }),
         };
         *busy.lock() = None;
@@ -482,9 +484,23 @@ fn clip_of(store: &Store, s: &Session, from_ms: i64, to_ms: i64, title: &str) ->
     Ok((parts, new_file(store, finals_core::clips::FOLDER, &finals_core::export::clip_name(s, title, from_ms))?))
 }
 
+/// What a video does at the big moment of its clips, as the interface asks.
+#[derive(serde::Deserialize, Default, Clone, Copy)]
+struct Big {
+    slow: bool,
+    zoom: bool,
+}
+
+impl Big {
+    /// `at_ms`: when it is in the clip's file. None: this clip has none.
+    fn at(self, at_ms: Option<i64>) -> Accent {
+        at_ms.map_or_else(Accent::default, |t| Accent { at: t * finals_core::clip::TICKS_PER_MS, slow: self.slow, zoom: self.zoom })
+    }
+}
+
 /// Saves an edited clip: the footage between two moments of a game (`id`), or
 /// of a saved clip (`path`, counted from its start), drawn as `scene` says.
-/// `pictures` are image files in base64.
+/// `pictures` are image files in base64, `big_ms` is the clip's big moment.
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 fn render_clip(
@@ -498,18 +514,27 @@ fn render_clip(
     scene: Scene,
     pictures: Vec<String>,
     music: Option<Track>,
+    big_ms: Option<i64>,
+    big: Option<Big>,
 ) -> Result<(), String> {
     long_enough(from_ms, to_ms)?;
     let music = music_file(&app, &state, music)?;
-    let how = How::Draw { scenes: vec![scene], which: Vec::new(), joins: Vec::new(), files: picture_files(&pictures)?, music };
+    let big = big.unwrap_or_default();
+    let files = picture_files(&pictures)?;
+    let how = |accents| How::Draw { scenes: vec![scene], which: Vec::new(), joins: Vec::new(), accents, files, music };
     match (id, path) {
-        (Some(id), _) => start_export(app, &state, id, true, how, |store, s| clip_of(store, s, from_ms, to_ms, &title)),
+        (Some(id), _) => {
+            let s = state.store_of(&id)?.load_session(&id).map_err(|e| e.to_string())?;
+            let footage = state.store()?.footage(&s);
+            let accents = finals_core::export::clip_parts(&footage, from_ms, to_ms).iter().map(|p| big.at(big_ms.and_then(|t| finals_core::export::in_part(&footage, p, t)))).collect();
+            start_export(app, &state, id, true, how(accents), |store, s| clip_of(store, s, from_ms, to_ms, &title))
+        }
         (None, Some(path)) => {
             let store = state.store()?;
             let file = finals_core::clips::checked(&store.root, path.as_ref()).map_err(|e| e.to_string())?;
             let out = new_file(&store, finals_core::clips::FOLDER, &finals_core::clips::edited_name(&file, &title))?;
             let parts = vec![Part { path: file, from_ms, to_ms: Some(to_ms) }];
-            run_export(app, &state, path, true, how, parts, out)
+            run_export(app, &state, path, true, how(vec![big.at(big_ms)]), parts, out)
         }
         _ => Err("There's nothing to save.".into()),
     }
@@ -524,10 +549,13 @@ struct ReelItem {
     to_ms: i64,
     /// Which of the scenes it's drawn with.
     scene: usize,
+    /// Its big moment, on the same clock.
+    big_ms: Option<i64>,
 }
 
 /// Saves pieces of games and clips, one after the other, as one video. With
-/// `transitions`, one becomes the next instead of just ending.
+/// `transitions`, one becomes the next instead of just ending. `big` is what
+/// happens at the big moment of each.
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 fn render_reel(
@@ -539,11 +567,13 @@ fn render_reel(
     pictures: Vec<String>,
     transitions: bool,
     music: Option<Track>,
+    big: Option<Big>,
 ) -> Result<(), String> {
     let music = music_file(&app, &state, music)?;
     let files = picture_files(&pictures)?;
     let store = state.store()?;
-    let (mut parts, mut which, mut joins) = (Vec::new(), Vec::new(), Vec::new());
+    let big = big.unwrap_or_default();
+    let (mut parts, mut which, mut joins, mut accents) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for i in &items {
         long_enough(i.from_ms, i.to_ms)?;
         if transitions && !parts.is_empty() {
@@ -555,14 +585,17 @@ fn render_reel(
                 if is_live(&s, live_id(&state).as_deref()) {
                     return Err("One of the matches in the reel is still recording.".into());
                 }
-                let found = finals_core::export::clip_parts(&store.footage(&s), i.from_ms, i.to_ms);
+                let footage = store.footage(&s);
+                let found = finals_core::export::clip_parts(&footage, i.from_ms, i.to_ms);
                 if found.is_empty() {
                     return Err("The footage of one of the clips is gone. Take it out and try again.".into());
                 }
+                accents.extend(found.iter().map(|p| big.at(i.big_ms.and_then(|t| finals_core::export::in_part(&footage, p, t)))));
                 parts.extend(found);
             }
             (None, Some(path)) => {
                 let path = finals_core::clips::checked(&store.root, path.as_ref()).map_err(|_| "One of your clips in the reel is gone. Take it out and try again.")?;
+                accents.push(big.at(i.big_ms));
                 parts.push(Part { path, from_ms: i.from_ms, to_ms: Some(i.to_ms) });
             }
             _ => return Err("There's nothing to save.".into()),
@@ -573,7 +606,7 @@ fn render_reel(
         // A piece can run over several files.
         which.resize(parts.len(), i.scene);
     }
-    let how = How::Draw { scenes, which, joins, files, music };
+    let how = How::Draw { scenes, which, joins, accents, files, music };
     let now = chrono::Local::now().format(finals_core::clips::TIME_FORMAT).to_string();
     let out = new_file(&store, finals_core::clips::FOLDER, &finals_core::export::titled(&title, None, Some(&now)))?;
     run_export(app, &state, "reel".into(), true, how, parts, out)
