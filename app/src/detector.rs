@@ -461,8 +461,11 @@ impl Detector {
         if Self::in_regions(&rules.match_end_regions, region) && !menu_now {
             self.detect_match_end(t, &lines, &mut out);
         }
-        if region == "full" && !menu_now && count_headers(&self.prof, &lines) >= rules.scoreboard_min_headers {
-            self.detect_heading_mode(t, &lines, &mut out);
+        if region == "full" && !menu_now {
+            let board = count_headers(&self.prof, &lines) >= rules.scoreboard_min_headers;
+            if board || t - self.last_menu >= 5_000 {
+                self.detect_heading_mode(t, &lines, board, &mut out);
+            }
         }
         // While the row-by-row read works, the full-screen read only gives the
         // team labels and cash.
@@ -639,7 +642,7 @@ impl Detector {
         // The icon read in each entry's row this time.
         let mut row_icons: Vec<Option<&IconRead>> = vec![None; self.feed_seen.len()];
         // Every entry, for the team-fight / lobby model.
-        for row in &regroup_rows(lines) {
+        for row in &feed_rows(lines) {
             // "> Victim" with nothing before the arrow: a self-elimination
             // (zipline into the void, own explosives). Recorded with an empty
             // killer; the lobby model rejects it if another read of the same
@@ -721,7 +724,7 @@ impl Detector {
         // splits rows into pieces, so rebuild rows from word positions, then
         // split at the ">" separator. Revives use the same format with a "+"
         // icon; the reviver is in your team colour.
-        let rows = regroup_rows(lines);
+        let rows = feed_rows(lines);
         let mut frame_copies: Vec<usize> = vec![0; self.killfeed_seen.len()];
         // A second identical row of yours: (you are the killer, other name).
         let mut extra: Vec<Option<(bool, String)>> = vec![None; self.killfeed_seen.len()];
@@ -970,10 +973,17 @@ impl Detector {
 
     /// The scoreboard's heading, top left over "SCOREBOARD": the mode by the
     /// game's own name, event modes included ("JINGLE BLAST"), which no list
-    /// of modes keeps up with. Two agreeing reads name it.
-    fn detect_heading_mode(&mut self, t: i64, lines: &[OcrLine], out: &mut Vec<Signal>) {
+    /// of modes keeps up with. The screen before a match has it in the same
+    /// place, without a `board`: there only modes that are known count. Two
+    /// agreeing reads name it.
+    fn detect_heading_mode(&mut self, t: i64, lines: &[OcrLine], board: bool, out: &mut Vec<Signal>) {
         let Some(text) = lines.iter().find_map(|l| self.heading_text(l)) else { return };
-        let name = match heading_mode(&text) {
+        let mode = heading_mode(&text);
+        // A worse read of a known one doesn't put it in doubt.
+        if mode.is_none() && (!board || t - self.heading_cand.1 < 10_000 && crate::modes::is_known(&self.heading_cand.0)) {
+            return;
+        }
+        let name = match mode {
             // Tournaments and private matches have their own handling.
             Some((n, tournament)) if tournament || n == crate::session::PRIVATE_MATCH => return,
             Some((n, _)) => n.to_string(),
@@ -1386,6 +1396,24 @@ pub fn regroup_rows(lines: &[OcrLine]) -> Vec<OcrLine> {
             OcrLine::from_words(r)
         })
         .collect()
+}
+
+/// The kill feed's rows. Large letters behind it, like an advertising board in
+/// the arena, aren't names: they'd pull rows together and stand for a killer.
+fn feed_rows(lines: &[OcrLine]) -> Vec<OcrLine> {
+    let mut hs: Vec<f32> = lines.iter().flat_map(|l| l.words.iter().map(|w| w.h)).collect();
+    if hs.len() < 3 {
+        return regroup_rows(lines);
+    }
+    hs.sort_by(f32::total_cmp);
+    let most = hs[(hs.len() - 1) / 2] * 1.8;
+    let names: Vec<OcrLine> = lines
+        .iter()
+        .map(|l| l.words.iter().filter(|w| w.h <= most).cloned().collect::<Vec<_>>())
+        .filter(|ws| !ws.is_empty())
+        .map(OcrLine::from_words)
+        .collect();
+    regroup_rows(&names)
 }
 
 /// Split a killfeed row at the ">" separator (it may be glued to a name).
@@ -2391,7 +2419,8 @@ pub fn parse_scoreboard(prof: &HudProfile, player: &str, lines: &[OcrLine]) -> O
         let mut stats: Vec<&str> = hits.iter().map(|h| h.stat.as_str()).collect();
         stats.sort();
         stats.dedup();
-        if stats.len() < prof.def.rules.scoreboard_min_headers {
+        // Two of the wide ones where they belong are enough.
+        if stats.len() < prof.def.rules.scoreboard_min_headers && BoardLayout::measure(&prof.def.rules, lines).is_none() {
             return None;
         }
     }
@@ -3271,14 +3300,41 @@ mod tests {
         assert_eq!(top("LAS VEGAS STADIUM").as_deref(), Some("Las Vegas Stadium"));
     }
 
-    /// No heading without a scoreboard, and none from titles, round banners
+    /// Heavy Hitters, 2025-05-23: a board behind the feed was read as a name
+    /// in front of your row, and you as its victim.
+    #[test]
+    fn large_letters_behind_the_feed_are_no_killer() {
+        let word = |t: &str, x: f32, y: f32, wd: f32, h: f32, rgb: [u8; 3]| OcrWord { text: t.into(), x, y, w: wd, h, rgb: Some(rgb) };
+        let (blue, pink) = ([60, 130, 255], [255, 90, 160]);
+        let mut d = det();
+        let feed = |board: bool| {
+            let mut l = vec![line(vec![word("SHANKY", 0.838, 0.024, 0.05, 0.022, blue), word("RIVAL_ONE", 0.924, 0.024, 0.045, 0.022, pink)]), line(vec![word("RIVAL_ONE", 0.85, 0.073, 0.045, 0.022, pink), word("TOTALLY", 0.926, 0.073, 0.05, 0.022, blue)])];
+            if board {
+                l.push(line(vec![word("ezE", 0.718, 0.014, 0.04, 0.122, [202, 127, 135])]));
+            }
+            l
+        };
+        d.player = "SHANKY".into();
+        let mut all = d.feed(&obs(1_000, "killfeed", feed(true)));
+        all.extend(d.feed(&obs(1_400, "killfeed", feed(false))));
+        all.extend(d.flush(i64::MAX));
+        assert!(!all.iter().any(|s| matches!(s, Signal::Death { .. })), "{all:?}");
+        assert!(!all.iter().any(|s| matches!(s, Signal::Kill { killer, .. } if killer.to_uppercase().contains("EZE"))), "{all:?}");
+        assert!(all.iter().any(|s| matches!(s, Signal::Elim { .. })), "{all:?}");
+    }
+
+    /// No heading without a scoreboard, unless it's a known mode's (the screen
+    /// before a match has that), and none from titles, round banners
     /// or tournament modes (those have their own reads).
     #[test]
     fn scoreboard_heading_needs_a_board() {
         let mut d = det();
-        let bare = || vec![line(vec![hw("JINGLE", 0.045, 0.02, 0.07), hw("BLAST", 0.12, 0.02, 0.06)])];
-        d.feed(&obs(1_000, "full", bare()));
-        assert!(headings_in(&d.feed(&obs(2_000, "full", bare()))).is_empty());
+        let bare = |a: &str, b: &str| vec![line(vec![hw(a, 0.045, 0.02, 0.07), hw(b, 0.12, 0.02, 0.06)])];
+        d.feed(&obs(1_000, "full", bare("NEON", "PARTY")));
+        assert!(headings_in(&d.feed(&obs(2_000, "full", bare("NEON", "PARTY")))).is_empty());
+        d.feed(&obs(3_000, "full", bare("JINGLE", "BLAST")));
+        d.feed(&obs(3_500, "full", bare("JNGLXX", "BXXST")));
+        assert_eq!(headings_in(&d.feed(&obs(4_000, "full", bare("JINGLE", "BLAST")))), vec!["Jingle Blast"]);
         for h in [&["SETTINGS"][..], &["ROUND", "2"], &["RANKED", "CASHOUT"], &["PRIVATE", "MATCH"], &["MATCH", "SUMMARY"]] {
             let mut d = det();
             d.feed(&obs(1_000, "full", headed_board(h)));

@@ -17,6 +17,7 @@ and 1.0.0 is the first public release.
   Claim, Ghoul Rush, Head 2 Head, Heaven or Else, Jingle Blast, Orbital Hitters, Smoking Guns, Snowball
   Blitz, Solo Bank It, Steal the Spotlight, Super Cashball and Terminal Attack. They have a group of their
   own in the list, and their arenas are in the list of maps.
+- Advertising boards behind the kill feed no longer count as someone eliminating you.
 
 ## 0.18.0 (2026-12-27)
 
