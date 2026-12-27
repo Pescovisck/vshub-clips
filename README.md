@@ -220,6 +220,10 @@ That license doesn't cover:
   (`ui/icons-license.txt`).
 - The voice model, which is under the Apache License 2.0
   (`app/assets/voice-license.txt`).
+
+On PCs with a fast graphics card the app downloads, once, what it reads videos with there: PaddleOCR's
+models as packed by RapidOCR (Apache License 2.0), ONNX Runtime (MIT) and DirectML (Microsoft's own
+license). They aren't part of the installer.
 - The map pictures (`ui/img/maps`), rank icons (`ui/img/ranks`) and other artwork from
   THE FINALS, which belong to Embark Studios.
 

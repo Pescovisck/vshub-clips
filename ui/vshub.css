@@ -508,6 +508,8 @@ body:has(#clips-page) #toast { right: auto; left: 24px; }
 .old-s .meter { margin-top: 12px; }
 .old-s .meter > div { background: var(--fin); }
 .old-new { margin-top: 12px; }
+.old-who { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.old-who > span { display: flex; align-items: center; gap: 8px; margin-right: 6px; }
 .old-s details { margin-top: 10px; }
 .old-s summary { cursor: pointer; color: var(--muted); font-size: 13.5px; }
 .old-s details p { margin: 8px 0 0; }

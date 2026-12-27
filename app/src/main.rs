@@ -1173,6 +1173,13 @@ fn set_old_names(app: AppHandle, names: Vec<String>) -> Result<OldView, String> 
     old_view(&app)
 }
 
+/// Whether a name seen in the player's place is theirs.
+#[tauri::command(async)]
+fn say_old_name(app: AppHandle, name: String, mine: bool) -> Result<OldView, String> {
+    app.state::<AppState>().old.say_name(&name, mine).map_err(|e| format!("{e:#}"))?;
+    old_view(&app)
+}
+
 /// What the player says about an elim in an old recording: there is one, there
 /// isn't, or (None) whatever the app thinks.
 #[tauri::command(async)]
@@ -1235,8 +1242,28 @@ fn read_old_recordings(app: AppHandle) {
             std::thread::sleep(Duration::from_secs(2));
             let st = app.state::<AppState>();
             let busy = || st.old.paused() || st.exporting.lock().is_some() || st.updating.load(Ordering::Relaxed) || game_open(&app);
-            if st.old.waiting() == 0 || busy() {
+            if busy() {
                 net = None;
+                continue;
+            }
+            if net.is_none() && st.old.wants_card() {
+                net = Some(match netread::on_the_card(&config_dir().join(netread::FOLDER)) {
+                    Ok(card) => {
+                        if let Err(e) = st.old.card_tried(card.is_some()) {
+                            log::warn!("old recordings: {e:#}");
+                        }
+                        card
+                    }
+                    Err(e) => {
+                        // No internet, say. Tried again when the app next starts.
+                        log::warn!("the graphics card's text reader: {e:#}");
+                        None
+                    }
+                });
+            }
+            if st.old.waiting() == 0 {
+                // Kept when it can't be had, not to ask for it all the time.
+                net = net.filter(Option::is_none);
                 continue;
             }
             let player = st.settings.lock().player_name.clone();
@@ -1264,10 +1291,6 @@ fn read_old_recordings(app: AppHandle) {
                 }
             };
             // A few at a time, to see in between what else is going on.
-            if net.is_none() && st.old.unread() {
-                let dir = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join(netread::FOLDER)));
-                net = Some(dir.and_then(|d| netread::on_the_card(&d)));
-            }
             let res = st.old.read_waiting(&player, &prof, slots, slots * 2, net.as_ref().and_then(Option::as_ref), &stop, &told);
             st.reading.lock().clear();
             if let Err(e) = res {
@@ -1901,6 +1924,7 @@ fn main() {
             add_old_folder,
             remove_old_folder,
             set_old_names,
+            say_old_name,
             fix_old_elim,
             pause_old,
             place_old_video,

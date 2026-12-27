@@ -42,6 +42,7 @@ function oldStatus() {
       ${$("#im") ? `<button class="btn small" id="old-add">${ico("plus")}Add a folder</button>` : `<a class="btn small" href="#/import">${ico("folder-open")}Import videos</a>`}</div>
     ${left ? `<div class="meter"><div style="width:${(((read + (now.id ? now.progress : 0)) / Math.max(1, videos.length)) * 100).toFixed(1)}%"></div></div>` : ""}
     ${state.oldNew ? `<div class="old-new"><button class="btn small primary" id="old-new">${ico("sparkles")}Show what was found since</button></div>` : ""}
+    ${(state.old.maybe || []).slice(0, 1).map(([n, c]) => `<div class="old-who" role="group" aria-label="Another name of yours"><span>${ico("circle-question-mark")}<span>Did you play as <b>${esc(n)}</b>? ${c === 1 ? "A video looks" : `${c} videos look`} like yours under that name.</span></span><button class="btn small primary" data-me="1">Yes, that's me</button><button class="btn small" data-me="">No</button></div>`).join("")}
     ${$("#im") ? `<details${state.oldOpen ? " open" : ""}><summary>${plural(folders.length, "folder")}${bad.length ? `, ${plural(bad.length, "video")} couldn't be read` : ""}</summary>
       ${folders.map((f, i) => `<div class="old-f"><span title="${esc(f)}">${esc(f)}</span><button class="btn small" data-off="${i}" title="The videos stay where they are">${ico("x")}Take off the list</button></div>`).join("")}
       ${bad.map((v) => `<p class="sub">${esc(v.name)}: ${esc(v.error || "it can't be opened")}</p>`).join("")}
@@ -58,6 +59,12 @@ function wireOldStatus() {
   if ($("#old-add")) $("#old-add").onclick = addOldFolder;
   if ($("#old-pause")) $("#old-pause").onclick = async () => { try { state.old = await invoke("pause_old", { on: !state.old.paused }); } catch (e) { toast(esc(e)); } wireOldStatus(); $("#old-pause")?.focus(); };
   if ($("#old-new")) $("#old-new").onclick = async () => { state.oldNew = false; await loadOld(); paintMoments(true); };
+  $$("[data-me]", box).forEach((b) => (b.onclick = async () => {
+    const [name] = state.old.maybe[0], before = state.old.now.waiting;
+    try { state.old = await invoke("say_old_name", { name, mine: !!b.dataset.me }); } catch (e) { toast(esc(e)); return; }
+    const n = state.old.now.waiting - before;
+    oldAgain(); toast(!b.dataset.me ? "Okay, not you." : n > 0 ? `Saved. Counting your elims again in ${plural(n, "video")}.` : "Saved.");
+  }));
   if (!$("details", box)) return;
   $("details", box).ontoggle = (e) => { state.oldOpen = e.target.open; };
   $("#old-names").onsubmit = async (e) => {

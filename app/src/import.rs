@@ -16,6 +16,7 @@ use crate::highlights;
 use crate::hud::HudProfile;
 use crate::netread::NetReader;
 use crate::oldfeed::{self, Feed};
+use crate::othername;
 use crate::ownrows;
 use crate::session::{ChunkRef, Event, EventKind, EventStatus, Match, Session};
 use crate::store::{self, SavedMoment, SessionSummary, Store};
@@ -24,9 +25,12 @@ use crate::vod::{self, Analysis};
 
 /// Raised when more can be made of what was read: quick, the videos aren't
 /// gone through again.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// Raised when the videos have to be read again.
 const READS: u32 = 1;
+/// Raised when the graphics card reads better than it did: the videos are read
+/// again on PCs that have a fast one.
+const CARD: u32 = 1;
 /// A video up to this long was cut around something: it is one moment. Even
 /// a match joined just before its end takes longer.
 pub const CLIP_MS: i64 = 180_000;
@@ -72,6 +76,12 @@ pub struct Video {
     /// `READS` of what's kept in `reads`; 0: nothing is.
     #[serde(default)]
     pub reads: u32,
+    /// `CARD` when the graphics card read it; 0: Windows did.
+    #[serde(default)]
+    pub card: u32,
+    /// The name it seems to have been played under, when it's an unknown one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fixes: Vec<Fix>,
     /// Where the player put it, if not where it was sorted.
@@ -136,6 +146,12 @@ struct List {
     /// Other names the player had in the game.
     #[serde(default)]
     names: Vec<String>,
+    /// Names the player said aren't theirs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    not_names: Vec<String>,
+    /// The `CARD` this PC's graphics card was last tried with.
+    #[serde(default)]
+    card: u32,
     videos: Vec<Video>,
 }
 
@@ -225,6 +241,9 @@ pub struct View {
     pub folders: Vec<PathBuf>,
     pub paused: bool,
     pub names: Vec<String>,
+    /// Names some videos seem to have been played under, for the player to
+    /// say, and in how many.
+    pub maybe: Vec<(String, usize)>,
     pub videos: Vec<VideoView>,
 }
 
@@ -300,6 +319,18 @@ impl Library {
             }
         }
         i.list.names = new;
+        i.save()
+    }
+
+    /// Whether a name seen in the videos is the player's.
+    pub fn say_name(&self, name: &str, mine: bool) -> Result<()> {
+        if mine {
+            let mut names = self.0.lock().list.names.clone();
+            names.push(name.to_string());
+            return self.set_names(names);
+        }
+        let mut i = self.0.lock();
+        i.list.not_names.push(name.to_string());
         i.save()
     }
 
@@ -389,7 +420,7 @@ impl Library {
                 found: made.get(&v.id).map(|m| m.found.clone()).unwrap_or_default(),
             })
             .collect();
-        Ok(View { folders: list.folders.clone(), paused: list.paused, names: list.names.clone(), videos })
+        Ok(View { folders: list.folders.clone(), paused: list.paused, names: list.names.clone(), maybe: list.maybe(), videos })
     }
 
     /// The matches in the videos, once each. They stay when the video is gone:
@@ -483,9 +514,24 @@ impl Library {
         i.save()
     }
 
-    /// Whether anything is waiting that isn't read yet.
-    pub fn unread(&self) -> bool {
-        self.0.lock().list.videos.iter().any(|v| v.state == State::Waiting && v.reads != READS)
+    /// Whether there's something for the graphics card to read, or to try it for.
+    pub fn wants_card(&self) -> bool {
+        let i = self.0.lock();
+        i.list.videos.iter().any(|v| v.state == State::Waiting && v.reads != READS || i.list.card != CARD && v.card != CARD)
+    }
+
+    /// The graphics card was tried. When it reads well (`on`), what Windows
+    /// read before is read again; until then what was found in it stays.
+    pub fn card_tried(&self, on: bool) -> Result<()> {
+        let mut i = self.0.lock();
+        if i.list.card == CARD {
+            return Ok(());
+        }
+        i.list.card = CARD;
+        for v in i.list.videos.iter_mut().filter(|v| on && v.card != CARD && v.reads == READS && v.path.exists()) {
+            (v.reads, v.state) = (0, State::Waiting);
+        }
+        i.save()
     }
 
     /// Reads what's waiting, up to `most` videos and as many side by side as
@@ -550,8 +596,12 @@ impl Library {
         if stop() {
             return Ok(false);
         }
+        let mut other = None;
         let (state, error, feed, sessions) = match res {
-            Ok((feed, s)) => (State::Done, None, feed, s),
+            Ok((feed, s, o)) => {
+                other = o;
+                (State::Done, None, feed, s)
+            }
             Err(e) => {
                 log::warn!("old recording {}: {e:#}", v.path.display());
                 (State::Failed, Some(format!("{e:#}")), None, Vec::new())
@@ -570,7 +620,11 @@ impl Library {
         };
         let before: Vec<String> = std::mem::take(&mut x.reports).into_iter().filter(|r| !reports.contains(r)).collect();
         forget(&store, &before);
+        if x.reads != READS {
+            x.card = if net.is_some() { CARD } else { 0 };
+        }
         x.reads = if state == State::Done { READS } else { 0 };
+        x.other = other;
         (x.state, x.error, x.feed, x.version, x.reports) = (state, error, feed, VERSION, reports);
         if i.list.names != others {
             // They changed meanwhile.
@@ -590,7 +644,7 @@ impl Library {
         self.0.lock().list.videos.iter().filter(|v| v.feed.is_some() && (v.at_ms - at_ms).abs() < AROUND).min_by_key(|v| (v.at_ms - at_ms).abs()).and_then(|v| v.feed)
     }
 
-    fn sessions(&self, v: &Video, names: &[&str], prof: &HudProfile, threads: usize, net: Option<&NetReader>, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<(Option<Feed>, Vec<Session>)> {
+    fn sessions(&self, v: &Video, names: &[&str], prof: &HudProfile, threads: usize, net: Option<&NetReader>, stop: &(dyn Fn() -> bool + Sync), progress: &(dyn Fn(i64) + Sync)) -> Result<(Option<Feed>, Vec<Session>, Option<String>)> {
         let kept = self.0.lock().kept(&v.id);
         let got = match (v.reads == READS).then(|| load_kept(&kept)).transpose() {
             Ok(Some(k)) => k,
@@ -611,6 +665,7 @@ impl Library {
         // Read once, then gone through as each name: the one the kill feed
         // shows most is who played.
         let mut best: Option<(usize, &str, Vec<Session>)> = None;
+        let mut other = None;
         for &name in names {
             let mut a = Analysis::new(prof.clone(), name);
             for o in &got.observations {
@@ -618,6 +673,7 @@ impl Library {
             }
             let mut found = a.finish(got.last_t);
             let n = rows_of(&found, name);
+            other = other.or_else(|| othername::other_name(&got.observations, &found, names));
             let mine = ownrows::rows(&got.observations, name);
             if found.is_empty() && !mine.is_empty() {
                 let mut s = Session::new(v.at_ms, name);
@@ -631,7 +687,26 @@ impl Library {
             }
         }
         let (_, name, found) = best.unwrap_or_default();
-        Ok((told, reports(v, found, name)))
+        Ok((told, reports(v, found, name), other))
+    }
+}
+
+impl List {
+    /// Names the videos seem to have been played under, the most common first.
+    fn maybe(&self) -> Vec<(String, usize)> {
+        let like = |a: &str, b: &str| crate::text::name_similarity(a, b) >= 0.7;
+        let mut out: Vec<(String, usize)> = Vec::new();
+        for n in self.videos.iter().filter_map(|v| v.other.as_ref()) {
+            if self.names.iter().chain(&self.not_names).any(|k| like(k, n)) {
+                continue;
+            }
+            match out.iter_mut().find(|o| like(&o.0, n)) {
+                Some(o) => o.1 += 1,
+                None => out.push((n.clone(), 1)),
+            }
+        }
+        out.sort_by_key(|o| std::cmp::Reverse(o.1));
+        out
     }
 }
 
@@ -839,7 +914,7 @@ fn scan(folder: &Path, except: &Path) -> Vec<Video> {
             continue;
         }
         let written = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
-        out.push(Video { id, at_ms: time_in(&name).unwrap_or(written - length_ms), length_ms, bytes: m.len(), folder: folder.to_path_buf(), path, state: State::Waiting, error: None, feed: None, version: VERSION, reads: 0, fixes: Vec::new(), moved: None, said: BTreeMap::new(), reports: Vec::new() });
+        out.push(Video { id, at_ms: time_in(&name).unwrap_or(written - length_ms), length_ms, bytes: m.len(), folder: folder.to_path_buf(), path, state: State::Waiting, error: None, feed: None, version: VERSION, reads: 0, card: 0, other: None, fixes: Vec::new(), moved: None, said: BTreeMap::new(), reports: Vec::new() });
     }
     out
 }
@@ -1113,7 +1188,7 @@ mod tests {
     fn the_player_is_the_name_the_kill_feed_shows() {
         use crate::lobby::KillRec;
         let mut s = Session::new(0, "P");
-        let v = Video { id: String::new(), path: PathBuf::new(), folder: PathBuf::new(), bytes: 0, at_ms: 0, length_ms: 30_000, state: State::Done, error: None, feed: None, version: VERSION, reads: 0, fixes: Vec::new(), moved: None, said: BTreeMap::new(), reports: Vec::new() };
+        let v = Video { id: String::new(), path: PathBuf::new(), folder: PathBuf::new(), bytes: 0, at_ms: 0, length_ms: 30_000, state: State::Done, error: None, feed: None, version: VERSION, reads: 0, card: 0, other: None, fixes: Vec::new(), moved: None, said: BTreeMap::new(), reports: Vec::new() };
         let mut m = empty_match(&v);
         for (killer, victim) in [("FormerName", "Foe"), ("Foe", "FORMERNAME"), ("Mate", "Foe")] {
             m.kills.push(KillRec { killer_raw: killer.into(), victim_raw: victim.into(), ..Default::default() });

@@ -245,20 +245,78 @@ fn words(p: &[f32], all: usize, letters: &[(usize, char)]) -> Vec<(String, f32, 
     if n == 0 || sure / (n as f32) < SURE { Vec::new() } else { out }
 }
 
-/// The files this needs, next to the app.
+/// Where the files this needs are kept, in the app's own folder.
 pub const FOLDER: &str = "textnet";
+
+/// One of the files: a part of a package on PyPI, where Microsoft publishes
+/// ONNX Runtime with DirectML, and RapidOCR PaddleOCR's models. The installer
+/// doesn't bring them: most of it is of no use without a fast card.
+struct Part {
+    name: &'static str,
+    from: &'static str,
+    /// Where in the package it is, packed, and how long.
+    at: u64,
+    long: u64,
+    size: u64,
+    sha256: &'static str,
+}
+
+const RUNTIME: &str = "https://files.pythonhosted.org/packages/88/ea/33814eb0ec96775eda4c1d30b0d86e91d7d2cd0d84c66d3915aef0e06fa3/onnxruntime_directml-1.24.4-cp312-cp312-win_amd64.whl";
+const MODELS: &str = "https://files.pythonhosted.org/packages/95/6b/9867b4316ef83931a631470c9a79145a4f1206866085363b012b7bf58c75/rapidocr-3.10.1-py3-none-any.whl";
+const PARTS: [Part; 4] = [
+    Part { name: "DirectML.dll", from: RUNTIME, at: 42_715, long: 9_332_752, size: 18_527_776, sha256: "b73972115320e906a49602f2027a3266622881b0d325ba685e0f165a9482a8d7" },
+    Part { name: "onnxruntime.dll", from: RUNTIME, at: 9_377_518, long: 6_706_812, size: 21_111_832, sha256: "302c69f9779d63ef4ab90316e59444c4acbaca7fe3455020d79d10bcfcb00715" },
+    Part { name: FIND, from: MODELS, at: 147_223, long: 8_054_212, size: 9_929_594, sha256: "090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f" },
+    Part { name: READ, from: MODELS, at: 8_201_504, long: 18_539_123, size: 21_234_383, sha256: "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884" },
+];
+
+/// Downloads what's missing in `dir`, about 43 MB in all, once. Every file has
+/// to be exactly the one this was made with.
+pub fn fetch(dir: &Path) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    std::fs::create_dir_all(dir)?;
+    let missing: Vec<&Part> = PARTS.iter().filter(|p| std::fs::metadata(dir.join(p.name)).map_or(true, |m| m.len() != p.size)).collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let web = reqwest::blocking::Client::builder().connect_timeout(std::time::Duration::from_secs(20)).timeout(std::time::Duration::from_secs(600)).build()?;
+    for p in missing {
+        let packed = web.get(p.from).header("Range", format!("bytes={}-{}", p.at, p.at + p.long - 1)).send()?.error_for_status()?;
+        if packed.status().as_u16() != 206 {
+            return Err(anyhow!("{}: the server sent all of the package", p.name));
+        }
+        let mut file = Vec::with_capacity(p.size as usize);
+        flate2::read::DeflateDecoder::new(packed.take(p.long)).take(p.size + 1).read_to_end(&mut file).with_context(|| format!("downloading {}", p.name))?;
+        let sum: String = Sha256::digest(&file).iter().map(|b| format!("{b:02x}")).collect();
+        if sum != p.sha256 {
+            return Err(anyhow!("{} isn't the file it should be", p.name));
+        }
+        let half = dir.join(format!("{}.part", p.name));
+        std::fs::write(&half, &file)?;
+        std::fs::rename(&half, dir.join(p.name))?;
+        log::info!("downloaded {}", p.name);
+    }
+    Ok(())
+}
+
 /// Slower than this for one kill feed picture, Windows' own reader on all the
 /// processor's cores is the better one.
 const SLOW_MS: f32 = 15.0;
 
-/// The graphics card with the most memory of its own.
+/// A card with less memory of its own shares the processor's, and is far too
+/// slow.
+const LEAST_MEMORY: usize = 3 << 30;
+
+/// The graphics card with the most memory of its own, if it has enough.
 #[cfg(windows)]
 fn best_card() -> Option<i32> {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1};
     unsafe {
         let f: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
         let cards = (0..).map_while(|i| f.EnumAdapters1(i).ok()?.GetDesc1().ok().map(|d| (i as i32, d)));
-        cards.filter(|(_, d)| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0).max_by_key(|(_, d)| d.DedicatedVideoMemory).map(|c| c.0)
+        cards.filter(|(_, d)| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0 && d.DedicatedVideoMemory >= LEAST_MEMORY).max_by_key(|(_, d)| d.DedicatedVideoMemory).map(|c| c.0)
     }
 }
 #[cfg(not(windows))]
@@ -266,13 +324,12 @@ fn best_card() -> Option<i32> {
     None
 }
 
-/// The reader on this PC's best graphics card, if the files are in `dir` and
-/// the card is fast enough.
-pub fn on_the_card(dir: &Path) -> Option<NetReader> {
-    if !dir.join(FIND).exists() {
-        return None;
-    }
-    let card = best_card()?;
+/// The reader on this PC's best graphics card, if that's fast enough. Its
+/// files are downloaded to `dir` first if they aren't there; an error when that
+/// can't be done now.
+pub fn on_the_card(dir: &Path) -> Result<Option<NetReader>> {
+    let Some(card) = best_card() else { return Ok(None) };
+    fetch(dir)?;
     // Windows has an older DirectML of its own, which would be taken instead.
     let _ = ort::util::preload_dylib(dir.join("DirectML.dll"));
     let started = std::time::Instant::now();
@@ -281,14 +338,14 @@ pub fn on_the_card(dir: &Path) -> Option<NetReader> {
         log::info!("text on graphics card {card}: {ms:.1} ms a picture, ready in {:.1} s", started.elapsed().as_secs_f32());
         Ok((net, ms))
     });
-    match net {
+    Ok(match net {
         Ok((net, ms)) if ms <= SLOW_MS => Some(net),
         Ok(_) => None,
         Err(e) => {
             log::warn!("no text reading on the graphics card: {e:#}");
             None
         }
-    }
+    })
 }
 
 type Ask = (Image, Sender<Result<Vec<Piece>>>);

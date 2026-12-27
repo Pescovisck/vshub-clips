@@ -419,7 +419,10 @@ fn cmd_replay(args: &[String]) -> Result<()> {
 
 /// --net DIR: the kill feed is read on the graphics card, with the files there.
 fn net_of(args: &[String]) -> Option<finals_core::netread::NetReader> {
-    let net = finals_core::netread::on_the_card(&PathBuf::from(arg_value(args, "--net")?));
+    let net = finals_core::netread::on_the_card(&PathBuf::from(arg_value(args, "--net")?)).unwrap_or_else(|e| {
+        println!("{e:#}");
+        None
+    });
     println!("graphics card reader: {}", if net.is_some() { "on" } else { "off" });
     net
 }
