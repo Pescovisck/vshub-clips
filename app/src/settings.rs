@@ -53,13 +53,14 @@ impl EncodePreset {
     /// Bits per second for H.264, or for AV1, which needs fewer to look the
     /// same.
     pub fn bitrate_in(&self, av1: bool) -> u32 {
-        if av1 { (self.bitrate as f64 * AV1_SIZE) as u32 } else { self.bitrate }
+        if av1 { (self.bitrate as f64 * AV1_SIZE).round() as u32 } else { self.bitrate }
     }
 }
 
-/// How big an AV1 recording is next to an H.264 one (the interface has the
-/// same number, in app.js).
-pub const AV1_SIZE: f64 = 0.6;
+/// How big an AV1 recording is next to an H.264 one that looks as good,
+/// measured on an RTX 4070 with `hud-replay codecs` (the interface has the same
+/// number, in app.js).
+pub const AV1_SIZE: f64 = 0.7;
 
 impl Quality {
     pub fn preset(self) -> EncodePreset {
@@ -372,7 +373,7 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"quality":"high"}"#).unwrap();
         assert!(!old.av1);
         let p = Quality::High.preset();
-        assert_eq!((p.bitrate_in(false), p.bitrate_in(true)), (10_000_000, 6_000_000));
+        assert_eq!((p.bitrate_in(false), p.bitrate_in(true)), (10_000_000, 7_000_000));
     }
 
     /// The mic is off by default (and for settings saved before it), and
