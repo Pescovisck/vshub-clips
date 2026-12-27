@@ -5,6 +5,30 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.19.0 (2026-12-27)
+
+- Importing videos tells how long it still takes, from how fast it's going on your PC.
+- Choose how much of your PC importing uses: Light, Balanced or Fast. It starts at Balanced, and you can
+  change it while videos are being read, on the import page, on the bar and in Settings. It needs less
+  memory too.
+- A match from a video can be corrected on its own page: its mode, its map, how it ended, or that it's
+  only a clip. It's the same as on the import page.
+- Limited-time and past modes: Heavy Hitters, Blast Off, Bank It, Bunny Bash, Close Quarters, Dragon's
+  Claim, Ghoul Rush, Head 2 Head, Heaven or Else, Jingle Blast, Orbital Hitters, Smoking Guns, Snowball
+  Blitz, Solo Bank It, Steal the Spotlight, Super Cashball and Terminal Attack. They have a group of their
+  own in the list, and their arenas are in the list of maps.
+
+## 0.18.0 (2026-12-27)
+
+- Smaller recordings: with a graphics card that can record in AV1, you can turn it on in Settings, under
+  Recording. It's off until you do. If it doesn't work on your PC, recording goes on in H.264.
+- Whole matches and clips you save from AV1 recordings are converted to H.264, so they play anywhere. That
+  also goes for videos from other recorders that aren't H.264.
+- While your videos are imported, a bar on every page shows how far it is. Click it to watch them being
+  sorted, or pause it there. When it's done it says how many matches and clips there were, and if any need
+  an answer from you.
+- "Import videos" is on Highlights too, and opens the same page as on Matches.
+
 ## 0.17.0 (2026-12-27)
 
 - Your elims are counted better in videos: a name that was only read in part no longer counts an elim

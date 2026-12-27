@@ -9,11 +9,13 @@ pub fn open_page(url: &str) -> Result<(), String> {
     shell_open(url)
 }
 
-/// Opens one of the pages of Windows' Settings that the app sends people to.
+/// Opens one of the pages of Windows' Settings, or of its Store, that the app sends people to.
 pub fn open_settings(page: &str) -> Result<(), String> {
     shell_open(match page {
         "microphone" => "ms-settings:privacy-microphone",
         "sound" => "ms-settings:sound",
+        // Microsoft's free AV1 Video Extension, in the Store.
+        "av1" => "ms-windows-store://pdp/?ProductId=9MVZQVXJBQ9V",
         "language" => "ms-settings:regionlanguage",
         _ => return Err("no such page".into()),
     })

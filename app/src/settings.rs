@@ -49,6 +49,18 @@ pub struct EncodePreset {
     pub bitrate: u32,
 }
 
+impl EncodePreset {
+    /// Bits per second for H.264, or for AV1, which needs fewer to look the
+    /// same.
+    pub fn bitrate_in(&self, av1: bool) -> u32 {
+        if av1 { (self.bitrate as f64 * AV1_SIZE) as u32 } else { self.bitrate }
+    }
+}
+
+/// How big an AV1 recording is next to an H.264 one (the interface has the
+/// same number, in app.js).
+pub const AV1_SIZE: f64 = 0.6;
+
 impl Quality {
     pub fn preset(self) -> EncodePreset {
         match self {
@@ -107,6 +119,9 @@ pub struct Settings {
     pub lead_in_s: f32,
     /// Capture/encode pipeline; applies from the next chunk.
     pub capture_engine: CaptureEngine,
+    /// Record in AV1, for smaller files, where the graphics card can
+    /// (Hardware engine only; H.264 takes over when it fails).
+    pub av1: bool,
     /// Version of the engine default applied (1: Hardware became the
     /// default; settings saved before it move to Hardware once).
     #[serde(default)]
@@ -200,6 +215,7 @@ impl Default for Settings {
             top500: true,
             lead_in_s: 5.0,
             capture_engine: CaptureEngine::Hardware,
+            av1: false,
             engine_default: ENGINE_DEFAULT,
             record_filter: RecordFilter::All,
             record_modes: vec!["Ranked".into(), "Cashout".into()],
@@ -347,6 +363,16 @@ mod tests {
         assert_eq!(old.sanitized().capture_engine, CaptureEngine::Hardware);
         let chosen: Settings = serde_json::from_str(r#"{"capture_engine":"standard","engine_default":1}"#).unwrap();
         assert_eq!(chosen.sanitized().capture_engine, CaptureEngine::Standard);
+    }
+
+    /// AV1 is off until it's turned on, and takes less room.
+    #[test]
+    fn av1_is_a_choice() {
+        assert!(!Settings::default().av1);
+        let old: Settings = serde_json::from_str(r#"{"quality":"high"}"#).unwrap();
+        assert!(!old.av1);
+        let p = Quality::High.preset();
+        assert_eq!((p.bitrate_in(false), p.bitrate_in(true)), (10_000_000, 6_000_000));
     }
 
     /// The mic is off by default (and for settings saved before it), and

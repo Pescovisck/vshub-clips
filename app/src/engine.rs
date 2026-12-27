@@ -291,6 +291,7 @@ impl Engine {
                 chunk_seconds: settings.chunk_seconds,
                 chunks_dir: store.chunks_dir(),
                 engine: settings.capture_engine,
+                av1: settings.av1,
             },
             ocr_tx,
             audio_rx,
@@ -503,6 +504,12 @@ impl Engine {
                 crate::capture::forget_hw_bad();
             }
             c.engine = s.capture_engine;
+            if c.av1 != s.av1 {
+                self.shared.av1_disabled.store(false, Ordering::Relaxed);
+                self.shared.av1_checked.store(false, Ordering::Relaxed);
+                crate::capture::forget_av1_bad();
+            }
+            c.av1 = s.av1;
         }
         if s.recordings_dir != self.settings.recordings_dir {
             if self.manager.session.is_none() && !self.shared.recording.load(Ordering::Relaxed) {

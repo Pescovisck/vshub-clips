@@ -10,7 +10,9 @@
 //!
 //! `--audio` adds a 440 Hz tone (Hardware engine only).
 //!
-//! usage: enc-test <out.mp4> [frames] [ring] [--no-gate] [--hw] [--audio]
+//! `--av1` encodes AV1 (Hardware engine only).
+//!
+//! usage: enc-test <out.mp4> [frames] [ring] [--no-gate] [--hw] [--audio] [--av1]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -38,6 +40,7 @@ fn main() -> anyhow::Result<()> {
     let gate = !args.iter().any(|a| a == "--no-gate");
     let hw = args.iter().any(|a| a == "--hw");
     let audio = hw && args.iter().any(|a| a == "--audio");
+    let av1 = hw && args.iter().any(|a| a == "--av1");
     finals_core::logging::init(None);
     let (w, h) = (1920u32, 1080u32);
 
@@ -62,7 +65,7 @@ fn main() -> anyhow::Result<()> {
         ring.push((rtv.unwrap(), surf, Arc::new(AtomicI64::new(0)), tex));
     }
 
-    let cfg = EncoderConfig { src_width: w, src_height: h, out_width: 1280, out_height: 720, fps: 30, bitrate: 2_500_000, audio };
+    let cfg = EncoderConfig { src_width: w, src_height: h, out_width: 1280, out_height: 720, fps: 30, bitrate: 2_500_000, audio, av1 };
     enum Enc {
         Std(ChunkEncoder),
         Hw(HwEncoder),
@@ -116,6 +119,10 @@ fn main() -> anyhow::Result<()> {
     println!("sent {sent}, dropped {dropped}, slots busy at end {busy_before} -> after finish {busy_after}, {:.1}s", t0.elapsed().as_secs_f32());
     let info = finals_core::mp4info::inspect(&out);
     println!("{}", info.summary());
+    if av1 {
+        println!("{:?}", finals_core::health::check_picture(&out));
+        return Ok(());
+    }
     let rep = finals_core::mp4info::check_params(&info, &[], &[]);
     for l in &rep.lines {
         println!("  {l}");
