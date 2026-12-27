@@ -9,7 +9,7 @@ const pct = (v) => `${Math.round(v * 100)}%`;
 const statMode = (s) => (s.private ? "Private Match" : s.mode);
 
 // ---- which matches: one row of filters above every page (Rank has only the period)
-const statPick = { days: 0, mode: "", open: null, metric: "kd" };
+const statPick = { days: 0, mode: "", src: "", open: null, metric: "kd" };
 const PERIODS = [[7, "7 days"], [30, "30 days"], [0, "All"]];
 const inMode = (s) => !statPick.mode || statMode(s) === statPick.mode;
 const since = (days, back = 0) => (s) => !days || (s.started_ms >= Date.now() - (back + 1) * days * DAY_MS && s.started_ms < Date.now() - back * days * DAY_MS);
@@ -21,11 +21,12 @@ function statFilters(all) {
   const modes = [...new Set(all.map(statMode).filter(Boolean))].sort();
   if (statPick.mode && !modes.includes(statPick.mode)) statPick.mode = "";
   return `<div class="st-filters">${periodPick()}
-    <select id="st-mode" aria-label="Mode"><option value="">Every mode</option>${modes.map((m) => `<option ${m === statPick.mode ? "selected" : ""}>${esc(m)}</option>`).join("")}</select></div>`;
+    <select id="st-mode" aria-label="Mode"><option value="">Every mode</option>${modes.map((m) => `<option ${m === statPick.mode ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>${anyVideo(state.sessions) ? sourceSelect("st-src", statPick.src) : ""}</div>`;
 }
 function wireFilters(redraw) {
   wirePeriod(redraw);
   $("#st-mode").onchange = (e) => { statPick.mode = e.target.value; redraw(); $("#st-mode")?.focus(); };
+  if ($("#st-src")) $("#st-src").onchange = (e) => { statPick.src = e.target.value; redraw(); $("#st-src")?.focus(); };
 }
 
 async function renderStats(cut) {
@@ -36,14 +37,16 @@ async function renderStats(cut) {
   statPick.open = null;
   let key = null;
   const draw = () => {
-    const all = state.sessions.filter((s) => s.id !== state.status?.live?.id);
+    // Without the videos that don't show a whole match.
+    if (!anyVideo(state.sessions)) statPick.src = "";
+    const all = (state.sessions || []).filter((s) => s.id !== state.status?.live?.id && !uncounted(s));
     const k = JSON.stringify([statPick, all]);
     if (k === key) return;
     key = k;
-    const now = all.filter(inMode).filter(since(statPick.days));
+    const now = all.filter(inMode).filter(fromSource(statPick.src)).filter(since(statPick.days));
     const body = !all.length ? `<h1>Your stats</h1><div class="empty">No matches yet.</div>`
-      : !now.length ? `<h1>Your stats</h1><div class="empty">No matches here. Pick a longer period or another mode.</div>`
-      : cut ? recordPage(cut, now) : overview(now, statPick.days ? all.filter(inMode).filter(since(statPick.days, 1)) : []);
+      : !now.length ? `<h1>Your stats</h1><div class="empty">No matches here. Pick a longer period, or change the other filters.</div>`
+      : cut ? recordPage(cut, now) : overview(now, statPick.days ? all.filter(inMode).filter(fromSource(statPick.src)).filter(since(statPick.days, 1)) : []);
     const html = `${statCuts(cut)}${all.length ? statFilters(all) : ""}${body}`;
     if ($("#stats")) $("#stats").innerHTML = html; else setPage(`<div class="page wide" id="stats">${html}</div>`);
     if (!all.length) return;
@@ -169,7 +172,7 @@ const BEHIND = 8;
 function behind(list, title) {
   const g = [...list].sort((a, b) => b.started_ms - a.started_ms), best = bestOf(g);
   return `<div class="behind"><div class="row"><b>${esc(title)}</b><span class="spacer"></span>${best.length ? `<button class="btn small" data-reel>Reel of ${best.length === 1 ? "its best moment" : `the best ${best.length} moments`}</button>` : ""}</div>
-    ${g.slice(0, BEHIND).map((s) => `<button class="bh" data-open="${esc(s.id)}"><b>${esc(mapLook(s.map, s.id)?.title || "Unknown map")}</b><span>${esc(statMode(s) || "Unknown mode")}</span>${resultBadge(s)}<span>${plural(s.totals.elims, "elim")}, ${plural(s.totals.deaths, "death")}</span><span>${when(s.started_ms).day}, ${hhmm(s.started_ms)}</span></button>`).join("")}
+    ${g.slice(0, BEHIND).map((s) => `<button class="bh" data-open="${esc(s.id)}"><b>${esc(mapLook(s.map, s.id)?.title || "Unknown map")}</b><span>${esc(statMode(s) || "Unknown mode")}</span>${resultBadge(s)}<span>${plural(s.totals.elims, "elim")}, ${plural(s.totals.deaths, "death")}</span><span>${when(s.started_ms).day}, ${hhmm(s.started_ms)}</span>${videoTag(s)}</button>`).join("")}
     ${g.length > BEHIND ? `<p class="note">The latest ${BEHIND} of ${g.length}. <a href="#/matches" class="st-link">All matches</a></p>` : ""}</div>`;
 }
 function wireBehind(el, list, name) {

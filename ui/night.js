@@ -41,7 +41,7 @@ function nightTick() {
 // The matches of the last play session that had no reel yet, and what's best
 // in them. Null without enough good moments: more matches may bring them.
 function nightPick(list, after) {
-  const g = playSessions(list.filter((s) => s.ended_ms != null && s.started_ms > after))[0];
+  const g = playSessions(list.filter((s) => !s.video && s.ended_ms != null && s.started_ms > after))[0];
   if (!g || Date.now() - g[0].ended_ms > NIGHT_FRESH) return null;
   const best = bestOf(g, NIGHT_GOOD);
   return best.length < NIGHT_LEAST ? null : { from: g[g.length - 1].started_ms, to: g[0].started_ms, items: best.map(momentItem) };

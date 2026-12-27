@@ -200,6 +200,9 @@ pub struct Elim {
 pub struct VideoView {
     pub id: String,
     pub name: String,
+    pub path: PathBuf,
+    /// The folder that was added.
+    pub folder: PathBuf,
     /// The subfolder it's in, or the added folder's own name.
     pub group: String,
     pub at_ms: i64,
@@ -371,6 +374,8 @@ impl Library {
             .map(|v| VideoView {
                 id: v.id.clone(),
                 name: v.name(),
+                path: v.path.clone(),
+                folder: v.folder.clone(),
                 group: group(&v.folder, &v.path),
                 at_ms: v.at_ms,
                 length_ms: v.length_ms,

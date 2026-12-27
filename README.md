@@ -18,6 +18,8 @@ The app is in early development. Version 1.0.0 will be the first full release.
 
 ### Clips and reels
 
+- **Your old videos count too.** Import a folder of videos from any recorder.
+  Full matches join your matches and stats, clips join your highlights.
 - **Highlights, found for you.** Elims close together, team wipes, paybacks,
   double revives and the elim that won the match. With your microphone in the
   recording, moments that made you laugh or shout count too.

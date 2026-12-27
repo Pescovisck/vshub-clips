@@ -5,6 +5,19 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## 0.16.0 (2026-12-27)
+
+- Import your videos: a page that shows videos from any recorder being read and sorted into full matches
+  and clips. Each match says what it was known by. If one is in the wrong place, move it with one click.
+- Full matches from your videos are in Matches and Stats now, on the day they were recorded and marked
+  "From a video". Clips only go to Highlights.
+- See all your matches, only the ones this app recorded, or only the ones from your videos, in both
+  Matches and Stats.
+- If the app couldn't read a match's mode, map or how it ended, it asks you. A match with no known end
+  stays out of your stats until you answer. You can correct the others too.
+- A match that's in two videos, or that this app recorded as well, counts once.
+- Matches from another year show the year.
+
 ## 0.15.2 (2026-12-27)
 
 - Old recordings: add a folder of THE FINALS videos on Highlights, from any recorder, and the app

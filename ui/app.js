@@ -31,7 +31,7 @@ function when(ms) {
   const d = new Date(ms);
   const today = new Date(); const yest = new Date(Date.now() - 864e5);
   const day = d.toDateString() === today.toDateString() ? "Today" : d.toDateString() === yest.toDateString() ? "Yesterday"
-    : d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+    : d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", ...(d.getFullYear() !== today.getFullYear() && { year: "numeric" }) });
   return { day, time: d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) };
 }
 const money = (v) => (v == null ? "—" : "$" + Number(v).toLocaleString());
@@ -471,7 +471,7 @@ function renderPill() {
 }
 
 // ------------------------------------------------------------- routing
-const ROUTES = [["#/settings", "settings"], ["#/ranked", "stats"], ["#/stats", "stats"], ["#/highlights", "highlights"], ["#/reel", "highlights"], ["#/layouts", "highlights"], ["#/videos", "videos"], ["#/community", "community"], ["#/matches", "matches"], ["#/game", "matches"]];
+const ROUTES = [["#/settings", "settings"], ["#/ranked", "stats"], ["#/stats", "stats"], ["#/highlights", "highlights"], ["#/reel", "highlights"], ["#/layouts", "highlights"], ["#/videos", "videos"], ["#/community", "community"], ["#/matches", "matches"], ["#/import", "matches"], ["#/game", "matches"]];
 function route() {
   const h = location.hash || "#/";
   const at = ROUTES.find(([p]) => h.startsWith(p))?.[1] || "tonight";
@@ -480,6 +480,7 @@ function route() {
   if (m) return renderReport(decodeURIComponent(m[1]));
   if (at !== "highlights") state.hlBack = null;
   if (h.startsWith("#/layouts")) return renderLayouts(); // a step of making a reel
+  if (h.startsWith("#/import")) return renderImport();
   switch (at) {
     case "settings": return renderSettings();
     case "stats": return renderStats(h.startsWith("#/ranked") ? "rank" : h.slice(8).replace(/[/?].*/, ""));
@@ -513,6 +514,7 @@ const plural = (n, one, many = one + "s") => `${fmt(n)} ${n === 1 ? one : many}`
 function sumUp(list) {
   const t = { n: list.length, won: 0, decided: 0, elims: 0, deaths: 0, assists: 0, revives: 0, rs: null };
   for (const s of list) {
+    if (uncounted(s)) continue;
     const w = won(s); if (w != null) { t.decided++; if (w) t.won++; }
     for (const k of ["elims", "deaths", "assists", "revives"]) t[k] += s.totals[k] || 0;
     if (s.ranked?.total != null) t.rs = (t.rs ?? 0) + s.ranked.total;
@@ -572,7 +574,7 @@ function paintTonight() {
   const key = JSON.stringify([done, Object.keys(state.mapArt || {}), state.ranked?.length, reel, making]);
   if (el._key === key) return; el._key = key;
   if (!done.length) {
-    el.innerHTML = `<div class="empty">${ico("gamepad-2", "big")}<h2>No matches yet</h2>Play THE FINALS with VSHUB Clips running and your matches show up here.</div>`;
+    el.innerHTML = `<div class="empty">${ico("gamepad-2", "big")}<h2>No matches yet</h2>Play THE FINALS with VSHUB Clips running and your matches show up here.<p>Have videos of older matches? <a class="st-link" href="#/import">Import them</a> and start with your history.</p></div>`;
     return;
   }
   const g = playSessions(done)[0], t = sumUp(g), name = sessionName(g), last = g[0], look = mapLook(last.map, last.id);
@@ -613,7 +615,7 @@ function rankCard(g, t) {
 
 // ------------------------------------------------------------- matches
 async function renderMatches() {
-  setPage(`<div class="page wide"><h1>Every match you've played</h1><p class="sub lead">Grouped by session, newest first</p><div id="matches"></div></div>`);
+  setPage(`<div class="page wide"><div class="ma-top"><div><h1>Every match you've played</h1><p class="sub lead">Grouped by session, newest first</p></div><span id="ma-src"></span><a class="btn" href="#/import">${ico("folder-open")}Import videos</a></div><div id="matches"></div></div>`);
   if (state.sessions) paintMatches();
   await loadSessions();
   paintMatches();
@@ -621,22 +623,25 @@ async function renderMatches() {
 function paintMatches() {
   const el = $("#matches"); if (!el) return;
   const liveId = state.status?.live?.id;
-  const key = JSON.stringify([state.sessions, Object.keys(state.mapArt || {}), liveId]);
+  if (!state.sessions) return;
+  const src = anyVideo(state.sessions) ? state.maFrom || "" : "", list = state.sessions.filter(fromSource(src));
+  if (anyVideo(state.sessions)) { $("#ma-src").innerHTML = sourceSelect("ma-from", src); $("#ma-from").onchange = (e) => { state.maFrom = e.target.value; paintMatches(); $("#ma-from")?.focus(); }; } else $("#ma-src").innerHTML = "";
+  const key = JSON.stringify([list, Object.keys(state.mapArt || {}), liveId]);
   if (el._key === key) return;
   const cap = el._key ? Motion.capture(el) : null;
   el._key = key;
-  if (!state.sessions.length) { el.innerHTML = `<div class="empty">No matches yet.</div>`; return; }
-  el.innerHTML = playSessions(state.sessions).map((g) => {
+  if (!list.length) { el.innerHTML = `<div class="empty">${state.sessions.length ? "No matches from there." : "No matches yet. Play with VSHUB Clips running, or import videos you already have."}</div>`; return; }
+  el.innerHTML = playSessions(list).map((g) => {
     const t = sumUp(g), n = sessionName(g);
-    return `<section class="night"><div class="night-h"><h2>${esc(n.day)}</h2><span class="sub">${n.span}</span>${rsText(t.rs)}<span class="sub">${t.won} of ${t.decided} won, ${kd(t.elims, t.deaths)} K/D</span></div>
+    return `<section class="night"><div class="night-h"><h2>${esc(n.day)}</h2><span class="sub">${n.span}</span>${rsText(t.rs)}<span class="sub">${g.every(uncounted) ? "Not in your stats" : `${t.won} of ${t.decided} won, ${kd(t.elims, t.deaths)} K/D`}</span></div>
       ${g.map((s) => { const live = s.id === liveId, dur = s.ended_ms ? clock(s.ended_ms - s.started_ms) : "";
         return `<div class="mrow" role="link" tabindex="0" data-fk="${esc(s.id)}" data-open="${esc(s.id)}">${thumb(s)}
-          <span class="mr-n"><b>${esc(mapLook(s.map, s.id)?.title || "Unknown map")}</b><small>${modeOnly(s)}</small></span>
+          <span class="mr-n"><b>${esc(mapLook(s.map, s.id)?.title || "Unknown map")}</b><small>${modeOnly(s)}</small>${videoTag(s)}</span>
           <span class="mr-r">${resultBadge(s, live)}</span>
           <span class="mr-s">${plural(s.totals.elims, "elim")}, ${plural(s.totals.deaths, "death")}, ${plural(s.totals.assists, "assist")}</span>
           <span class="mr-rs">${rsText(s.ranked?.total)}</span>
-          <span class="mr-w">${hhmm(s.started_ms)}<small>${s.footage_deleted ? "video expired" : dur}</small></span>
-          ${state.records ? `<button class="icon-btn del" title="Delete this match" aria-label="Delete this match">${ico("trash-2")}</button>` : ""}</div>`; }).join("")}</section>`;
+          <span class="mr-w">${hhmm(s.started_ms)}<small>${s.footage_deleted ? (s.video ? "video is gone" : "video expired") : dur}</small></span>
+          ${state.records ? `<button class="icon-btn del" title="${s.video ? "Take it out of your matches" : "Delete this match"}" aria-label="${s.video ? "Take it out of your matches" : "Delete this match"}">${ico(s.video ? "x" : "trash-2")}</button>` : ""}</div>`; }).join("")}</section>`;
   }).join("");
   Motion.flip(cap);
   openGame(el);
@@ -645,6 +650,11 @@ function paintMatches() {
     const del = $(".del", row);
     if (del) del.onclick = async (e) => {
       e.stopPropagation();
+      const video = state.sessions?.find((s) => s.id === row.dataset.open)?.video;
+      if (video) {
+        try { state.old = await invoke("place_old_video", { id: video.id, to: "clip" }); toast(`Out of your matches and stats. Its highlights stay. <a class="btn small" href="#/import">Undo it in Import</a>`); } catch (err) { toast(esc(err)); }
+        refreshLists(); return;
+      }
       if (!confirm("Delete this match's report and footage? This can't be undone.")) return;
       try { await invoke("delete_session", { id: row.dataset.open }); } catch (err) { toast(esc(err)); }
       refreshLists();
@@ -672,9 +682,10 @@ function paintMoments(all = false) {
   const el = $("#moments"); if (!el) return;
   if (state.hlFrom === "old") return paintOld(el, all);
   // Only the weapons these moments have, and only when there's a choice.
-  const arms = [...new Set(momentsOf(state.sessions).flatMap((m) => m.weapons || []).filter(Boolean))].sort();
+  const mine = (state.sessions || []).filter((s) => !s.video);
+  const arms = [...new Set(momentsOf(mine).flatMap((m) => m.weapons || []).filter(Boolean))].sort();
   if (!arms.includes(state.arm)) state.arm = "";
-  const groups = playSessions(withWeapon(state.sessions || [], state.arm)).filter((g) => momentsOf(g).length);
+  const groups = playSessions(withWeapon(mine, state.arm)).filter((g) => momentsOf(g).length);
   if (!groups.length) { el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Your best moments show up here after a match: multiple elims, team wipes, paybacks and wins. With your microphone in the recording, also when you laugh or shout.</p></div></div>${sourcePicker()}`; wireSource(el); return; }
   const shown = groups.slice(0, all ? groups.length : 2);
   el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Click the ones you want in your reel.</p></div>${arms.length > 1 ? `<select id="mo-arm" aria-label="Weapon"><option value="">Every weapon</option>${arms.map((w) => `<option ${w === state.arm ? "selected" : ""}>${esc(w)}</option>`).join("")}</select>` : ""}</div>${sourcePicker()}` + shown.map((g, i) => `<section class="night" data-g="${i}"><div class="night-h"><h2>${esc(sessionName(g).day)}</h2><span class="sub">${plural(momentsOf(g).length, "moment")}</span>${bestOf(g).length > 1 ? `<button class="btn small" data-best="${i}">${ico("sparkles")}Pick the best ${bestOf(g).length}</button>` : ""}</div><div class="clip-grid"></div></section>`).join("")
@@ -1443,7 +1454,7 @@ function drawReport(hint) {
     <div class="report-head ${look?.rgb ? "styled" : ""} ${look?.img ? "has-art" : ""}" style="${mapVars(look)}">
       <a class="btn ghost" href="#/matches">${ico("arrow-left")}Matches</a>
       <div><h1>${modeLabel(s)}</h1>
-        <div class="sub">${resultBadge(s, view.live)} &nbsp;${w.day}, ${w.time} · ${s.matches.length} round${s.matches.length === 1 ? "" : "s"}${s.ended_ms ? " · " + clock(s.ended_ms - s.started_ms) : ""}</div></div>
+        <div class="sub">${resultBadge(s, view.live)} &nbsp;${w.day}, ${w.time} · ${s.matches.length} round${s.matches.length === 1 ? "" : "s"}${s.ended_ms ? " · " + clock(s.ended_ms - s.started_ms) : ""}${s.id.startsWith("old_") ? ` &nbsp;<span class="v-tag">${ico("video")}From a video</span>` : ""}</div></div>
       <div class="totals">
         ${s.ranked && !view.live ? `<button class="rs-edit" id="rs-edit" title="Edit RS">${rsHtml(s.ranked, true) || `<div class="total rs"><b>?</b><small>RS</small></div>`}</button>` : rsHtml(s.ranked, true)}
         <div class="total e"><b data-tick="h-e">${t.elims}</b><small>Elims</small></div>
@@ -2652,8 +2663,26 @@ var MockBackend = (() => {
       found: [{ id: `old_${i}_1`, started_ms: oldAt + i * 86400e3, mode: null, map: i % 2 ? "Monaco" : null, moments: [{ kind, count, wipes: 0, span_ms: 6e3, who: null, also: [], weapons, from_ms: oldAt + i * 86400e3, to_ms: oldAt + i * 86400e3 + 30e3, score, path: `/devtest/recordings/chunks/c${i % 3 + 1}.webm`, still_ms: 4e3 }], elims: weapons.map((weapon, k) => ({ at_ms: oldAt + i * 86400e3 + 4e3 + k * 5e3, weapon, who: null, sure: k < 2, gone: false })) }] })),
     { id: "v8", name: "broken", group: "MINIGUN", at_ms: oldAt, length_ms: 3e4, clip: true, state: "failed", error: "no video", found: [] },
     ...["v9", "v10"].map((id) => ({ id, name: `The Finals - 2024-12-07 1-23-45 AM ${id}`, group: "Full Matches / QC", at_ms: oldAt, length_ms: 9e5, clip: false, state: "waiting", error: null, found: [] }))] };
+  // Dev hook: ?import = as ?old, with full matches, and the waiting ones read one after another (&still = they stay)
+  const mockMatch = (i, map, mode, result, e, d, more = {}, said = {}) => {
+    const at = oldAt - i * 5 * 86400e3, id = `old_m${i}_1`;
+    return { id: `m${i}`, name: `The Finals - match ${i}`, path: "/devtest/recordings/chunks/c1.webm", folder: oldSample.folders[0], group: "Full Matches / QC", at_ms: at, length_ms: 8e5, clip: false, state: "done", error: null, bucket: "match", signs: ["result", "scoreboard", "clock"].slice(result ? 0 : 1), moved: false,
+      found: [{ id, started_ms: at, mode, map, moments: [], elims: [], is_match: true, twin: null, summary: { id, started_ms: at, ended_ms: at + 78e4, mode, map, tournament: mode === "Cashout", private: false, result, matches: 1, totals: st(e, d, 4, 2, true, 9000), footage_deleted: false, footage_bytes: 0, ranked: null, moments: [], company: { build: "L", mates: [], foes: [], weapons: { SH1900: e } }, video: { id: `m${i}`, name: `The Finals - match ${i}`, counts: !!result, said } }, ...more }] };
+  };
+  const mockVideoMatches = () => mockOld.videos.filter((v) => v.bucket === "match").flatMap((v) => v.found.filter((f) => f.is_match && !f.twin).map((f) => f.summary));
+  if (new URLSearchParams(location.search).has("import")) {
+    oldSample.videos.forEach((v) => { v.path = "/devtest/recordings/chunks/c2.webm"; v.folder = oldSample.folders[0]; v.moved = false; v.signs = ["short"]; if (v.state === "done") v.bucket = "clip"; v.found.forEach((f) => (f.summary = { ...mockMatch(99, null, null, null, 1, 0).found[0].summary, id: f.id, started_ms: v.at_ms, ended_ms: v.at_ms + v.length_ms })); });
+    oldSample.videos.push(mockMatch(1, "Seoul", "Quick Cash", "victory", 21, 8), mockMatch(2, "SYS$HORIZON", "Power Shift", "victory", 19, 2), mockMatch(3, "Skyway Stadium", null, null, 35, 14), mockMatch(4, "Monaco", "Quick Cash", null, 15, 7), mockMatch(5, "Bernal", null, "victory", 14, 1), mockMatch(6, "Kyoto 1568", "Cashout", "advance", 11, 1, { twin: "recorded" }));
+    oldSample.now = { ...oldSample.now, reading: [["v9", 0.4], ["v10", 0.1]], at_once: 2 };
+    if (!new URLSearchParams(location.search).has("still")) setInterval(() => {
+      const now = mockOld.now, go = now.reading?.[0]; if (!go || mockOld.paused) return;
+      go[1] += 0.1;
+      if (go[1] >= 1) { const k = mockOld.videos.findIndex((v) => v.id === go[0]); mockOld.videos[k] = { ...mockMatch(7 + k, "Las Vegas", "Quick Cash", "victory", 23, 9), id: go[0] }; now.reading.shift(); now.waiting--; now.at_once = now.reading.length; }
+      (mockListeners.old || []).forEach((cb) => cb({ payload: structuredClone(now) }));
+    }, 400);
+  }
   const mockOld = { folders: [], paused: false, names: [], videos: [], now: { id: null, progress: 0, waiting: 0, held: null } };
-  if (new URLSearchParams(location.search).has("old")) Object.assign(mockOld, oldSample);
+  if (["old", "import"].some((k) => new URLSearchParams(location.search).has(k))) Object.assign(mockOld, oldSample);
   // Dev hook: ?night = THE FINALS just closed, with the reel of the night on. __game(true) opens it again.
   if (new URLSearchParams(location.search).has("night")) {
     settings.reel_of_night = true; Object.assign(status, { game_running: false, capturing: false, recording: false, phase: "idle", live: null, tidying: false });
@@ -2671,7 +2700,7 @@ var MockBackend = (() => {
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
         case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;
-        case "app_version": return "0.15.2-dev";
+        case "app_version": return "0.16.0-dev";
         case "mic_test_start": mockMic = { volume: args.volume, t0: performance.now() }; return null;
         case "mic_test_stop": mockMic = null; return null;
         case "mic_test_volume": if (mockMic) mockMic.volume = args.volume; return null;
@@ -2758,7 +2787,7 @@ var MockBackend = (() => {
         case "list_clips": return new URLSearchParams(location.search).has("noclips") ? [] : mockClips.map((c) => ({ ...c }));
         case "rename_clip": { const c = mockClips.find((x) => x.path === args.path); c.title = args.title; return c.path; }
         case "delete_clip": mockClips.splice(mockClips.findIndex((x) => x.path === args.path), 1); return null;
-        case "list_sessions": return summaries;
+        case "list_sessions": return [...summaries, ...mockVideoMatches()].sort((a, b) => b.started_ms - a.started_ms);
         // Dev hook: ?board = scores saved from the leaderboard
         case "leaderboard_points": return mockBoard;
         case "save_leaderboard_point": mockBoard.push({ at_ms: Date.now(), season: args.season, place: args.place, score: args.score }); return mockBoard;
@@ -2773,6 +2802,14 @@ var MockBackend = (() => {
           if (!e) f.elims.push({ at_ms: args.atMs, weapon: null, who: null, sure: true, gone: false });
           else Object.assign(e, { gone: args.real === false, sure: true });
           f.elims.sort((a, b) => a.at_ms - b.at_ms); const m = f.moments[0], left = f.elims.filter((x) => !x.gone); m.count = left.length; m.weapons = left.map((x) => x.weapon); m.kind = ["clip", "elim"][m.count] || "elims";
+          return structuredClone(mockOld);
+        }
+        case "list_modes": return ["Bank It", "Cashout", "Head 2 Head", "Point Break", "Power Shift", "Quick Cash", "Ranked", "Team Deathmatch"];
+        case "place_old_video": { const v = mockOld.videos.find((x) => x.id === args.id); v.bucket = args.to; v.moved = !v.moved; v.found.forEach((f) => (f.is_match = args.to === "match")); return structuredClone(mockOld); }
+        case "say_old_match": {
+          const f = mockOld.videos.flatMap((v) => v.found).find((x) => x.id === args.id), s = f.summary; Object.assign(s.video.said, args.said);
+          for (const k of ["map", "mode"]) if (args.said[k]) f[k] = s[k] = args.said[k];
+          if (args.said.end) { s.result = { won: "victory", lost: "out", cut: null }[args.said.end]; s.video.counts = !!s.result; }
           return structuredClone(mockOld);
         }
         case "pause_old": mockOld.paused = args.on; mockOld.now.held = args.on ? "paused" : null; return structuredClone(mockOld);
