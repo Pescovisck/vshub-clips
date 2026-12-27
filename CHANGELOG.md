@@ -6,7 +6,7 @@ one for fixes and small changes. Every build has its own number, also the ones
 only made for testing, so some numbers are skipped here: what was new in those
 is under the version that was published after them.
 
-## 0.23.0 (2026-12-27)
+## 0.23.1 (2026-12-27)
 
 - Slow motion and zoom in reels: turn on either or both, and the last elim of every clip is slowed down, or the
   picture moves in on your crosshair. The game's sound slows down along with it, and your music plays on. The
