@@ -1112,6 +1112,8 @@ struct OldProgress {
     /// How much of them, added up.
     progress: f32,
     waiting: usize,
+    /// How many there are, read or not.
+    total: usize,
     /// Each of them, and how far it is.
     reading: Vec<(String, f32)>,
     /// Why none is being read, if some are waiting: "paused", "game" or "viewer".
@@ -1141,7 +1143,7 @@ fn old_progress(app: &AppHandle) -> OldProgress {
     } else {
         None
     };
-    OldProgress { id: reading.first().map(|r| r.0.clone()), at_once: reading.len(), progress: reading.iter().map(|r| r.1).sum(), waiting: st.old.waiting(), reading, held }
+    OldProgress { id: reading.first().map(|r| r.0.clone()), at_once: reading.len(), progress: reading.iter().map(|r| r.1).sum(), waiting: st.old.waiting(), total: st.old.count(), reading, held }
 }
 
 fn old_view(app: &AppHandle) -> Result<OldView, String> {
@@ -1155,6 +1157,12 @@ fn old_view(app: &AppHandle) -> Result<OldView, String> {
 #[tauri::command(async)]
 fn old_recordings(app: AppHandle) -> Result<OldView, String> {
     old_view(&app)
+}
+
+/// How far the reading is, without the videos themselves.
+#[tauri::command(async)]
+fn old_now(app: AppHandle) -> OldProgress {
+    old_progress(&app)
 }
 
 /// Asks for a folder of videos and adds what's in it. None if none was picked.
@@ -1889,6 +1897,7 @@ fn main() {
             install_update,
             open_release_notes,
             old_recordings,
+            old_now,
             add_old_folder,
             remove_old_folder,
             set_old_names,

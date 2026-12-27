@@ -262,6 +262,11 @@ impl Library {
         self.0.lock().list.videos.iter().any(|v| v.path == path)
     }
 
+    /// Every video on the list.
+    pub fn count(&self) -> usize {
+        self.0.lock().list.videos.len()
+    }
+
     pub fn waiting(&self) -> usize {
         self.0.lock().list.videos.iter().filter(|v| v.state == State::Waiting).count()
     }

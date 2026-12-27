@@ -20,6 +20,58 @@ const fromSource = (k) => (s) => !k || (k === "video") === !!s.video;
 const anyVideo = (list) => (list || []).some((s) => s.video);
 const sourceSelect = (id, on) => `<select id="${id}" aria-label="Where the matches are from">${SOURCES.map(([k, t]) => `<option value="${k}" ${k === on ? "selected" : ""}>${t}</option>`).join("")}</select>`;
 
+// The one way in, the same on every page that has it.
+const importLink = (cls = "") => `<a class="btn ${cls}" href="#/import">${ico("folder-open")}Import videos</a>`;
+
+// Under the menu on every page while videos are read, and once more when all of
+// them are. The import page itself says it all, so it isn't there.
+const imBar = { now: null, done: null, was: 0 };
+function importBar(now) {
+  if (now) {
+    const o = imBar;
+    if (now.waiting) o.done = null;
+    else if (o.was) { o.done = {}; importDone(o.done); }
+    o.was = now.waiting; o.now = now;
+  }
+  const el = $("#im-bar"), n = imBar.now, done = imBar.done, on = !!(n?.waiting || done?.text) && !location.hash.startsWith("#/import");
+  if (location.hash.startsWith("#/import") && done?.text) imBar.done = null; // seen
+  el.hidden = !on; if (!on) return;
+  const kind = !n.waiting ? "done" : !n.held && !n.at_once && noName() ? "name" : "on";
+  // Drawn once and then only filled in, so a click isn't lost between two updates.
+  if (el.dataset.kind !== kind) {
+    el.dataset.kind = kind;
+    el.innerHTML = `<a href="#/${kind === "name" ? "settings" : "import"}">${ico(kind === "done" ? "check" : "folder-open")}<b></b><span></span><em>${{ on: "Watch them being sorted", name: "Open settings", done: "See where they went" }[kind]}${ico("chevron-right")}</em></a>`
+      + (kind !== "done" ? `<button class="btn small" id="im-hold"></button><div class="meter" role="progressbar" aria-label="Videos read" aria-valuemin="0"><div></div></div>` : `<button class="icon-btn" id="im-shut" title="Close" aria-label="Close">${ico("x")}</button>`);
+    if ($("#im-hold")) $("#im-hold").onclick = async () => {
+      let v; try { v = await invoke("pause_old", { on: imBar.now.held !== "paused" }); } catch (e) { toast(esc(e)); return; }
+      if (state.old) state.old = v;
+      importBar(v.now);
+    };
+    if ($("#im-shut")) $("#im-shut").onclick = () => { imBar.done = null; importBar(); };
+  }
+  const say = (q, t) => { const x = $(q, el); if (x.textContent !== t) x.textContent = t; };
+  if (kind === "done") { say("b", "Your videos are sorted"); say("span", done.text); return; }
+  const read = n.total - n.waiting, bar = $(".meter", el), hold = $("#im-hold"), held = n.held === "paused";
+  say("b", held ? "Import paused" : "Importing your videos");
+  say("span", `${read} of ${n.total} read. ${held ? "" : oldLine(n)}`.trim());
+  $("div", bar).style.width = `${((read + n.progress) / Math.max(1, n.total) * 100).toFixed(1)}%`;
+  bar.setAttribute("aria-valuemax", n.total); bar.setAttribute("aria-valuenow", read);
+  hold.hidden = n.held === "viewer";
+  if (hold.dataset.held !== `${held}`) { hold.dataset.held = `${held}`; hold.innerHTML = held ? `${ico("play")}Continue` : `${ico("pause")}Pause`; }
+}
+async function importDone(done) {
+  let v; try { v = await invoke("old_recordings"); } catch { return; }
+  const n = (k) => v.videos.filter((x) => x.bucket === k), found = fullMatches(v.videos), ask = found.filter(imAsks).length;
+  done.text = `${plural(found.length, "full match", "full matches")} and ${plural(n("clip").length, "clip")}.${ask ? ` ${ask === 1 ? "One match needs" : `${ask} matches need`} an answer from you.` : ""}`;
+  if (imBar.done === done) importBar();
+}
+// Matches that came in while their list is on screen, a few at a time.
+function listsSoon() { listsSoon._t ||= setTimeout(() => { listsSoon._t = 0; refreshLists(); }, 4000); }
+
+const fullMatches = (videos) => videos.filter((v) => v.bucket === "match").flatMap((v) => v.found.filter((f) => f.is_match).map((f) => ({ v, f })));
+// What only the player can say about a match: 2 = how it ended, 1 = its mode or map.
+const imAsks = ({ f }) => (f.twin ? 0 : !f.summary.video.said.end && !f.summary.result ? 2 : !f.mode || !f.map ? 1 : 0);
+
 async function renderImport() {
   imState.fix = null; imState.all = {};
   setPage(`<div class="page wide" id="import"><div class="clips-h"><div><h1>Import your videos</h1><p>Add a folder of THE FINALS videos from any recorder. The app tells full matches from clips and puts each where it belongs.</p></div></div><div id="old-status"></div><div id="im"></div></div>`);
@@ -37,10 +89,8 @@ function paintImport() {
   el._drawn = true;
   const busy = new Map(o?.now.reading || []);
   const waiting = videos.filter((v) => v.state === "waiting").sort((a, b) => busy.has(b.id) - busy.has(a.id) || a.length_ms - b.length_ms);
-  const matches = videos.filter((v) => v.bucket === "match").flatMap((v) => v.found.filter((f) => f.is_match).map((f) => ({ v, f })));
-  const asks = ({ f }) => !f.twin && !f.summary.video.said.end && !f.summary.result ? 2 : !f.twin && (!f.mode || !f.map) ? 1 : 0;
-  matches.sort((a, b) => asks(b) - asks(a) || b.f.started_ms - a.f.started_ms);
-  const clips = videos.filter((v) => v.bucket === "clip").sort((a, b) => b.at_ms - a.at_ms), ask = matches.filter(asks).length;
+  const matches = fullMatches(videos).sort((a, b) => imAsks(b) - imAsks(a) || b.f.started_ms - a.f.started_ms);
+  const clips = videos.filter((v) => v.bucket === "clip").sort((a, b) => b.at_ms - a.at_ms), ask = matches.filter(imAsks).length;
   const some = (k, list, row) => `<div class="im-l">${list.slice(0, imState.all[k] ? list.length : IM_FIRST).map(row).join("")}</div>${list.length > IM_FIRST && !imState.all[k] ? `<button class="btn" data-all="${k}">${ico("chevron-down")}Show all ${list.length}</button>` : ""}`;
   const bucket = (k, icon, name, n, where, link, body, none) => `<section class="im-b ${k}" aria-label="${name}"><header>${ico(icon)}<div><h2>${name}</h2><span>${where}</span></div><b data-tick="im-${k}">${n}</b></header>${n ? link : ""}${n ? body : `<p class="im-none">${none}</p>`}</section>`;
   el.innerHTML = (on ? "" : `<section class="im-start"><h2>Bring what you already recorded</h2><p>Videos from Steam, NVIDIA, OBS, Medal or any other recorder will do, as long as the game's own display is visible. They stay where they are. This app never changes, moves or deletes them.</p><button class="btn primary" id="im-add">${ico("folder-open")}Pick a folder</button></section>`)

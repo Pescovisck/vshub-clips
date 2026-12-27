@@ -91,8 +91,9 @@ h1, h2 { font-family: var(--font-title); font-weight: 400; }
 
 /* ---------- clips ---------- */
 .clips-h { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px 24px; margin-bottom: 18px; }
-#mo-arm, #st-mode, .vd-f select { min-height: 36px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 2px; background: var(--panel-2); color: var(--text); font: inherit; font-size: 14px; }
+#mo-arm, #old-arm, #st-mode, .vd-f select { min-height: 36px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 2px; background: var(--panel-2); color: var(--text); font: inherit; font-size: 14px; }
 .clips-h p { margin: 6px 0 0; color: var(--muted); }
+.clips-h > select { margin-left: auto; }
 .clip-now { width: min(1180px, calc(100vw - 48px)); max-height: calc(100vh - 48px); margin: auto; padding: 0; overflow: auto; border: 0; border-radius: 2px; background: var(--panel); color: var(--text); }
 .clip-now[open] { display: flex; flex-wrap: wrap; }
 .clip-now::backdrop { background: rgba(0,0,0,.72); }
@@ -236,7 +237,7 @@ h1, h2 { font-family: var(--font-title); font-weight: 400; }
 .ed-h p { margin: 4px 0 0; color: var(--muted); }
 .ed-main { min-width: 0; position: sticky; top: 0; padding: 16px; background: var(--panel); }
 /* As big as fits the width and what the window leaves in height. */
-.ed-stage { --ar: .5625; position: relative; width: min(100%, calc(max(320px, 100vh - 240px) * var(--ar))); aspect-ratio: var(--ar); margin: 0 auto; overflow: hidden; background: #0D0D0D; }
+.ed-stage { --ar: .5625; position: relative; width: min(100%, calc(max(320px, 100vh - 240px - var(--bar)) * var(--ar))); aspect-ratio: var(--ar); margin: 0 auto; overflow: hidden; background: #0D0D0D; }
 .ed-stage video { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: contain; }
 .ed-stage .hold { display: none; }
 .ed-stage > canvas:not(.hold) { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -258,7 +259,7 @@ h1, h2 { font-family: var(--font-title); font-weight: 400; }
 .ed-line[hidden] { display: none; }
 .ed-box { position: absolute; box-shadow: 0 0 0 2px var(--pick), 0 0 0 9999px rgba(0,0,0,.55); }
 .lay { display: grid; grid-template-columns: 216px minmax(0, 1fr) minmax(300px, 360px); gap: 18px; align-items: start; }
-.lay-list { position: sticky; top: 0; display: flex; flex-direction: column; gap: 6px; max-height: calc(100vh - 200px); overflow-y: auto; }
+.lay-list { position: sticky; top: 0; display: flex; flex-direction: column; gap: 6px; max-height: calc(100vh - 200px - var(--bar)); overflow-y: auto; }
 .lay-c { display: flex; align-items: center; gap: 12px; flex: none; width: 100%; padding: 8px; border: 2px solid transparent; border-radius: 2px; background: var(--panel); text-align: left; cursor: pointer; }
 .lay-c:hover { background: var(--panel-2); }
 .lay-c[aria-pressed=true] { border-color: var(--pick); background: var(--panel-2); }
@@ -369,7 +370,7 @@ h1, h2 { font-family: var(--font-title); font-weight: 400; }
 .ask-a { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .ask-a div { flex: 1; min-width: 0; } .ask-a b { overflow-wrap: anywhere; } .ask-a small { display: block; color: var(--muted); font-size: 13px; }
 #ask-answers { width: 100%; margin-top: 8px; padding: 8px 0 0; border: 0; border-top: 1px solid var(--line); background: none; text-align: left; cursor: pointer; }
-.rl { position: sticky; top: 0; display: flex; flex-direction: column; max-height: calc(100vh - 114px); background: var(--panel); }
+.rl { position: sticky; top: 0; display: flex; flex-direction: column; max-height: calc(100vh - 114px - var(--bar)); background: var(--panel); }
 .rl-h { display: flex; align-items: baseline; gap: 10px; padding: 16px 16px 12px; }
 .page .rl-h h2 { margin: 0; font-size: 20px; }
 .rl-h span { flex: 1; color: var(--muted); font-size: 13.5px; }
@@ -497,6 +498,22 @@ body:has(#clips-page) #toast { right: auto; left: 24px; }
 /* Room for the menu: in a narrow window, or beside an update or upload button, it's text only. */
 @media (max-width: 1350px) { .nav .lu { display: none; } }
 @media (max-width: 1520px) { .topbar:has(.update-btn:not([hidden])) .nav .lu { display: none; } }
+
+/* How the import goes, under the menu on every page but its own. */
+.im-bar { position: relative; flex: none; display: flex; align-items: center; gap: 12px; height: 46px; padding: 0 22px; border-bottom: 1px solid var(--line-2); background: var(--panel); }
+.im-bar[hidden] { display: none; }
+.im-bar a { flex: 1; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; }
+.im-bar a > .lu { flex: none; width: 20px; height: 20px; color: var(--pick); }
+.im-bar b { flex: none; }
+.im-bar a > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
+.im-bar em { flex: none; display: inline-flex; align-items: center; gap: 4px; margin-left: auto; font-style: normal; font-weight: 600; }
+.im-bar a:hover em { text-decoration: underline; }
+.im-bar em .lu { width: 16px; height: 16px; }
+.im-bar .meter { position: absolute; inset: auto 0 -1px; height: 3px; margin: 0; border-radius: 0; }
+.im-bar .meter > div { background: var(--pick); transition: width .4s linear; }
+/* What's as tall as the window leaves room for it. */
+body { --bar: 0px; }
+body:has(#im-bar:not([hidden])) { --bar: 47px; }
 
 /* Old recordings on the Highlights page */
 .hl-from { margin: 0 0 18px; }
