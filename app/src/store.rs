@@ -173,6 +173,9 @@ pub struct SessionSummary {
     /// Your build, teammates and opponents.
     #[serde(default, skip_deserializing)]
     pub company: Company,
+    /// What went wrong and how often, for the recap of a session.
+    #[serde(default, skip_deserializing)]
+    pub troubles: Vec<SavedTrouble>,
     /// It was read from a video that's not this app's recording.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub video: Option<crate::import::FromVideo>,
@@ -185,6 +188,16 @@ pub struct SavedMoment {
     pub moment: crate::highlights::Moment,
     pub path: PathBuf,
     pub still_ms: i64,
+}
+
+/// How often one kind of thing went wrong, and the worst of them.
+#[derive(Debug, Clone, Serialize)]
+pub struct SavedTrouble {
+    #[serde(flatten)]
+    pub trouble: crate::costs::Trouble,
+    /// The footage file that shows the worst, and the time in it. None once
+    /// the footage is gone.
+    pub still: Option<(PathBuf, i64)>,
 }
 
 /// A map's pictures and its colour.
@@ -234,6 +247,19 @@ impl Store {
                 let peak = moment.peak_ms();
                 let (path, (start, _)) = footage.iter().find(|(_, (a, b))| peak >= *a && peak <= *b)?;
                 Some(SavedMoment { path: path.clone(), still_ms: peak - start, moment })
+            })
+            .collect()
+    }
+    /// What went wrong in a game, with the footage of the worst of each kind.
+    fn troubles(&self, s: &Session) -> Vec<SavedTrouble> {
+        let found = crate::costs::troubles(s);
+        let footage = if found.is_empty() { Vec::new() } else { self.footage(s) };
+        found
+            .into_iter()
+            .map(|trouble| {
+                let at = trouble.worst.at[0];
+                let still = footage.iter().find(|(_, (a, b))| (*a..=*b).contains(&at)).map(|(path, (start, _))| (path.clone(), at - start));
+                SavedTrouble { trouble, still }
             })
             .collect()
     }
@@ -391,6 +417,7 @@ impl Store {
         SessionSummary {
             moments: self.moments(s),
             company: company(s),
+            troubles: self.troubles(s),
             id: s.id.clone(),
             started_ms: s.started_ms,
             ended_ms: s.ended_ms,

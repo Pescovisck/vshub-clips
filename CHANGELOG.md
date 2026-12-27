@@ -7,6 +7,9 @@ and 1.0.0 is the first public release.
 
 ## Unreleased
 
+- Tonight compares your session with your usual: K/D, win rate, elims and revives, against your own earlier
+  matches in the same modes. If something went wrong clearly more often than usual, it gives you one thing to
+  work on, with the moment that shows it.
 - Match card: a picture of a match with the result, your numbers, the score and your best weapon. Open a match
   and press Match card, then copy it into a chat or save it. Your name can be left off, and your teammates'
   names are only on it if you add them.

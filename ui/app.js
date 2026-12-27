@@ -597,25 +597,27 @@ function paintTonight() {
   }
   const g = playSessions(done)[0], t = sumUp(g), name = sessionName(g), last = g[0], look = mapLook(last.map, last.id);
   const head = name.fresh ? `${plural(t.n, "match", "matches")} tonight` : `${plural(t.n, "match", "matches")}, ${name.day.toLowerCase() === "today" ? "earlier today" : name.day === "Yesterday" ? "yesterday" : name.day}`;
-  const best = bestOf(g), len = best.reduce((n, m) => n + momentMs(m), 0);
+  const best = bestOf(g), len = best.reduce((n, m) => n + momentMs(m), 0), recap = recapOf(g, done);
   el.innerHTML = `<div class="tn-top">
       <section class="hero ${look?.img ? "" : "plain"}" style="${mapVars(look)}">
         <div><h1>${esc(head)}</h1><p>${making ? "Your reel of the night is being made. You can go on using the app." : reel ? "Your reel of the night is ready." : best.length ? `A reel of your best ${best.length === 1 ? "moment" : `${best.length} moments`} is ready, ${clock(len)} long.` : "Open one, find the moment and press C to cut a clip."}</p></div>
         <div class="row">${making ? "" : reel ? `<a class="btn primary" href="${videoLink(reel)}">${ico("play")}Watch your reel</a>` : best.length ? `<button class="btn primary" id="tn-reel">${ico("clapperboard")}Open the reel</button>` : ""}<button class="btn${!making && (best.length || reel) ? "" : " primary"}" data-open="${esc(last.id)}">${ico("play")}Open last match</button><a class="btn" href="#/matches">${ico("swords")}All matches</a></div>
       </section>
-      ${rankCard(g, t)}
+      ${rankCard(g, t, !recap)}
     </div>
+    ${recap ? recapPart(recap, name.fresh) : ""}
     <h2 class="sect">${name.fresh ? "Tonight's matches" : "Your last session"}</h2>
     <div class="cards">${g.map((s) => `<button class="mcard" data-open="${esc(s.id)}">${thumb(s, "big")}
       <span class="mc-b"><span class="mc-t"><b>${esc(mapLook(s.map, s.id)?.title || "Unknown map")}</b>${rsText(s.ranked?.total)}</span>
       <span class="sub">${s.private ? "Private Match" : modeName(s)}, ${hhmm(s.started_ms)}</span>
       <span class="mc-r">${resultBadge(s)}<span>${plural(s.totals.elims, "elim")}, ${plural(s.totals.deaths, "death")}</span></span></span></button>`).join("")}</div>`;
-  openGame(el);
+  openGame(el); wireRecap(el, recap);
   if ($("#tn-reel")) $("#tn-reel").onclick = () => openReelOf(g, `Best of ${name.fresh ? "tonight" : name.day.toLowerCase()}`);
 }
 
 // The yellow card: what the session did to your rank, or how it went.
-function rankCard(g, t) {
+// Its three numbers are left out when the recap below shows them.
+function rankCard(g, t, numbers) {
   const rs = currentRs(), r = rs == null ? null : rankAt(rs);
   const top = t.rs != null ? [`${signed(t.rs)} RS`, r ? `You're at ${r.name}` : "Ranked this session"] : r ? [r.name, `${fmt(rs)} RS`] : [kd(t.elims, t.deaths), "K/D this session"];
   const ids = new Set(g.map((s) => s.id));
@@ -627,7 +629,7 @@ function rankCard(g, t) {
     chart = `<svg viewBox="0 0 300 96" role="img" aria-label="Rank score this session, from ${fmt(vals[0])} to ${fmt(vals[vals.length - 1])}"><path d="${vals.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join("")}" fill="none" stroke="var(--card-line)" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
   }
   return `<section class="rankcard"><div><h1>${esc(top[0])}</h1><div>${esc(top[1])}</div></div>${chart}
-    <div class="rc-n"><div><b>${t.won} of ${t.decided}</b>won</div><div><b>${kd(t.elims, t.deaths)}</b>K/D</div><div><b>${fmt(t.revives)}</b>revive${t.revives === 1 ? "" : "s"}</div></div>
+    ${numbers ? `<div class="rc-n"><div><b>${t.won} of ${t.decided}</b>won</div><div><b>${kd(t.elims, t.deaths)}</b>K/D</div><div><b>${fmt(t.revives)}</b>revive${t.revives === 1 ? "" : "s"}</div></div>` : ""}
     <a class="btn" href="#/stats">${ico("chart-column")}See your stats</a></section>`;
 }
 
@@ -1164,11 +1166,11 @@ async function renderReport(id) {
   clearTimeout(slow);
   const prev = state.report && state.report.view.session.id === id ? state.report : null;
   state.report = { view, matchIdx: prev ? prev.matchIdx : (view.session.matches.length === 1 ? 0 : -1), filter: prev && prev.filter === "team" ? "team" : "key", tab: prev ? prev.tab : "replay", side: prev ? prev.side : "feed" };
-  // From a highlight: the match opens with it picked.
+  // From a highlight: the match opens with it picked. From the recap: it plays from there.
   const picked = state.pick?.id === id ? state.pick : null; state.pick = null;
-  if (picked) { state.report.tab = "replay"; state.report.matchIdx = view.session.matches.length === 1 ? 0 : -1; state.report.clip = { in: picked.in, out: picked.out, title: picked.title }; }
+  if (picked) { state.report.tab = "replay"; state.report.matchIdx = view.session.matches.length === 1 ? 0 : -1; if (picked.play == null) state.report.clip = { in: picked.in, out: picked.out, title: picked.title }; }
   drawReport();
-  if (picked) footage?.seek(picked.in, false);
+  if (picked) footage?.seek(picked.play ?? picked.in, picked.play != null);
   alignReport(id);
 }
 
@@ -2727,9 +2729,14 @@ var MockBackend = (() => {
   summaries.forEach((s, i) => (s.company = { build: "LMLLHLM"[i % 7], mates: [["Moss", "Juno"], ["Moss", "Okapi"], ["Juno", "Lantern"]][i % 3], foes: [{ name: "BADGUY", elims: i % 3, deaths: 2 }, { name: "VICTIM99", elims: 3, deaths: i % 2 }], weapons: [{ AKM: 3, Mine: 1 }, { Sword: 5, "Throwing Knives": 2 }, {}][i % 3] }));
   if (!new URLSearchParams(location.search).has("few")) for (let i = 0; i < 46; i++) {
     const at = now - (2 + Math.floor(i / 3) * 1.7) * 86400e3 - (i % 3) * 1500e3, k = (i * 7) % 11;
-    summaries.push({ ...summaries[1 + (i % 2)], id: `older-${i}`, started_ms: at, ended_ms: at + 9e5, map: ["Monaco", "Kyoto 1568", "Seoul", "Fangwai City", "Galaxy Estates"][k % 5], mode: ["Quick Cash", "Point Break", "Quick Cash", "Team Deathmatch"][k % 4], result: k % 3 ? "defeat" : "victory", totals: st(4 + k, 5 + ((i * 5) % 7), k % 6, k % 5, true, 9000), footage_deleted: true, footage_bytes: 0,
+    summaries.push({ ...summaries[1 + (i % 2)], private: false, id: `older-${i}`, started_ms: at, ended_ms: at + 9e5, map: ["Monaco", "Kyoto 1568", "Seoul", "Fangwai City", "Galaxy Estates"][k % 5], mode: i % 4 === 3 ? "Ranked" : ["Quick Cash", "Point Break", "Quick Cash", "Team Deathmatch"][k % 4], result: k % 3 ? "defeat" : "victory", totals: st(4 + k, 5 + ((i * 5) % 7), k % 6, k % 5, true, 9000), footage_deleted: true, footage_bytes: 0,
       company: { build: "LMLH"[k % 4], mates: [["Moss", "Juno"], ["Moss", "Okapi"], ["Lantern", "A_very_long_teammate_name_here"]][k % 3], foes: [{ name: ["BADGUY", "VICTIM99", "Harrow", "Pike"][k % 4], elims: k % 3, deaths: (k + 1) % 3 }], weapons: k % 2 ? { AKM: 2 + (k % 4), "Frag Grenade": 1 } : { Sword: 1 + (k % 3) } } });
   }
+  // What went wrong, for the recap. ?nocosts = nothing stood out
+  if (!new URLSearchParams(location.search).has("nocosts")) summaries.forEach((s, i) => {
+    const at = s.started_ms + 5 * 60e3, one = (kind, times, more = {}) => ({ kind, times, worst: { kind, round: 0, count: 3, all: true, elims: 0, span_ms: 9e3, who: [], by: null, late: false, at: [at], from_ms: at - 8000, score: 60 + i, ...more }, still: i < 6 ? [`/devtest/recordings/chunks/c${i % 3 + 1}.webm`, 4e3] : null });
+    s.troubles = i < 6 ? [one("wiped", 1 + (i % 3)), ...(s.result === "victory" ? [] : [one("late", 1)])] : i % 4 ? [] : [one("wiped", 1), ...(s.result === "victory" ? [] : [one("late", 1)])];
+  });
   // Dev hook: ?nomoments = none found
   if (!new URLSearchParams(location.search).has("nomoments")) {
     const mo = (kind, count, at, span, score, i, more = {}) => ({ kind, count, wipes: kind === "team_wipe" ? 1 : 0, span_ms: span, who: null, also: [], from_ms: at - span - 8000, to_ms: at + 4000, score, path: `/devtest/recordings/chunks/c${i}.webm`, still_ms: 1000 * i, ...more });

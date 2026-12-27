@@ -82,6 +82,32 @@ pub fn costs(s: &Session) -> Vec<Cost> {
     out
 }
 
+/// How often one kind of thing went wrong in a game, and the worst of them.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Trouble {
+    pub kind: CostKind,
+    pub times: u32,
+    pub worst: Cost,
+}
+
+/// Everything that went wrong in a game by kind, also what `costs` leaves out
+/// to keep its list short: these are for counting.
+pub fn troubles(s: &Session) -> Vec<Trouble> {
+    let mut out: Vec<Trouble> = Vec::new();
+    for c in s.matches.iter().enumerate().flat_map(|(i, m)| found_in(i, m, &s.clock_marks)) {
+        match out.iter_mut().find(|t| t.kind == c.kind) {
+            Some(t) => {
+                t.times += 1;
+                if c.score > t.worst.score {
+                    t.worst = c;
+                }
+            }
+            None => out.push(Trouble { kind: c.kind, times: 1, worst: c }),
+        }
+    }
+    out
+}
+
 /// Someone on your team going down.
 struct Down {
     t: i64,
@@ -97,7 +123,19 @@ fn play_end(m: &Match, clock: &[(i64, u32)]) -> Option<i64> {
     Some(ran_out.map_or(latest, |t| t.clamp(latest - (RESULTS.1 - RESULTS.0), latest)))
 }
 
+/// The worst of a match, not too many of a kind.
 fn of_match(round: usize, m: &Match, clock: &[(i64, u32)]) -> Vec<Cost> {
+    let mut out: Vec<Cost> = Vec::new();
+    for c in found_in(round, m, clock) {
+        if out.len() < IN_ALL && out.iter().filter(|x| x.kind == c.kind).count() < OF_A_KIND {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// All that went wrong in a match, the worst first.
+fn found_in(round: usize, m: &Match, clock: &[(i64, u32)]) -> Vec<Cost> {
     let mine = |kind: EventKind| {
         let mut v: Vec<&Event> = m.events.iter().filter(|e| e.kind == kind).filter(counts).collect();
         v.sort_by_key(|e| e.t_ms);
@@ -237,13 +275,7 @@ fn of_match(round: usize, m: &Match, clock: &[(i64, u32)]) -> Vec<Cost> {
     }
 
     found.sort_by_key(|c| (std::cmp::Reverse(c.score), c.from_ms));
-    let mut out: Vec<Cost> = Vec::new();
-    for c in found {
-        if out.len() < IN_ALL && out.iter().filter(|x| x.kind == c.kind).count() < OF_A_KIND {
-            out.push(c);
-        }
-    }
-    out
+    found
 }
 
 #[cfg(test)]
@@ -416,5 +448,22 @@ mod tests {
         let c = costs(&s);
         assert_eq!(c.iter().map(|c| c.kind).collect::<Vec<_>>(), [CostKind::Wiped, CostKind::Wiped, CostKind::SamePlayer]);
         assert!(c.windows(2).all(|w| w[0].score >= w[1].score));
+        // Counting leaves none out.
+        let t = troubles(&s);
+        assert_eq!(t.iter().find(|t| t.kind == CostKind::Wiped).map(|t| t.times), Some(3));
+        assert_eq!(t.iter().filter(|t| t.kind == CostKind::Wiped).count(), 1);
+    }
+
+    #[test]
+    fn troubles_count_every_round_and_keep_the_worst() {
+        let mut s = game(vec![], vec![], &[200_000], Some(EndKind::Advance));
+        // The second round was lost, wiped in its last minute.
+        let mut last = game(vec![], vec![], &[560_000], Some(EndKind::Out)).matches.remove(0);
+        last.index = 2;
+        s.matches.push(last);
+        let t = troubles(&s);
+        assert_eq!((t.len(), t[0].kind, t[0].times), (1, CostKind::Wiped, 2));
+        assert_eq!((t[0].worst.round, t[0].worst.late), (1, true));
+        assert!(troubles(&game(vec![], vec![], &[], None)).is_empty());
     }
 }
