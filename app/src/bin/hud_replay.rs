@@ -441,7 +441,7 @@ fn cmd_old(args: &[String]) -> Result<()> {
     let t = Instant::now();
     lib.read_waiting(&player, &prof, slots, most, &|| false, &|_| ())?;
     println!("read in {:.1} s with {slots} readers", t.elapsed().as_secs_f32());
-    let view = lib.view()?;
+    let view = lib.view(&[])?;
     let mut best: Option<(u32, &finals_core::store::SavedMoment, &finals_core::import::VideoView)> = None;
     for v in view.videos.iter().filter(|v| v.state != finals_core::import::State::Waiting) {
         println!("{} / {} {:?} {}", v.group, v.name, v.state, v.error.as_deref().unwrap_or(""));
@@ -458,6 +458,34 @@ fn cmd_old(args: &[String]) -> Result<()> {
         let out = finals_core::export::unique_path(&root, "best.mp4");
         finals_core::render::render(&[(part, &scene)], &[], &[], None, &out, &mut |_| (), &|| false)?;
         println!("best moment, from {}: {}", v.name, out.display());
+    }
+    Ok(())
+}
+
+/// How the videos in a recordings folder are sorted, and the matches they add,
+/// from what was read already. `--json <file>`: as the app's pages get it.
+fn cmd_sorted(args: &[String]) -> Result<()> {
+    let root = PathBuf::from(args.get(2).context("recordings folder required")?);
+    let lib = finals_core::import::Library::default();
+    lib.open(&root);
+    let store = finals_core::store::Store::new(&root)?;
+    let t = Instant::now();
+    let view = lib.view(&store.spans())?;
+    let first = t.elapsed();
+    let t = Instant::now();
+    let all = store.summaries_with(lib.matches(&store.spans())?);
+    println!("sorted in {:.2} s, the list of matches in {:.2} s", first.as_secs_f32(), t.elapsed().as_secs_f32());
+    for v in view.videos.iter().filter(|v| v.length_ms > finals_core::import::CLIP_MS || v.bucket == Some(finals_core::bucket::Bucket::Match)) {
+        println!("{} / {} ({:.1} min): {:?} by {:?}", v.group, v.name, v.length_ms as f32 / 60_000.0, v.bucket, v.signs);
+        for f in &v.found {
+            let s = &f.summary;
+            println!("  match {} twin {:?} counts {:?}: {:?} on {:?}, {:?}, {} elims, {} deaths", f.is_match, f.twin, s.video.as_ref().map(|x| x.counts), s.mode, s.map, s.result, s.totals.elims, s.totals.deaths);
+        }
+    }
+    let clips = view.videos.iter().filter(|v| v.bucket == Some(finals_core::bucket::Bucket::Clip)).count();
+    println!("{} videos, {clips} clips; {} matches, {} of them from videos", view.videos.len(), all.len(), all.iter().filter(|s| s.video.is_some()).count());
+    if let Some(p) = arg_value(args, "--json") {
+        std::fs::write(p, serde_json::to_vec(&serde_json::json!({ "old": view, "sessions": all }))?)?;
     }
     Ok(())
 }
@@ -950,6 +978,7 @@ fn main() -> Result<()> {
         Some("replay") => cmd_replay(&args),
         Some("vod") => cmd_vod(&args),
         Some("old") => cmd_old(&args),
+        Some("sorted") => cmd_sorted(&args),
         Some("capture-test") => cmd_capture_test(&args),
         Some("check") => cmd_check(&args),
         Some("youtube") => cmd_youtube(&args),

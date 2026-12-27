@@ -525,3 +525,55 @@ body:has(#clips-page) #toast { right: auto; left: 24px; }
 .old-w { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 22px; }
 .old-e { max-width: 620px; }
 .old-e p { color: var(--muted); }
+
+/* Importing videos: a pile that's sorted into full matches and clips */
+.im-start { max-width: 700px; margin: 0 0 26px; }
+.im-start p { margin: 8px 0 16px; color: var(--muted); }
+.im-pile { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; align-items: start; margin-bottom: 26px; }
+.im-w .sect { margin-top: 0; }
+.im-v small { display: block; margin: 6px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.im-v:not(.on) { opacity: .55; }
+.im-v.on small { color: var(--text); }
+.im-s { position: relative; flex: none; display: block; width: 120px; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 2px; background: #000; }
+.im-v .im-s { width: 100%; }
+.im-s video { display: block; width: 100%; height: 100%; object-fit: cover; }
+.im-s i { position: absolute; right: 4px; bottom: 4px; padding: 1px 5px; border-radius: 2px; background: rgba(0, 0, 0, .75); font: 500 12px/1.4 var(--font-mono); }
+.im-v.on .im-s::after { content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--pick); animation: im-look 2.4s ease-in-out infinite alternate; }
+@keyframes im-look { from { transform: translateX(0); } to { transform: translateX(200px); } }
+@media (prefers-reduced-motion: reduce) { .im-v.on .im-s::after { animation: none; } }
+.im-p { display: block; height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; }
+.im-p i { display: block; height: 100%; width: 0; background: var(--pick); transition: width .4s linear; }
+.im-more { align-self: center; color: var(--muted); }
+.im-two { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 20px; align-items: start; }
+@media (max-width: 1080px) { .im-two { grid-template-columns: minmax(0, 1fr); } }
+.im-b { padding: 0 0 16px; border-radius: 2px; background: var(--panel); }
+.im-b > header { display: flex; align-items: center; gap: 14px; padding: 14px 18px; border-radius: 2px 2px 0 0; background: var(--fin); color: var(--on-fin); }
+.im-b.clip > header { background: var(--card); color: var(--card-ink); }
+.im-b header .lu { flex: none; width: 26px; height: 26px; }
+.im-b header div { flex: 1; min-width: 0; }
+.im-b header h2 { margin: 0; font-size: 24px; }
+.im-b header span { font-size: 14px; }
+.im-b header > b { font: 400 40px/1 var(--font-title); }
+.im-b > .btn, .im-h { margin: 14px 18px 0; }
+.im-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.im-ask { display: inline-flex; align-items: center; gap: 6px; color: var(--pick); font-weight: 600; }
+.im-none { margin: 0; padding: 26px 18px 12px; color: var(--muted); }
+.im-l { margin-top: 8px; }
+.im-r { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 0 18px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.im-r:last-child { border-bottom: 0; }
+.im-r.twin { opacity: .65; }
+.im-t { padding: 0; border: 0; background: none; cursor: pointer; }
+.im-t:hover { filter: brightness(1.15); }
+.im-n { flex: 1 1 200px; min-width: 0; }
+.im-n small { display: block; margin-top: 2px; color: var(--muted); font-size: 13px; }
+.im-m { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.im-m select { width: auto; min-height: 32px; padding: 2px 8px; }
+.im-q { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.im-q span { flex-basis: 100%; font-weight: 600; font-size: 13.5px; }
+.im-do { display: flex; gap: 6px; }
+.v-tag { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.v-tag .lu { width: 14px; height: 14px; }
+.ma-top { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px 14px; }
+.ma-top > div { flex: 1 1 320px; }
+#ma-from { min-height: 40px; padding: 0 10px; } #st-src { width: auto; padding: 0 12px; }
+#ma-from, #st-src { border: 1px solid var(--line-2); border-radius: 2px; background: var(--panel-2); color: var(--text); font: inherit; font-size: 14px; }
