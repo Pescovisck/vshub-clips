@@ -72,7 +72,7 @@ pub const MODES: [Mode; 36] = [
     Mode { sides: false, ..event("Ghoul Rush", "PEACE Center") },
     sides("Head 2 Head", Limited),
     event("Heaven or Else", "Final Stage"),
-    event("Heavy Hitters", "Pop Drop Arena"),
+    event("Heavy Hitters", "Pop Drop Stadium"),
     event("Jingle Blast", "Starlight Hollow"),
     event("Orbital Hitters", "Relay Grid"),
     Mode { sides: false, ..event("Smoking Guns", "Monaco") },
@@ -89,7 +89,7 @@ pub const MODES: [Mode; 36] = [
 
 /// The arenas of events, and whether they are looked for on the screen: the
 /// name of one is also what the game calls other things.
-pub const EVENT_MAPS: [(&str, bool); 4] = [("Cashball Stadium", true), ("Final Stage", false), ("Pop Drop Arena", true), ("Relay Grid", true)];
+pub const EVENT_MAPS: [(&str, bool); 4] = [("Cashball Stadium", true), ("Final Stage", false), ("Pop Drop Stadium", true), ("Relay Grid", true)];
 
 /// In the settings, all of the limited-time ones together.
 pub const ANY_LIMITED: &str = "Limited-time modes";
@@ -163,7 +163,7 @@ mod tests {
         for m in MODES.iter().filter_map(|m| m.map) {
             assert!(maps.iter().any(|x| x == m) || EVENT_MAPS.iter().any(|x| x.0 == m), "{m}");
         }
-        assert_eq!((only_map("Heavy Hitters"), only_map("Power Shift")), (Some("Pop Drop Arena"), Option::None));
+        assert_eq!((only_map("Heavy Hitters"), only_map("Power Shift")), (Some("Pop Drop Stadium"), Option::None));
         assert!(has_sides("Blast Off") && has_sides("Power Shift") && !has_sides("Quick Cash") && !has_sides("Ghoul Rush"));
     }
 }

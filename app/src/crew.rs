@@ -30,22 +30,25 @@ impl Level {
     }
 }
 
-/// What one reader takes with a 1440p video, rounded up.
-const EACH_BYTES: u64 = 350 << 20;
+/// What one reader takes, with room for larger videos, and what all of them
+/// share. Measured on 2026-12-27: 60 MB each, 1.2 GB for the first.
+const EACH_BYTES: u64 = 120 << 20;
+const BASE_BYTES: u64 = 1200 << 20;
 
 /// How many readers fit: those the level allows, in half of the memory that's
 /// free or already theirs.
 fn fitting(level: Level, cores: usize, free_bytes: u64, working: usize) -> usize {
-    let room = (free_bytes + working as u64 * EACH_BYTES) / 2 / EACH_BYTES;
+    let base = if working == 0 { BASE_BYTES } else { 0 };
+    let room = (free_bytes + working as u64 * EACH_BYTES).saturating_sub(base) / 2 / EACH_BYTES;
     level.readers(cores).min(room as usize).max(1)
 }
 
-/// Memory nobody uses now, in bytes.
+/// Memory nobody uses now, or that Windows can still promise if that's less.
 pub fn free_memory() -> u64 {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     // When Windows doesn't say, the level alone decides.
-    unsafe { GlobalMemoryStatusEx(&mut m) }.map_or(u64::MAX / 4, |_| m.ullAvailPhys)
+    unsafe { GlobalMemoryStatusEx(&mut m) }.map_or(u64::MAX / 4, |_| m.ullAvailPhys.min(m.ullAvailPageFile))
 }
 
 /// Clips and full matches read at different speeds: a clip spends more of its
@@ -58,6 +61,15 @@ pub enum Kind {
 
 /// A match takes this much of a clip's time for each minute of video.
 const MATCH_TO_CLIP: f64 = 0.7;
+/// With fewer side by side each of them is faster: what a reader needs on each
+/// level, next to the others. Only until the level was measured itself.
+fn share(level: Level) -> f64 {
+    match level {
+        Level::Light => 0.44,
+        Level::Balanced => 0.58,
+        Level::Full => 1.0,
+    }
+}
 /// What was read this much video ago counts half.
 const HALF_MS: f64 = 600_000.0;
 
@@ -113,7 +125,7 @@ impl Inner {
             own.or(other)
         };
         // Another level is better than nothing, for as long as this one is new.
-        self.did.get(&self.level).and_then(of).or_else(|| self.did.values().find_map(of))
+        self.did.get(&self.level).and_then(of).or_else(|| self.did.iter().find_map(|(l, d)| Some(of(d)? * share(self.level) / share(*l))))
     }
 }
 
@@ -270,9 +282,9 @@ mod tests {
         assert_eq!([Level::Light, Level::Balanced, Level::Full].map(|l| n(l, 16, 64)), [4, 8, 16]);
         assert_eq!([Level::Light, Level::Balanced, Level::Full].map(|l| n(l, 2, 64)), [1, 1, 2]);
         // Little memory left: fewer of them, but one goes on.
-        assert_eq!((n(Level::Full, 16, 4), n(Level::Full, 16, 0)), (5, 1));
+        assert_eq!((n(Level::Full, 16, 4), n(Level::Full, 16, 0)), (12, 1));
         // What they use themselves isn't taken from them.
-        assert_eq!(fitting(Level::Full, 16, 4 * GB, 16), 13);
+        assert_eq!(fitting(Level::Full, 16, 2 * GB, 16), 16);
         assert_eq!(serde_json::to_string(&Level::default()).unwrap(), "\"balanced\"");
     }
 
@@ -314,10 +326,10 @@ mod tests {
         assert!((mins(&[w(Kind::Match, 12.0, 3)], &[]) - 6.0).abs() < 0.01);
         // Another level goes by this one until it was measured itself.
         c.set_most(Level::Light, 1);
-        assert!((mins(&[], &[w(Kind::Match, 10.0, 1)]) - 5.0).abs() < 0.01);
+        assert!((mins(&[], &[w(Kind::Match, 10.0, 1)]) - 5.0 * 0.44 / 0.58).abs() < 0.01);
         let again = Crew::default();
         again.set_most(Level::Light, 1);
         again.remember(&c.costs());
-        assert!((again.left(&[], &[w(Kind::Match, 10.0, 1)]).unwrap().as_secs_f64() - 300.0).abs() < 1.0);
+        assert!((again.left(&[], &[w(Kind::Match, 10.0, 1)]).unwrap().as_secs_f64() - 300.0 * 0.44 / 0.58).abs() < 1.0);
     }
 }

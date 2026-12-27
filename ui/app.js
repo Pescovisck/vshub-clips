@@ -2841,7 +2841,7 @@ var MockBackend = (() => {
           return structuredClone(mockOld);
         }
         case "set_old_level": mockOld.now.level = settings.import_level = args.level; mockOld.now.left_ms = mockOld.now.waiting ? { light: 52, balanced: 27, full: 14 }[args.level] * 60e3 : null; return structuredClone(mockOld.now);
-        case "game_lists": return { modes: [["Core modes", ["Ranked", "Cashout"]], ["Quickplay", ["Quick Cash", "Point Break", "Power Shift", "Team Deathmatch"]], ["Limited-time and past modes", ["Bank It", "Blast Off", "Heavy Hitters"]]], maps: [["Maps", Object.keys(MAP_PICTURE)], ["Event maps", ["Final Stage", "Pop Drop Arena"]]], sides: ["Point Break", "Power Shift", "Team Deathmatch", "Blast Off", "Heavy Hitters"] };
+        case "game_lists": return { modes: [["Core modes", ["Ranked", "Cashout"]], ["Quickplay", ["Quick Cash", "Point Break", "Power Shift", "Team Deathmatch"]], ["Limited-time and past modes", ["Bank It", "Blast Off", "Heavy Hitters"]]], maps: [["Maps", Object.keys(MAP_PICTURE)], ["Event maps", ["Final Stage", "Pop Drop Stadium"]]], sides: ["Point Break", "Power Shift", "Team Deathmatch", "Blast Off", "Heavy Hitters"] };
         case "place_old_video": { const v = mockOld.videos.find((x) => x.id === args.id); v.bucket = args.to; v.moved = !v.moved; v.found.forEach((f) => (f.is_match = args.to === "match")); return structuredClone(mockOld); }
         case "say_old_match": {
           const f = mockOld.videos.flatMap((v) => v.found).find((x) => x.id === args.id), s = f.summary; Object.assign(s.video.said, args.said);

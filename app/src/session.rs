@@ -1110,6 +1110,13 @@ impl SessionManager {
                     }
                 }
             },
+            // Only for the game it follows.
+            Signal::ModeAgain { name, .. } => {
+                if let Some(s) = self.session.as_mut().filter(|s| s.mode.is_none() && !s.private) {
+                    log::info!("mode: {name} (play again)");
+                    s.mode = Some(name.clone());
+                }
+            }
             Signal::Elim { t, victim, source, confidence } => {
                 let i = self.match_for_event(*t, &mut out);
                 self.session.as_mut().unwrap().push_event(i, *t, EventKind::Elim, victim.clone(), *source, *confidence);

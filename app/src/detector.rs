@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use crate::hud::{HudProfile, any_match};
-use crate::text::{best_name_match, name_similarity, norm_alnum, parse_cell, parse_int, same_team_colour};
+use crate::text::{best_name_match, levenshtein, name_similarity, norm_alnum, parse_cell, parse_int, same_team_colour};
 use crate::types::{EndKind, Observation, OcrLine, OcrWord, ScoreRow, Signal, Source};
 use crate::weapon::{Cut, IconRead, Votes};
 
@@ -133,6 +133,8 @@ pub struct Detector {
     last_mode: (String, i64),
     /// Scoreboard heading read last (an unconfirmed one), and the one last sent.
     heading_cand: (String, i64),
+    /// The button to play again was read last.
+    last_again: i64,
     last_heading: (String, i64),
     /// When a private-match screen was last read.
     last_private: i64,
@@ -203,6 +205,7 @@ impl Detector {
             last_menu_rs: (0, i64::MIN / 2),
             last_mode: (String::new(), i64::MIN / 2),
             heading_cand: (String::new(), i64::MIN / 2),
+            last_again: i64::MIN / 2,
             last_heading: (String::new(), i64::MIN / 2),
             last_private: i64::MIN / 2,
             last_map: (String::new(), i64::MIN / 2),
@@ -970,7 +973,7 @@ impl Detector {
     /// of modes keeps up with. Two agreeing reads name it.
     fn detect_heading_mode(&mut self, t: i64, lines: &[OcrLine], out: &mut Vec<Signal>) {
         let Some(text) = lines.iter().find_map(|l| self.heading_text(l)) else { return };
-        let name = match known_mode(&text) {
+        let name = match heading_mode(&text) {
             // Tournaments and private matches have their own handling.
             Some((n, tournament)) if tournament || n == crate::session::PRIVATE_MATCH => return,
             Some((n, _)) => n.to_string(),
@@ -996,7 +999,7 @@ impl Detector {
         }
         let u = l.text.trim();
         let letters = u.chars().filter(|c| c.is_ascii_alphabetic()).count();
-        if !(4..=24).contains(&u.len()) || letters < 4 || !u.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ') && known_mode(u).is_none() {
+        if !(4..=24).contains(&u.len()) || letters < 4 || !u.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ') && heading_mode(u).is_none() {
             return None;
         }
         const TITLES: [&str; 8] = ["SCOREBOARD", "SETTINGS", "MATCHSUMMARY", "CONTRACTS", "LOADOUT", "CAREER", "SPECTATING", "RESULTS"];
@@ -1025,6 +1028,12 @@ impl Detector {
                     }
                     self.last_round = (label, t);
                     break;
+                }
+            }
+            if let Some((name, false)) = again_mode(&l.text) {
+                if name != crate::session::PRIVATE_MATCH && t - self.last_again >= 60_000 {
+                    self.last_again = t;
+                    out.push(Signal::ModeAgain { t, name: name.into() });
                 }
             }
             // Mode names also appear in progress/button text on summary screens
@@ -2158,11 +2167,11 @@ fn rest_is_header(rest: &str, line: &str) -> bool {
 
 fn detect_map(maps: &[String], lines: &[OcrLine]) -> Option<String> {
     let known = |s: &str, min: f32| -> Option<String> {
-        maps.iter()
-            .map(|m| (m, name_similarity(&fold_map(s), &fold_map(m))))
-            .filter(|(_, sim)| *sim >= min)
-            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
-            .map(|(m, _)| m.clone())
+        let mut like: Vec<(&String, f32)> = maps.iter().map(|m| (m, name_similarity(&fold_map(s), &fold_map(m)))).filter(|(_, sim)| *sim >= min).collect();
+        like.sort_by(|a, b| b.1.total_cmp(&a.1));
+        // "STADIUM" on its own is the end of several.
+        let one = like.len() < 2 || like[0].1 - like[1].1 > 0.02;
+        like.first().filter(|_| one).map(|(m, _)| m.to_string())
     };
     for l in lines {
         let u = l.text.trim();
@@ -2265,6 +2274,34 @@ fn mode_key(s: &str) -> String {
 fn known_mode(s: &str) -> Option<(&'static str, bool)> {
     let k = mode_key(s);
     crate::modes::MODES.iter().find(|m| mode_key(m.read) == k).map(|m| (m.name, m.tournament))
+}
+
+/// The mode a scoreboard's heading names, when its slanted letters or the logo
+/// in front of it weren't read right ("A HfAVVHITTfR", "AFBU5TOFF!").
+fn heading_mode(s: &str) -> Option<(&'static str, bool)> {
+    if let Some(m) = known_mode(s) {
+        return Some(m);
+    }
+    let key = |s: &str| fold_ef(&mode_key(s).to_uppercase());
+    let read = key(s);
+    // Only Blast Off! has one, which is worth a few letters.
+    let shout = s.trim_end().ends_with('!');
+    let min = if shout { 0.6 } else { 0.8 };
+    let like = |m: &crate::modes::Mode| {
+        let k = key(m.read);
+        let sim = |r: &str| 1.0 - levenshtein(r, &k) as f32 / r.chars().count().max(k.chars().count()).max(1) as f32;
+        read.strip_prefix('A').map_or(0.0f32, sim).max(sim(&read))
+    };
+    let mut all: Vec<_> = crate::modes::MODES.iter().filter(|m| !shout || m.name == "Blast Off").map(|m| (m, like(m))).filter(|x| x.1 >= min).collect();
+    all.sort_by(|a, b| b.1.total_cmp(&a.1));
+    all.first().map(|(m, _)| (m.name, m.tournament))
+}
+
+/// The mode on the button after a match, "PLAY AGAIN - BLAST OFF!": the one
+/// that was just played.
+fn again_mode(s: &str) -> Option<(&'static str, bool)> {
+    let i = s.find("PLAY AGAIN")?;
+    heading_mode(s[i + "PLAY AGAIN".len()..].trim_start_matches(|c: char| !c.is_alphanumeric()))
 }
 
 /// Mode names with OCR spacing normalised ("QUICKCASH" -> "Quick Cash").
@@ -3206,6 +3243,32 @@ mod tests {
         let mut d = det();
         d.feed(&obs(1_000, "full", headed_board(&["TEAM", "DEATHMATCH"])));
         assert_eq!(headings_in(&d.feed(&obs(2_000, "full", headed_board(&["TEAMDEATHMATCH"])))), vec!["Team Deathmatch"]);
+    }
+
+    /// Read from videos: Heavy Hitters (2025-05-23), Blast Off! (2025-07-12).
+    #[test]
+    fn a_misread_heading_still_names_its_mode() {
+        for (read, want) in [("A HfAVVHITTfR", "Heavy Hitters"), ("A HfAVVHITTfRS", "Heavy Hitters"), ("HEAVY HITTERS", "Heavy Hitters"), ("AFBU5TOFF!", "Blast Off"), ("BLAST OFF!", "Blast Off")] {
+            assert_eq!(heading_mode(read).map(|m| m.0), Some(want), "{read}");
+        }
+        for read in ["JINGLE BELLS", "SOMETHING NEW", "ELIMINATED", "A Hfwvwrrns", "YOU DID IT!"] {
+            assert_eq!(heading_mode(read), None, "{read}");
+        }
+        assert_eq!(again_mode("PLAY AGAIN - BLAST OFF!"), Some(("Blast Off", false)));
+        assert_eq!((again_mode("PLAY AGAIN"), again_mode("BLAST OFF!")), (None, None));
+    }
+
+    #[test]
+    fn half_a_name_is_no_map() {
+        let maps = crate::hud::HudProfile::default_profile().def.rules.maps;
+        let top = |s: &str| detect_map(&maps, &[line(vec![w(s, 0.85, 0.03, 0.1)])]);
+        assert_eq!(top("STADIUM"), None);
+        for s in ["POP DROP STADIUM", "NOPDROPSTADIUM", "POPDR STADIUM"] {
+            assert_eq!(top(s).as_deref(), Some("Pop Drop Stadium"), "{s}");
+        }
+        assert_eq!(top("BERNAL 2024").as_deref(), Some("Bernal"));
+        assert_eq!(top("LAS VEGAS").as_deref(), Some("Las Vegas"));
+        assert_eq!(top("LAS VEGAS STADIUM").as_deref(), Some("Las Vegas Stadium"));
     }
 
     /// No heading without a scoreboard, and none from titles, round banners
