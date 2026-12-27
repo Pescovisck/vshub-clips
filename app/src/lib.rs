@@ -43,6 +43,7 @@ pub mod browser;
 pub mod calibrate;
 pub mod capture;
 pub mod check;
+pub mod cleanup;
 pub mod clip;
 pub mod clipboard;
 pub mod clips;

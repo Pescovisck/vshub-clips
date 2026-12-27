@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use finals_core::engine::{self, Command, EngineEvent, EngineHandle, Status};
+use finals_core::cleanup::Room;
 use finals_core::confirm::{self, Answered, Question, Reply};
 use finals_core::export::Part;
 use finals_core::import::{self, Library};
@@ -171,6 +173,8 @@ struct SessionView {
     session: Session,
     chunks: Vec<ChunkView>,
     live: bool,
+    /// Its footage is never cleared.
+    kept: bool,
     /// The best moments, best first.
     moments: Vec<SavedMoment>,
     /// What went wrong in each match, the worst first.
@@ -202,7 +206,8 @@ fn session_view(store: &Store, s: Session, live_id: Option<&str>) -> SessionView
     let known = taught::current();
     let (skipped, questions) = if live { Default::default() } else { confirm::questions(&s, &known, true).into_iter().partition(|q| s.skipped.contains(&q.id)) };
     let answered = if live { Vec::new() } else { confirm::answered(&s) };
-    SessionView { session: s, chunks, live, moments, costs, questions, skipped, answered }
+    let kept = store.kept().is_ok_and(|k| k.contains(&s.id));
+    SessionView { session: s, chunks, live, kept, moments, costs, questions, skipped, answered }
 }
 
 fn live_id(state: &AppState) -> Option<String> {
@@ -815,6 +820,61 @@ fn delete_session(state: State<AppState>, id: String) -> Result<(), String> {
         return Err("That match is in one of your own videos, which this app doesn't delete.".into());
     }
     state.store()?.delete_session(&id).map_err(|e| e.to_string())
+}
+
+/// Keeps a match's footage from being cleared, or lets it go again.
+#[tauri::command(async)]
+fn keep_match(state: State<AppState>, id: String, on: bool) -> Result<(), String> {
+    if !engine::records() {
+        return Err("Finals Replay is running and looks after the recordings, and it can't keep matches.".into());
+    }
+    if import::is_old(&id) {
+        return Err("That match is in one of your own videos, which this app never deletes.".into());
+    }
+    let store = state.store()?;
+    if on && !store.session_path(&id).exists() {
+        return Err("That match is gone.".into());
+    }
+    store.set_kept(&id, on).map_err(|e| format!("{e:#}"))
+}
+
+/// What clearing matches older than this many days would delete now.
+#[tauri::command(async)]
+fn old_footage(state: State<AppState>, days: u32) -> Result<Room, String> {
+    state.store()?.old_footage(days, now_ms(), live_id(&state).as_deref()).map_err(|e| format!("{e:#}"))
+}
+
+/// Clears the footage of old matches, when that's chosen: soon after the app
+/// starts or the choice changes, and every hour. Never during a match or while
+/// a video is being saved from footage.
+fn clear_old_footage(app: AppHandle) {
+    use std::time::{Duration, Instant};
+    std::thread::spawn(move || {
+        // The recorder looks after the reports first when it starts.
+        std::thread::sleep(Duration::from_secs(60));
+        let mut done: Option<(u32, PathBuf, Instant)> = None;
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let st = app.state::<AppState>();
+            let (days, dir) = {
+                let s = st.settings.lock();
+                (s.clear_after_days, s.recordings_dir.clone())
+            };
+            let fresh = done.as_ref().is_some_and(|(n, d, at)| *n == days && *d == dir && at.elapsed() < Duration::from_secs(3600));
+            if days == 0 || fresh || live_id(&st).is_some() || st.exporting.lock().is_some() || st.updating.load(Ordering::Relaxed) {
+                continue;
+            }
+            match st.store().and_then(|s| s.clear_old(days, now_ms(), None).map_err(|e| format!("{e:#}"))) {
+                Ok(ids) if !ids.is_empty() => {
+                    log::info!("cleanup: removed footage of {} matches older than {days} days", ids.len());
+                    let _ = app.emit("footage-cleared", ids);
+                }
+                Ok(_) => {}
+                Err(e) => log::warn!("cleanup: {e}"),
+            }
+            done = Some((days, dir, Instant::now()));
+        }
+    });
 }
 
 /// A report to edit. While Finals Replay is still writing it, an edit would be
@@ -1847,6 +1907,7 @@ fn main() {
             finals_core::share::clear_old(&finals_core::share::folder());
             if engine::records() {
                 read_old_recordings(handle.clone());
+                clear_old_footage(handle.clone());
             }
             listen_for_show(handle.clone());
             if updates_on(&handle) {
@@ -1934,6 +1995,8 @@ fn main() {
             get_settings,
             av1_support,
             save_settings,
+            keep_match,
+            old_footage,
             list_mics,
             mic_test_start,
             mic_test_stop,

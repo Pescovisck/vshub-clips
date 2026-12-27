@@ -5,6 +5,16 @@ from Finals Replay 0.5.0. Every build that's handed out has its own number: the
 middle one goes up for new features, the last one for fixes and small changes,
 and 1.0.0 is the first public release.
 
+## Unreleased
+
+- Settings > Storage: let the app delete the videos of matches older than 7 to 180 days. It's off unless you
+  turn it on, and tells you first how many matches lose their video. Results and stats stay, and so do saved
+  clips, reels and videos you imported.
+- Keep a match with the pin in Matches, or "Keep video" on its page: its video isn't deleted to free up space,
+  by age or by the storage limit.
+- When the oldest match lost its video to the storage limit, the next one could lose its first minutes. Not
+  anymore.
+
 ## 0.19.2 (2026-12-27)
 
 - The contracts next to the scoreboard no longer decide a match's mode. A Heavy Hitters clip came out as
