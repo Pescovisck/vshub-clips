@@ -95,9 +95,11 @@ async function makeStill(v, src) {
   const to = Math.min(+src.slice(at + 3), v.duration || 0), wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
   // The video says it's there a moment before its picture is, and then draws
   // black. In a hidden window it never tells, so not for long.
-  const shown = new Promise((ok) => { const look = (_, f) => (Math.abs(f.mediaTime - to) < 0.5 ? ok() : v.requestVideoFrameCallback(look)); v.requestVideoFrameCallback(look); });
+  let asked;
+  const shown = new Promise((ok) => { const ask = () => (asked = v.requestVideoFrameCallback((_, f) => (Math.abs(f.mediaTime - to) < 0.5 ? ok() : ask()))); ask(); });
   const there = done("seeked"); v.currentTime = to; await there;
   await Promise.race([shown, wait(1000)]);
+  v.cancelVideoFrameCallback(asked);
   const c = document.createElement("canvas"), k = Math.min(1, 640 / Math.min(v.videoWidth, v.videoHeight * 16 / 9));
   c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
   for (let n = 0; ; n++) {
