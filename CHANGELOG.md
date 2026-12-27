@@ -15,6 +15,9 @@ is under the version that was published after them.
 - With captions on and your microphone in the recording, new matches also keep your voice by itself, so the game's
   commentators don't end up in your captions. It goes when the match's video goes. For older clips all of the
   sound is used, so there you may have to take out lines that aren't yours.
+
+## 0.23.1 (2026-12-27)
+
 - Slow motion and zoom in reels: turn on either or both, and the last elim of every clip is slowed down, or the
   picture moves in on your crosshair. The game's sound slows down along with it, and your music plays on. The
   button on a clip in the reel turns it off for that one. Both are off unless you turn them on.
