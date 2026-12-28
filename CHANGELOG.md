@@ -6,7 +6,7 @@ one for fixes and small changes. Every build has its own number, also the ones
 only made for testing, so some numbers are skipped here: what was new in those
 is under the version that was published after them.
 
-## 0.24.0 (2026-12-27)
+## 0.24.1 (2026-12-27)
 
 - Captions in reels: what you say is written on the video, in step with slow motion too. Turn them on in the reel's
   Clips step, then use Check the words to fix, take out or add lines before you create the video. It works in 20

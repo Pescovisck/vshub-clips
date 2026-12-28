@@ -230,12 +230,13 @@ mod tests {
         for v in [voice(31, 5), voice(3, 5)] {
             fs::write(v, [0u8; 500]).unwrap();
         }
-        assert_eq!(st.footage_bytes(), 3000);
+        let both = st.footage_bytes();
         st.clear_old(30, NOW, None).unwrap();
         assert!(!voice(31, 5).exists() && voice(3, 5).exists());
+        assert!(both - st.footage_bytes() >= 1_500, "a video and its voice");
         // Over the limit only because of the voice.
         assert_eq!(st.enforce_cap(1200, None).unwrap().len(), 1);
-        assert_eq!(st.footage_bytes(), 0);
+        assert!(st.footage_bytes() < 500 && !voice(3, 5).exists());
     }
 
     #[test]

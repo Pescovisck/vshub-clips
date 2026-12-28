@@ -1545,27 +1545,27 @@ mod tests {
         let captions = [vec![line(500, 1_000, 0), line(3_000, 3_500, 1)], vec![line(0, 900, 1), line(2_500, 2_900, 1)]];
         let scene = Scene::plain(640, 360);
         let shots = [(part(1, 0, Some(4_000)), &scene), (part(2, 1_000, Some(4_000)), &scene)];
-        let red = |path: &Path, ms: i64| {
+        let shown = |path: &Path, ms: i64| {
             let f = frame(path, ms);
             let o = ((f.height * 4 / 5 * f.width + f.width / 2) * 4) as usize;
             match f.bgra[o..o + 3] {
                 [b, g, r] if r > 200 && g < 60 && b < 60 => 'r',
-                [b, g, r] if b > 200 && g < 60 && r < 60 => 'b',
+                [b, g, r] if g > 200 && b < 60 && r < 60 => 'g',
                 _ => '-',
             }
         };
         let out = temp("captions");
-        let pictures = [block([0, 0, 255, 255]), block([255, 0, 0, 255])];
+        let pictures = [block([0, 0, 255, 255]), block([0, 255, 0, 255])];
         make(false, &shots, &[], &[], &captions, &pictures, None, None, &out, &mut |_| {}, &|| false).unwrap();
-        let seen: String = [200, 700, 1_200, 3_200, 3_700, 4_100, 5_300, 5_700, 6_000].iter().map(|t| red(&out, *t)).collect();
-        assert_eq!(seen, "-r-b---b-");
+        let seen: String = [200, 700, 1_200, 3_200, 3_700, 4_100, 5_300, 5_700, 6_000].iter().map(|t| shown(&out, *t)).collect();
+        assert_eq!(seen, "-r-g---g-");
         // Slower around 2.8 s: what's said after it comes later, by as much.
         let slow = Accent { at: 2_800 * TICKS_PER_MS, slow: true, zoom: false };
         make(false, &shots[..1], &[], &[slow], &captions, &pictures, None, None, &out, &mut |_| {}, &|| false).unwrap();
         let when = |ms: i64| slow.length(0, ms * TICKS_PER_MS) / TICKS_PER_MS;
         assert!(when(3_000) > 4_000);
-        let seen: String = [700, 3_200, when(3_000) - 100, when(3_000) + 100, when(3_500) - 100, when(3_500) + 100].iter().map(|t| red(&out, *t)).collect();
-        assert_eq!(seen, "r--bb-");
+        let seen: String = [700, 3_200, when(3_000) - 100, when(3_000) + 100, when(3_500) - 100, when(3_500) + 100].iter().map(|t| shown(&out, *t)).collect();
+        assert_eq!(seen, "r--gg-");
         let _ = std::fs::remove_file(&out);
         assert!(render(&shots[..1], &[], &[], &[vec![line(0, 1, 2)]], &pictures, None, &out, &mut |_| {}, &|| false).is_err(), "no such picture");
     }

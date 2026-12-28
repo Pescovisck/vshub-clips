@@ -161,9 +161,9 @@ window and plain HTML and JavaScript in `ui`. It doesn't use Python, Node or ffm
 
 ### Building
 
-You need Rust, the Visual Studio C++ Build Tools with their CMake, and
-[LLVM](https://releases.llvm.org) (for its `libclang.dll`; set `LIBCLANG_PATH` to its
-folder if it isn't found), on Windows. Run cargo in `app`, which has its settings.
+You need Windows, Rust, the Visual Studio C++ Build Tools, CMake on your `PATH` (those
+tools come with one) and [LLVM](https://releases.llvm.org), for its `libclang.dll`. Set
+`LIBCLANG_PATH` to its folder if it isn't found. Run cargo in `app`, which has its settings.
 
 ```powershell
 cd app

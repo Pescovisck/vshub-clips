@@ -46,6 +46,8 @@ const PAUSE: i64 = 600;
 /// shows for this long at least.
 const LINGER: i64 = 400;
 const LEAST: i64 = 900;
+/// It may come this much early or late for that.
+const GIVE: i64 = 500;
 /// Nobody holds a word for longer than this: the rest is a pause the model
 /// didn't tell apart.
 const LONGEST_WORD: i64 = 1_500;
@@ -63,15 +65,35 @@ pub fn lines(words: &[Word]) -> Vec<Line> {
                 l.text = joined(l);
                 l.to = to.max(l.to);
             }
-            None => out.push(Line { from: w.from, to, text: w.text.trim_start().to_string() }),
+            None => out.push(Line { from: w.from, to, text: w.text.clone() }),
         }
         ended = w.text.trim_end().ends_with(['.', '!', '?', '…', '。', '！', '？']);
     }
+    // Too short to read before the next one comes: together, if they fit.
+    out.dedup_by(|next, l| {
+        let both = format!("{}{}", l.text, next.text);
+        let join = next.from - l.from < LEAST && next.from - l.to < PAUSE && both.trim().chars().count() <= MOST;
+        if join {
+            l.text = both;
+            l.to = next.to.max(l.to);
+        }
+        join
+    });
+    // Otherwise it comes a little early, or the next one a little late.
+    let mut free = 0;
     for i in 0..out.len() {
         let next = out.get(i + 1).map_or(i64::MAX, |l| l.from);
         let l = &mut out[i];
         l.text = l.text.trim().to_string();
+        if next - l.from < LEAST {
+            l.from = (next - LEAST).max(l.from - GIVE).max(free).min(l.from);
+        }
+        let next = next.max((l.from + LEAST).min(next.saturating_add(GIVE)));
         l.to = (l.to + LINGER).max(l.from + LEAST).min(next).max(l.from + 1);
+        free = l.to;
+        if let Some(n) = out.get_mut(i + 1) {
+            n.from = next;
+        }
     }
     out
 }
@@ -86,12 +108,25 @@ mod tests {
 
     #[test]
     fn lines_break_at_sentences_and_pauses() {
-        let l = lines(&say(&[(0, 300, " Push"), (300, 600, " left."), (700, 900, " Two"), (900, 1_200, " down"), (3_000, 3_400, " nice")]));
+        let l = lines(&say(&[(0, 300, " Push"), (300, 600, " left."), (1_000, 1_200, " Two"), (1_200, 1_500, " down"), (3_000, 3_400, " nice")]));
         assert_eq!(l.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Push left.", "Two down", "nice"]);
         // One gives way to the next, and doesn't stay on through a pause.
-        assert_eq!((l[0].to, l[1].from, l[1].to), (700, 700, 1_600));
+        assert_eq!((l[0].to, l[1].from, l[1].to), (1_000, 1_000, 1_900));
         // A short one can still be read.
         assert_eq!((l[2].from, l[2].to), (3_000, 3_900));
+    }
+
+    #[test]
+    fn every_line_can_be_read() {
+        // Short ones that fit go together.
+        let l = lines(&say(&[(0, 400, " Nice."), (500, 900, " Got him.")]));
+        assert_eq!(l, [Line { from: 0, to: 1_300, text: "Nice. Got him.".into() }]);
+        // This one has no time of its own, and doesn't fit with the next.
+        let l = lines(&say(&[(0, 500, " Hey there."), (2_000, 2_000, " Behind the big building."), (2_000, 4_000, " They are all coming.")]));
+        assert_eq!((l[1].from, l[1].to, l[2].from), (1_500, 2_400, 2_400));
+        // Not even when they come one right after the other.
+        let words: Vec<Word> = (0..8).map(|i| Word { from: 5_000 + i * 700, to: 5_600 + i * 700, text: " Everybody on the point now.".into() }).collect();
+        assert!(lines(&words).iter().all(|l| l.to - l.from >= 500));
     }
 
     #[test]
