@@ -470,7 +470,8 @@ impl Engine {
             self.shared.want_record.store(want, Ordering::Relaxed);
             let hears = want && self.manager.session.is_some();
             self.ears.listen(hears && self.settings.listens());
-            self.ears.keep((hears && self.settings.keeps_voice()).then(|| self.store.root.clone()));
+            let keep = |on: bool| (hears && on).then(|| self.store.root.clone());
+            self.ears.keep(crate::ears::Keep { own: keep(self.settings.keeps_voice()), friends: keep(self.settings.keeps_friends()) });
             self.take_reactions();
             self.overhead_tick(now);
 

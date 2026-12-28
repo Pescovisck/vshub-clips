@@ -90,6 +90,14 @@ fn runtime(dll: &Path) -> Result<()> {
     DONE.get_or_init(|| ort::init_from(dll).map(|b| { b.commit(); }).map_err(|e| e.to_string())).clone().map_err(|e| anyhow!("ONNX Runtime: {e}"))
 }
 
+/// A model on the processor, with ONNX Runtime from `dir`, where `fetch` put it.
+pub fn on_the_processor(dir: &Path, model: &Path) -> Result<Session> {
+    // Windows has an older DirectML of its own, which would be taken instead.
+    let _ = ort::util::preload_dylib(dir.join("DirectML.dll"));
+    runtime(&dir.join("onnxruntime.dll"))?;
+    session(model, None, &[])
+}
+
 /// The model for one size: `sizes` are the numbers it leaves open.
 fn session(path: &Path, card: Option<i32>, sizes: &[usize]) -> Result<Session> {
     let e = |e: String| anyhow!("{}: {e}", path.display());
@@ -268,6 +276,14 @@ const PARTS: [Part; 2] = [
     Part { name: "DirectML.dll", from: RUNTIME, at: 42_715, long: 9_332_752, size: 18_527_776, sha256: "b73972115320e906a49602f2027a3266622881b0d325ba685e0f165a9482a8d7" },
     Part { name: "onnxruntime.dll", from: RUNTIME, at: 9_377_518, long: 6_706_812, size: 21_111_832, sha256: "302c69f9779d63ef4ab90316e59444c4acbaca7fe3455020d79d10bcfcb00715" },
 ];
+
+/// How much `fetch` downloads.
+pub const DOWNLOAD: u64 = PARTS[0].long + PARTS[1].long;
+
+/// Is it all here?
+pub fn fetched(dir: &Path) -> bool {
+    PARTS.iter().all(|p| std::fs::metadata(dir.join(p.name)).is_ok_and(|m| m.len() == p.size))
+}
 
 /// Downloads what's missing in `dir`, about 16 MB in all, once. Every file has
 /// to be exactly the one this was made with.

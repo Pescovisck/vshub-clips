@@ -104,6 +104,8 @@ pub struct Settings {
     /// Keep that microphone apart from the game as well, so that captions are
     /// of the player's own words (see `ownvoice`).
     pub captions: bool,
+    /// Keep what friends say on Discord as well, for captions. Only with those.
+    pub captions_friends: bool,
     pub recordings_dir: PathBuf,
     /// Footage of the oldest games is deleted beyond this (stats are kept).
     pub storage_cap_gb: f32,
@@ -181,6 +183,11 @@ impl Settings {
         self.captions && self.mic_choice().is_some()
     }
 
+    /// Whether to keep what's said on Discord, for captions.
+    pub fn keeps_friends(&self) -> bool {
+        self.captions && self.captions_friends && self.record_audio
+    }
+
     /// Whether a game of this mode is recorded. An unknown mode is (the mode
     /// is often only read partway through; footage is kept until then).
     /// Private matches (scrims) go by "Private Match" whatever their ruleset,
@@ -218,6 +225,7 @@ impl Default for Settings {
             mic_volume: 100,
             voice_highlights: true,
             captions: false,
+            captions_friends: false,
             recordings_dir: videos.join("Finals Replay"),
             storage_cap_gb: 40.0,
             clear_after_days: 0,
@@ -374,7 +382,8 @@ mod tests {
         assert!(!round.setup_done && round.start_with_windows);
         assert!(fresh.check_updates && old.check_updates);
         assert!(!fresh.reel_of_night && !old.reel_of_night, "off until it's turned on");
-        assert!(!fresh.captions && !old.captions, "nothing is kept or downloaded until it's turned on");
+        assert!(!fresh.captions && !old.captions && !fresh.captions_friends && !old.captions_friends, "nothing is kept or downloaded until it's turned on");
+        assert!(!Settings { captions_friends: true, ..Settings::default() }.keeps_friends() && Settings { captions: true, captions_friends: true, ..Settings::default() }.keeps_friends());
         let on = Settings { captions: true, record_mic: true, ..Settings::default() };
         assert!(on.keeps_voice() && !Settings { record_mic: false, ..on.clone() }.keeps_voice() && !Settings { record_audio: false, ..on }.keeps_voice());
     }

@@ -527,9 +527,9 @@ impl Card {
         }
     }
 
-    /// The caption that shows with the footage at `t`, over what is drawn.
+    /// The captions that show with the footage at `t`, over what is drawn.
     unsafe fn say(&self, all: &[Caption], t: i64) {
-        if let Some(c) = captions::at(all, t) {
+        for c in captions::at(all, t) {
             unsafe {
                 self.piece(&self.pictures[c.index], &Rect::FULL, &c.place, 1.0, 0.0);
                 self.ctx.PSSetShaderResources(0, Some(&[None]));

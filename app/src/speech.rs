@@ -48,18 +48,20 @@ pub fn remove(dir: &Path) {
 
 /// Downloads the model, once. `progress` gets 0..1.
 pub fn fetch(dir: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
-    if ready(dir) {
-        return Ok(());
-    }
-    std::fs::create_dir_all(dir)?;
+    if ready(dir) { Ok(()) } else { download(FROM, &file(dir), SIZE, SHA256, progress, cancel) }
+}
+
+/// Downloads a file that has to be exactly this one.
+pub fn download(from: &str, to: &Path, size: u64, sha256: &str, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
+    std::fs::create_dir_all(to.parent().context("no folder")?)?;
     let _ = rustls::crypto::ring::default_provider().install_default();
     let web = reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(20)).timeout(Duration::from_secs(3_600)).build()?;
-    let half = file(dir).with_extension("part");
-    let res = web.get(FROM).send().and_then(|r| r.error_for_status()).context("The download didn't start. Check your connection and try again.").and_then(|r| {
+    let half = to.with_extension("part");
+    let res = web.get(from).send().and_then(|r| r.error_for_status()).context("The download didn't start. Check your connection and try again.").and_then(|r| {
         let mut out = std::fs::File::create(&half).context("There's no room to save it.")?;
-        take(r, &mut out, SIZE, SHA256, progress, cancel)
+        take(r, &mut out, size, sha256, progress, cancel)
     });
-    let res = res.and_then(|()| std::fs::rename(&half, file(dir)).context("It couldn't be saved."));
+    let res = res.and_then(|()| std::fs::rename(&half, to).context("It couldn't be saved."));
     if res.is_err() {
         let _ = std::fs::remove_file(&half);
     }
@@ -116,9 +118,46 @@ fn able() -> bool {
 const NOTHING: f32 = 0.6;
 const SURE: f32 = 0.5;
 
+/// Silence between two stretches of talk, and before the first.
+const GAP: usize = RATE * 3 / 5;
+/// Kept around a stretch, for its first and last sounds.
+const ROOM: usize = RATE / 10;
+
+/// Where a stretch of the sound went: from there, to there, how long.
+type Place = (usize, usize, usize);
+
+/// Only the talk, with short silences between: the model goes through a long
+/// silence as slowly as through words, and makes some up for it.
+fn pack(sound: &[f32], talk: &[(usize, usize)]) -> (Vec<f32>, Vec<Place>) {
+    let (mut out, mut places) = (vec![0f32; GAP / 2], Vec::new());
+    let mut last = 0;
+    for (a, b) in talk {
+        let (from, to) = (a.saturating_sub(ROOM).max(last), (b + ROOM).min(sound.len()));
+        if from < to {
+            places.push((from, out.len(), to - from));
+            out.extend(&sound[from..to]);
+            out.resize(out.len() + GAP, 0.0);
+            last = to;
+        }
+    }
+    out.resize(out.len().max(RATE * 3 / 2), 0.0);
+    (out, places)
+}
+
+/// Puts a word back where it was said. None if it was heard in a silence.
+fn unpack(w: Word, places: &[Place]) -> Option<Word> {
+    let ms = |n: usize| (n * 1000 / RATE) as i64;
+    // Times are a little off. The silence after a stretch still belongs to it.
+    let p = places.iter().rev().find(|p| ms(p.1) <= w.from + 80).or(places.first())?;
+    if w.from > ms(p.1 + p.2 + GAP) || w.to < ms(p.1) - ms(GAP / 2) {
+        return None;
+    }
+    let back = |t: i64| t.clamp(ms(p.1), ms(p.1 + p.2)) - ms(p.1) + ms(p.0);
+    Some(Word { from: back(w.from), to: back(w.to), text: w.text })
+}
+
 /// Hears `sound` (at `RATE`). `talk` are the stretches with somebody talking, in
-/// samples: the model makes words up for the rest, so the rest is silenced, and
-/// what it hears there is left out. `language` is a code, or None to find out.
+/// samples: the model makes words up for the rest, so that's left out. `language` is a code, or None to find out.
 pub fn hear(model: &Path, sound: &[f32], talk: &[(usize, usize)], language: Option<&str>, threads: usize, cancel: &'static AtomicBool) -> Result<Said> {
     if talk.is_empty() {
         return Ok(Said::default());
@@ -127,10 +166,7 @@ pub fn hear(model: &Path, sound: &[f32], talk: &[(usize, usize)], language: Opti
         bail!("This PC's processor is too old for captions.");
     }
     whisper_rs::install_logging_hooks();
-    let mut quiet = vec![0f32; sound.len().max(RATE * 3 / 2)];
-    for (a, b) in talk {
-        quiet[*a..*b].copy_from_slice(&sound[*a..*b]);
-    }
+    let (packed, places) = pack(sound, talk);
     let open = WhisperContextParameters {
         dtw_parameters: DtwParameters { mode: DtwMode::ModelPreset { model_preset: DtwModelPreset::Small }, ..Default::default() },
         ..Default::default()
@@ -155,7 +191,7 @@ pub fn hear(model: &Path, sound: &[f32], talk: &[(usize, usize)], language: Opti
         p.set_abort_callback(Some(stop));
         p.set_abort_callback_user_data(cancel as *const AtomicBool as *mut _);
     }
-    let done = state.full(p, &quiet);
+    let done = state.full(p, &packed);
     if cancel.load(Ordering::Relaxed) {
         bail!(CANCELLED);
     }
@@ -177,8 +213,7 @@ pub fn hear(model: &Path, sound: &[f32], talk: &[(usize, usize)], language: Opti
         }
         words.extend(join(&tokens, s.end_timestamp() * 10));
     }
-    let heard = |w: &Word| talk.iter().any(|(a, b)| w.to > (*a * 1000 / RATE) as i64 && w.from < (*b * 1000 / RATE) as i64);
-    words.retain(heard);
+    let words: Vec<Word> = words.into_iter().filter_map(|w| unpack(w, &places)).collect();
     let language = (!words.is_empty()).then(|| whisper_rs::get_lang_str(state.full_lang_id_from_state()).map(str::to_string)).flatten();
     Ok(Said { language, words })
 }
@@ -249,6 +284,23 @@ fn spaceless(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_come_back_where_they_were_said() {
+        let sound: Vec<f32> = (0..RATE * 60).map(|i| i as f32).collect();
+        let (s, p) = pack(&sound, &[(RATE * 10, RATE * 12), (RATE * 50, RATE * 51)]);
+        assert!(s.len() < RATE * 6);
+        // The first at 0.3 s, less the room before it; the second after the gap.
+        assert_eq!((p[0], p[1].1), ((158_400, 4_800, 35_200), 49_600));
+        let w = |from, to| unpack(Word { from, to, text: "x".into() }, &p).map(|w| (w.from, w.to));
+        assert_eq!(w(400, 900), Some((10_000, 10_500)));
+        assert_eq!(w(3_200, 3_300), Some((50_000, 50_100)));
+        // A little outside, and nowhere near.
+        assert_eq!(w(200, 300), Some((9_900, 9_900)));
+        assert_eq!(w(2_600, 3_150), Some((12_100, 12_100)));
+        assert_eq!(w(9_000, 9_500), None);
+        assert_eq!(pack(&sound, &[]).0.len(), RATE * 3 / 2);
+    }
 
     fn tokens(all: &[(&[u8], i64)]) -> Vec<Token> {
         all.iter().map(|(b, at)| Token { bytes: b.to_vec(), at: *at, end: *at + 150, sure: 0.9 }).collect()

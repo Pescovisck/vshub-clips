@@ -1,5 +1,6 @@
 //! The thread that listens to the microphone for reactions (see `voice`)
-//! while a game is recorded, and keeps it for captions (see `ownvoice`).
+//! while a game is recorded, and keeps it for captions, with what friends say
+//! on Discord if that's wanted (see `ownvoice` and `discord`).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,22 +12,30 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
 use parking_lot::Mutex;
 
 use crate::clock;
-use crate::ownvoice::Keeper;
+use crate::ownvoice::{Keeper, Whose};
 use crate::voice::{Listener, Model, Reaction};
 
 enum Sound {
     /// Microphone frames from this QPC time on.
     Mic(i64, Vec<[i16; 2]>),
+    /// Discord's, the same.
+    Friends(i64, Vec<[i16; 2]>),
     /// Settle what's going on, and say when done.
     Finish(Sender<()>),
+}
+
+/// The recordings folder to keep each voice in, while it's kept.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Keep {
+    pub own: Option<PathBuf>,
+    pub friends: Option<PathBuf>,
 }
 
 /// Where the microphone's thread sends what it captures.
 #[derive(Clone)]
 pub struct Ears {
     on: Arc<AtomicBool>,
-    /// The recordings folder to keep it in, while it's kept.
-    keep: Arc<Mutex<Option<PathBuf>>>,
+    keep: Arc<Mutex<Keep>>,
     tx: Sender<Sound>,
 }
 
@@ -38,27 +47,37 @@ impl Ears {
         // skipped rather than piled up.
         let (tx, rx) = bounded(2_000);
         let (out, reactions) = unbounded();
-        let (on, keep) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
+        let (on, keep) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Keep::default())));
         let (o, k) = (on.clone(), keep.clone());
         std::thread::Builder::new().name("voice".into()).spawn(move || run(&rx, &out, &o, &k)).expect("spawn voice thread");
-        (Self { on, keep, tx }, reactions)
+        let ears = Self { on, keep, tx };
+        crate::discord::spawn(ears.clone());
+        (ears, reactions)
     }
 
     pub fn listen(&self, on: bool) {
         self.on.store(on, Ordering::Relaxed);
     }
 
-    /// Keeps what it hears in this recordings folder, or stops.
-    pub fn keep(&self, root: Option<PathBuf>) {
-        let mut now = self.keep.lock();
-        if *now != root {
-            *now = root;
+    /// Keeps what it hears in these folders, or stops.
+    pub fn keep(&self, keep: Keep) {
+        *self.keep.lock() = keep;
+    }
+
+    pub fn wants_friends(&self) -> bool {
+        self.keep.lock().friends.is_some()
+    }
+
+    /// What Discord plays.
+    pub fn put_friends(&self, qpc: i64, frames: &[[i16; 2]]) {
+        if self.wants_friends() {
+            let _ = self.tx.try_send(Sound::Friends(qpc, frames.to_vec()));
         }
     }
 
     /// Microphone frames, before its volume setting.
     pub fn put(&self, qpc: i64, frames: &[[i16; 2]]) {
-        if self.on.load(Ordering::Relaxed) || self.keep.lock().is_some() {
+        if self.on.load(Ordering::Relaxed) || self.keep.lock().own.is_some() {
             let _ = self.tx.try_send(Sound::Mic(qpc, frames.to_vec()));
         }
     }
@@ -72,28 +91,47 @@ impl Ears {
     }
 }
 
-fn run(rx: &Receiver<Sound>, out: &Sender<Reaction>, on: &AtomicBool, keep: &Mutex<Option<PathBuf>>) {
+/// A voice being kept: where, until what it holds is written.
+struct Kept {
+    whose: Whose,
+    now: Option<(PathBuf, Keeper)>,
+}
+
+impl Kept {
+    fn new(whose: Whose) -> Self {
+        Self { whose, now: None }
+    }
+
+    fn put(&mut self, root: Option<PathBuf>, qpc: i64, frames: &[[i16; 2]]) {
+        if self.now.as_ref().map(|k| &k.0) != root.as_ref() {
+            self.finish();
+            self.now = root.map(|r| (r, Keeper::new(self.whose)));
+        }
+        if let Some((r, k)) = &mut self.now {
+            k.put(r, clock::qpc_to_epoch_ms(qpc), frames);
+        }
+    }
+
+    fn finish(&mut self) {
+        if let Some((r, mut k)) = self.now.take() {
+            k.finish(&r);
+        }
+    }
+}
+
+fn run(rx: &Receiver<Sound>, out: &Sender<Reaction>, on: &AtomicBool, keep: &Mutex<Keep>) {
     unsafe {
         use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
     }
     // Loaded with the first sound: most of the time there's no game.
     let mut listener = None;
-    // Where the voice is being kept, until what it holds is written.
-    let mut keeper: Option<(PathBuf, Keeper)> = None;
+    let (mut own, mut friends) = (Kept::new(Whose::Own), Kept::new(Whose::Friends));
     loop {
         let heard: Vec<Reaction> = match rx.recv_timeout(Duration::from_secs(2)) {
             Ok(Sound::Mic(qpc, frames)) => {
-                let root = keep.lock().clone();
-                if keeper.as_ref().map(|k| &k.0) != root.as_ref() {
-                    if let Some((r, mut k)) = keeper.take() {
-                        k.finish(&r);
-                    }
-                    keeper = root.map(|r| (r, Keeper::default()));
-                }
-                if let Some((r, k)) = &mut keeper {
-                    k.put(r, clock::qpc_to_epoch_ms(qpc), &frames);
-                }
+                let root = keep.lock().own.clone();
+                own.put(root, qpc, &frames);
                 if !on.load(Ordering::Relaxed) {
                     continue;
                 }
@@ -103,10 +141,14 @@ fn run(rx: &Receiver<Sound>, out: &Sender<Reaction>, on: &AtomicBool, keep: &Mut
                 });
                 l.put(clock::qpc_to_epoch_ms(qpc), &frames)
             }
+            Ok(Sound::Friends(qpc, frames)) => {
+                let root = keep.lock().friends.clone();
+                friends.put(root, qpc, &frames);
+                continue;
+            }
             Ok(Sound::Finish(done)) => {
-                if let Some((r, mut k)) = keeper.take() {
-                    k.finish(&r);
-                }
+                own.finish();
+                friends.finish();
                 let r = listener.as_mut().and_then(|l| l.finish());
                 if let Some(r) = r {
                     let _ = out.send(r);
@@ -116,9 +158,8 @@ fn run(rx: &Receiver<Sound>, out: &Sender<Reaction>, on: &AtomicBool, keep: &Mut
             }
             // Not listening any more, or the microphone is gone.
             Err(RecvTimeoutError::Timeout) => {
-                if let Some((r, mut k)) = keeper.take() {
-                    k.finish(&r);
-                }
+                own.finish();
+                friends.finish();
                 listener.as_mut().and_then(|l| l.finish()).into_iter().collect()
             }
             Err(RecvTimeoutError::Disconnected) => return,

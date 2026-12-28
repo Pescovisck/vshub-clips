@@ -16,7 +16,8 @@ use finals_core::crew::Level;
 use finals_core::leaderboard::{Leaderboard, Point};
 use finals_core::music::Track;
 use finals_core::netread::{self, NetReader};
-use finals_core::ownvoice;
+use finals_core::ownvoice::{self, Whose};
+use finals_core::who;
 use finals_core::scene::{Rect, Scene};
 use finals_core::session::{EventKind, EventStatus, Session};
 use finals_core::settings::{Settings, config_dir};
@@ -661,17 +662,27 @@ struct CaptionsStatus {
     /// How big the download is.
     bytes: u64,
     languages: &'static [&'static str],
+    /// What tells friends' voices apart.
+    friends_ready: bool,
+    friends_bytes: u64,
+}
+
+/// ONNX Runtime, shared with what reads videos on the graphics card.
+fn runtime_dir() -> PathBuf {
+    config_dir().join(netread::FOLDER)
 }
 
 #[tauri::command(async)]
 fn captions_status() -> CaptionsStatus {
-    CaptionsStatus { ready: speech::ready(&captions_dir()), bytes: speech::SIZE, languages: &speech::LANGUAGES }
+    let dir = captions_dir();
+    let runtime = if netread::fetched(&runtime_dir()) { 0 } else { netread::DOWNLOAD };
+    CaptionsStatus { ready: speech::ready(&dir), bytes: speech::SIZE, languages: &speech::LANGUAGES, friends_ready: who::ready(&dir) && runtime == 0, friends_bytes: who::SIZE + runtime }
 }
 
-/// Downloads what hears the words. How far it is arrives as "captions-model"
-/// events, 0 to 1.
+/// Downloads what hears the words, or (`friends`) what tells friends' voices
+/// apart. How far it is arrives as "captions-model" events, 0 to 1.
 #[tauri::command(async)]
-fn get_captions_model(app: AppHandle) -> Result<(), String> {
+fn get_captions_model(app: AppHandle, friends: Option<bool>) -> Result<(), String> {
     let Some(_one) = FETCHING.try_lock() else { return Err("It's being downloaded already.".into()) };
     STOP_MODEL.store(false, Ordering::Relaxed);
     let mut last = -1.0f32;
@@ -681,7 +692,13 @@ fn get_captions_model(app: AppHandle) -> Result<(), String> {
             let _ = app.emit("captions-model", p);
         }
     };
-    speech::fetch(&captions_dir(), progress, &|| STOP_MODEL.load(Ordering::Relaxed)).map_err(|e| {
+    let (dir, stop) = (captions_dir(), || STOP_MODEL.load(Ordering::Relaxed));
+    let res = if friends == Some(true) {
+        who::fetch(&dir, progress, &stop).and_then(|()| netread::fetch(&runtime_dir()))
+    } else {
+        speech::fetch(&dir, progress, &stop)
+    };
+    res.map_err(|e| {
         log::warn!("captions model: {e:#}");
         e.to_string()
     })
@@ -699,6 +716,7 @@ fn remove_captions_model() {
     STOP_WORDS.store(true, Ordering::Relaxed);
     let (_a, _b) = (FETCHING.lock(), HEARING.lock());
     speech::remove(&captions_dir());
+    who::remove(&captions_dir());
 }
 
 #[derive(Serialize)]
@@ -706,87 +724,163 @@ struct Heard {
     /// On the clip's clock.
     lines: Vec<Line>,
     language: Option<String>,
-    /// From the player's microphone alone. Otherwise from all the sound of the
+    /// From voices kept by themselves. Otherwise from all the sound of the
     /// clip, with whoever else talks in it.
     alone: bool,
 }
 
-/// The words in a stretch of a game (`id`) or of a saved clip (`path`), as lines.
-/// A clip saved from a match says which (`from_id`), and how far the match's
-/// clock is ahead of its own (`ahead_ms`).
+/// A stretch of a game (`id`) or of a saved clip (`path`). A clip saved from a
+/// match says which (`from_id`), and how far the match's clock is ahead of its
+/// own (`ahead_ms`).
+#[derive(serde::Deserialize)]
+struct Stretch {
+    id: Option<String>,
+    path: Option<String>,
+    from_ms: i64,
+    to_ms: i64,
+    from_id: Option<String>,
+    ahead_ms: Option<i64>,
+}
+
+impl Stretch {
+    /// What was kept of a voice then, by itself. None when it wasn't.
+    fn voice(&self, store: &Store, whose: Whose) -> Option<Vec<f32>> {
+        let (id, ahead) = match (&self.id, &self.from_id) {
+            (Some(id), _) => (id, 0),
+            (None, Some(id)) => (id, self.ahead_ms.unwrap_or(0)),
+            _ => return None,
+        };
+        if import::is_old(id) {
+            return None;
+        }
+        let s = store.load_session(id).ok()?;
+        ownvoice::read(&store.root, whose, (self.from_ms + ahead, self.to_ms + ahead), (s.started_ms, s.ended_ms.unwrap_or(i64::MAX)))
+    }
+
+    /// All of its sound.
+    fn sound(&self, state: &AppState, store: &Store) -> Result<Vec<f32>, String> {
+        let (from_ms, to_ms) = (self.from_ms, self.to_ms);
+        let parts: Vec<(i64, Part)> = match (&self.id, &self.path) {
+            (Some(id), _) => {
+                let store = state.store_of(id)?;
+                let footage = store.footage(&store.load_session(id).map_err(|e| e.to_string())?);
+                finals_core::export::clip_parts(&footage, from_ms, to_ms)
+                    .into_iter()
+                    .filter_map(|p| Some((footage.iter().find(|(f, _)| *f == p.path)?.1.0 + p.from_ms, p)))
+                    .collect()
+            }
+            (None, Some(path)) => {
+                let path = finals_core::clips::checked(&store.root, path.as_ref()).map_err(|e| e.to_string())?;
+                vec![(from_ms, Part { path, from_ms, to_ms: Some(to_ms) })]
+            }
+            _ => Vec::new(),
+        };
+        if parts.is_empty() {
+            return Err("The footage of this clip is gone.".into());
+        }
+        let mut all = vec![0f32; (to_ms - from_ms) as usize * voice::RATE / 1000];
+        for (at, p) in parts {
+            let heard = finals_core::render::heard(&p, &|| STOP_WORDS.load(Ordering::Relaxed)).map_err(|e| format!("{e:#}"))?;
+            let at = ((at - from_ms).max(0) as usize * voice::RATE / 1000).min(all.len());
+            let n = heard.len().min(all.len() - at);
+            all[at..at + n].copy_from_slice(&heard[..n]);
+        }
+        Ok(all)
+    }
+}
+
+/// The part of `sound` between two moments, in ms.
+fn between(sound: &[f32], from: i64, to: i64) -> &[f32] {
+    let at = |ms: i64| (ms.max(0) as usize * voice::RATE / 1000).min(sound.len());
+    &sound[at(from)..at(to).max(at(from))]
+}
+
+/// The voices model, when it's here and works.
+fn open_voices() -> Option<who::Voices> {
+    let dir = captions_dir();
+    if !who::ready(&dir) || !netread::fetched(&runtime_dir()) {
+        return None;
+    }
+    who::Voices::open(&dir, &runtime_dir()).inspect_err(|e| log::warn!("captions: {e:#}")).ok()
+}
+
+/// The words in a stretch, as lines.
 #[tauri::command(async)]
-#[allow(clippy::too_many_arguments)]
-fn hear_clip(state: State<'_, AppState>, id: Option<String>, path: Option<String>, from_ms: i64, to_ms: i64, from_id: Option<String>, ahead_ms: Option<i64>, language: Option<String>) -> Result<Heard, String> {
+fn hear_clip(state: State<'_, AppState>, clip: Stretch, language: Option<String>) -> Result<Heard, String> {
     let _one = HEARING.lock();
     STOP_WORDS.store(false, Ordering::Relaxed);
     let dir = captions_dir();
     let Some(model) = speech::ready(&dir).then(|| speech::file(&dir)) else { return Err("Captions aren't downloaded yet.".into()) };
-    if to_ms <= from_ms || to_ms - from_ms > 15 * 60_000 {
+    if clip.to_ms <= clip.from_ms || clip.to_ms - clip.from_ms > 15 * 60_000 {
         return Err("That clip is too long for captions.".into());
     }
     let store = state.store()?;
-    // The voice by itself, when it was kept in that match.
-    let own = match (&id, &from_id) {
-        (Some(id), _) if !import::is_old(id) => Some((id, 0)),
-        (None, Some(id)) if !import::is_old(id) => Some((id, ahead_ms.unwrap_or(0))),
-        _ => None,
-    };
-    let own = own.and_then(|(id, ahead)| {
-        let s = store.load_session(id).ok()?;
-        ownvoice::read(&store.root, (from_ms + ahead, to_ms + ahead), (s.started_ms, s.ended_ms.unwrap_or(i64::MAX)))
-    });
-    let alone = own.is_some();
-    let sound = match own {
-        Some(s) => s,
-        None => {
-            let parts: Vec<(i64, Part)> = match (&id, &path) {
-                (Some(id), _) => {
-                    let store = state.store_of(id)?;
-                    let footage = store.footage(&store.load_session(id).map_err(|e| e.to_string())?);
-                    finals_core::export::clip_parts(&footage, from_ms, to_ms)
-                        .into_iter()
-                        .filter_map(|p| Some((footage.iter().find(|(f, _)| *f == p.path)?.1.0 + p.from_ms, p)))
-                        .collect()
-                }
-                (None, Some(path)) => {
-                    let path = finals_core::clips::checked(&store.root, path.as_ref()).map_err(|e| e.to_string())?;
-                    vec![(from_ms, Part { path, from_ms, to_ms: Some(to_ms) })]
-                }
-                _ => Vec::new(),
-            };
-            if parts.is_empty() {
-                return Err("The footage of this clip is gone.".into());
-            }
-            let mut all = vec![0f32; (to_ms - from_ms) as usize * voice::RATE / 1000];
-            for (at, p) in parts {
-                let heard = finals_core::render::heard(&p, &|| STOP_WORDS.load(Ordering::Relaxed)).map_err(|e| format!("{e:#}"))?;
-                let at = ((at - from_ms).max(0) as usize * voice::RATE / 1000).min(all.len());
-                let n = heard.len().min(all.len() - at);
-                all[at..at + n].copy_from_slice(&heard[..n]);
-            }
-            all
-        }
-    };
+    // The voices by themselves, when they were kept in that match. Each is heard
+    // apart, so people can talk at once.
+    let mut sounds: Vec<(Option<Whose>, Vec<f32>)> = [Whose::Own, Whose::Friends].into_iter().filter_map(|w| Some((Some(w), clip.voice(&store, w)?))).collect();
+    let alone = !sounds.is_empty();
+    if !alone {
+        sounds.push((None, clip.sound(&state, &store)?));
+    }
     // THE FINALS keeps most of the processor when it's open.
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let playing = state.engine.status.lock().as_ref().is_some_and(|s| s.game_running);
     let threads = if playing { 2 } else { (cores / 2).clamp(2, 8) };
     let started = std::time::Instant::now();
     let ears = voice::Model::load();
-    let talk = voice::talk(&sound, |s| ears.hear(s));
-    let language = language.filter(|l| speech::LANGUAGES.contains(&l.as_str()));
-    let said = speech::hear(&model, &sound, &talk, language.as_deref(), threads, &STOP_WORDS).map_err(|e| {
-        log::warn!("captions: {e:#}");
-        format!("{e:#}")
-    })?;
-    // How it went, never what was said.
-    log::info!("captions: {} words in {:.1} s of sound, {:.1} s ({})", said.words.len(), sound.len() as f32 / voice::RATE as f32, started.elapsed().as_secs_f32(), if alone { "own voice" } else { "all sound" });
-    let mut lines = finals_core::captions::lines(&said.words);
-    for l in &mut lines {
-        l.from += from_ms;
-        l.to += from_ms;
+    let mut language = language.filter(|l| speech::LANGUAGES.contains(&l.as_str()));
+    let mut heard: Vec<_> = sounds.into_iter().map(|(w, s)| (w, voice::talk(&s, |x| ears.hear(x)), s)).collect();
+    // Most talk first: its language is the surest, and friends share it.
+    heard.sort_by_key(|(_, talk, _)| std::cmp::Reverse(talk.iter().map(|t| t.1 - t.0).sum::<usize>()));
+    let mut lines: Vec<Line> = Vec::new();
+    let mut words = 0;
+    for (whose, talk, sound) in &heard {
+        // Friends are told apart first, then each is heard alone.
+        let people = match (*whose == Some(Whose::Friends) && !talk.is_empty()).then(open_voices).flatten() {
+            Some(mut v) => who::split(sound, talk, |s| v.print(s)).map_err(|e| format!("{e:#}"))?,
+            None => vec![talk.clone()],
+        };
+        for (n, talk) in people.iter().enumerate() {
+            let said = speech::hear(&model, sound, talk, language.as_deref(), threads, &STOP_WORDS).map_err(|e| {
+                log::warn!("captions: {e:#}");
+                format!("{e:#}")
+            })?;
+            words += said.words.len();
+            language = language.or(said.language);
+            let who = whose.map(|w| if w == Whose::Own { 0 } else { n as u32 + 1 });
+            lines.extend(finals_core::captions::lines(&said.words).into_iter().map(|l| Line { from: l.from + clip.from_ms, to: l.to + clip.from_ms, who, ..l }));
+        }
     }
-    Ok(Heard { lines, language: said.language, alone })
+    lines.sort_by_key(|l| l.from);
+    // How it went, never what was said.
+    log::info!("captions: {words} words in {:.1} s, {:.1} s ({} voices kept)", (clip.to_ms - clip.from_ms) as f32 / 1000.0, started.elapsed().as_secs_f32(), if alone { heard.len() } else { 0 });
+    Ok(Heard { lines, language, alone })
+}
+
+/// Lines friends said in a clip, on its clock.
+#[derive(serde::Deserialize)]
+struct FriendsLines {
+    clip: Stretch,
+    lines: Vec<(i64, i64)>,
+}
+
+/// Which friends' lines, over several clips, are the same person's. Numbered as
+/// they come; None where it can't be told.
+#[tauri::command(async)]
+fn same_voices(state: State<'_, AppState>, clips: Vec<FriendsLines>) -> Result<Vec<Vec<Option<usize>>>, String> {
+    let _one = HEARING.lock();
+    let store = state.store()?;
+    let mut voices = open_voices();
+    let mut prints = Vec::new();
+    for c in &clips {
+        let sound = c.clip.voice(&store, Whose::Friends).unwrap_or_default();
+        for (from, to) in &c.lines {
+            let part = between(&sound, from - c.clip.from_ms, to - c.clip.from_ms);
+            prints.push(voices.as_mut().and_then(|v| v.print(part).inspect_err(|e| log::warn!("captions: {e:#}")).ok()).flatten());
+        }
+    }
+    let mut all = who::group(&prints).into_iter();
+    Ok(clips.iter().map(|c| all.by_ref().take(c.lines.len()).collect()).collect())
 }
 
 #[derive(Clone, Serialize)]
@@ -2271,6 +2365,7 @@ fn main() {
             stop_captions_model,
             remove_captions_model,
             hear_clip,
+            same_voices,
             cancel_export,
             copy_clip,
             copy_card,
