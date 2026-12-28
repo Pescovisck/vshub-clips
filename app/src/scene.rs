@@ -18,7 +18,7 @@ pub struct Rect {
 impl Rect {
     pub const FULL: Rect = Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
 
-    fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         [self.x, self.y, self.w, self.h].iter().all(|v| v.is_finite()) && self.w > 0.0 && self.h > 0.0
     }
 

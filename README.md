@@ -26,6 +26,8 @@ The app is in early development. Version 1.0.0 will be the first full release.
 - **Reels.** Click the moments you want, drag them into order and create one
   video, or let the app pick the best. Transitions are added for you, and you can
   put your own music under it.
+- **Captions.** Off until you turn them on: what you say is written on the video, on your
+  own PC, and you can fix the words before you create it.
 - **Reel of the night.** Off until you turn it on in Settings: closing the game makes
   one vertical video of your best moments since you started playing.
 - **Layouts.** Make videos vertical, wide, square, portrait 4:5 or a size of your
@@ -96,6 +98,7 @@ is running, VSHUB Clips just shows its matches.
 | Games to record | All | All, ranked only, or the modes you choose |
 | Microphone | Off | Records your voice with the game |
 | Find when you laugh or shout | On | Only works with the microphone on |
+| Captions from your voice | Off | Downloads 190 MB once, and keeps your voice by itself next to new recordings |
 | Storage limit | 40 GB | Over the limit, the oldest matches lose their video first. Their stats stay. |
 | Delete old match videos | Never | Deletes the video of matches older than 7 to 180 days. Their stats, your saved clips and matches you keep (the pin in Matches) stay. |
 | Start with Windows | On | Opens hidden in the tray |
@@ -103,11 +106,14 @@ is running, VSHUB Clips just shows its matches.
 ## Your privacy
 
 Recordings, stats and clips stay on your PC, and there's no account. Listening for
-laughs and shouts happens on your PC too, and only the times are kept.
+laughs and shouts happens on your PC too, and only the times are kept. So does writing
+captions. For those your voice is also kept by itself, in the `voice` folder next to the
+recordings, until the video of the match is deleted.
 
 The app goes online to look for new versions on GitHub, which you can turn off,
 and to download the public leaderboard when it compares your rank score with the
-Top 500 and saves your own score from it. Neither sends anything about you or your matches. What the app learns from
+Top 500 and saves your own score from it. If you turn on captions, it downloads what
+writes them from Hugging Face, once. None of these send anything about you or your matches. What the app learns from
 your answers is kept in `taught.json` in the recordings folder.
 
 ## Where your files are
@@ -150,10 +156,14 @@ window and plain HTML and JavaScript in `ui`. It doesn't use Python, Node or ffm
   `app/assets/weapons.json`, and with the icons you named yourself.
 - **Laughs and shouts** are heard by a 3 MB cut-down version of Google's
   [YAMNet](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet).
+- **Captions** are written by [whisper.cpp](https://github.com/ggml-org/whisper.cpp), built
+  into the app, with OpenAI's Whisper small model.
 
 ### Building
 
-You need Rust and the Visual Studio C++ Build Tools, on Windows.
+You need Windows, Rust, the Visual Studio C++ Build Tools, CMake on your `PATH` (those
+tools come with one) and [LLVM](https://releases.llvm.org), for its `libclang.dll`. Set
+`LIBCLANG_PATH` to its folder if it isn't found. Run cargo in `app`, which has its settings.
 
 ```powershell
 cd app
@@ -227,13 +237,16 @@ That license doesn't cover:
   (`ui/icons-license.txt`).
 - The voice model, which is under the Apache License 2.0
   (`app/assets/voice-license.txt`).
+- whisper.cpp, by Georgi Gerganov and others, which is under the MIT License
+  (`app/assets/captions-license.txt`).
 - The text models, made from PaddleOCR's PP-OCRv6 as packed by RapidOCR, under the Apache
   License 2.0 (`app/textnet/license.txt`).
 - The map pictures (`ui/img/maps`), rank icons (`ui/img/ranks`) and other artwork from
   THE FINALS, which belong to Embark Studios.
 
 On PCs with a fast graphics card the app downloads, once, what it reads videos with there: ONNX Runtime
-(MIT) and DirectML (Microsoft's own license). They aren't part of the installer.
+(MIT) and DirectML (Microsoft's own license).
+For captions it downloads OpenAI's Whisper small model (MIT). They aren't part of the installer.
 
 VSHUB Clips is a fan project. It isn't affiliated with or endorsed by Embark Studios.
 THE FINALS is a trademark of Embark Studios AB.

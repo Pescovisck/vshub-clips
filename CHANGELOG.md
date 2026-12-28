@@ -6,6 +6,16 @@ one for fixes and small changes. Every build has its own number, also the ones
 only made for testing, so some numbers are skipped here: what was new in those
 is under the version that was published after them.
 
+## 0.24.2 (2026-12-27)
+
+- Captions in reels: what you say is written on the video, in step with slow motion too. Turn them on in the reel's
+  Clips step, then use Check the words to fix, take out or add lines before you create the video. It works in 20
+  languages. It's off unless you turn it on, as it needs a download of 190 MB. The words are written on your PC,
+  and your voice isn't sent anywhere.
+- With captions on and your microphone in the recording, new matches also keep your voice by itself, so the game's
+  commentators don't end up in your captions. It goes when the match's video goes. For older clips all of the
+  sound is used, so there you may have to take out lines that aren't yours.
+
 ## 0.23.1 (2026-12-27)
 
 - Slow motion and zoom in reels: turn on either or both, and the last elim of every clip is slowed down, or the

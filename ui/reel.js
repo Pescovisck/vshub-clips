@@ -207,7 +207,7 @@ function clipMoved(path, to) {
   delete from[was]; delete cuts[path];
   if (to) { if (f) from[clipName(to.path)] = f; if (c) cuts[to.path] = { ...c, path: c.path && to.path }; }
   keepAll("vs.from", from); keepAll("vs.cuts", cuts);
-  videoMoved(path, to); reelClip(path, to);
+  videoMoved(path, to); reelClip(path, to); capMoved(path, to);
 }
 function setCut(item, cut) {
   const all = cutsNow(), { base, key } = item; delete all[key];
@@ -304,7 +304,7 @@ async function editClip(item, after) {
 // items: { key, id | path, mode, from, to, name, why, still, stillMs, base }
 const REEL_KEY = "vs.reel", REEL_MOST = 8, REEL_MS = 150000;
 function getReel() {
-  if (!state.reel) { state.reel = { title: "", layout: null, transitions: true, slow: false, zoom: false, music: null, items: [] }; try { Object.assign(state.reel, JSON.parse(localStorage.getItem(REEL_KEY) || "{}")); } catch {} state.reel.items = state.reel.items.filter((i) => !i.off); }
+  if (!state.reel) { state.reel = { title: "", layout: null, transitions: true, slow: false, zoom: false, captions: false, music: null, items: [] }; try { Object.assign(state.reel, JSON.parse(localStorage.getItem(REEL_KEY) || "{}")); } catch {} state.reel.items = state.reel.items.filter((i) => !i.off); }
   return state.reel;
 }
 const keepReel = () => { try { localStorage.setItem(REEL_KEY, JSON.stringify(state.reel)); } catch {} };
@@ -373,7 +373,7 @@ const reelPanel = () => `<aside class="rl" aria-label="Your reel"><div class="rl
     <div class="rl-steps" role="group" aria-label="Steps">${REEL_STEPS.map((s, n) => `<button data-step="${n}"><i>${n + 1}</i>${s}</button>`).join("")}</div>
     <div class="rl-p" data-part="0"><div class="rl-list" id="rl-list" role="list"></div>
       <div class="rl-f rl-cl" id="rl-cl"><label class="switch" id="rl-trans"><input type="checkbox"><span>Transitions between clips</span></label><button class="btn small" id="rl-clear">${ico("trash-2")}Clear</button></div>
-      <div class="rl-f rl-big" id="rl-big" role="group" aria-label="On the last elim of each clip"><b>On the last elim</b><label class="switch"><input type="checkbox" data-big="slow"><span>Slow motion</span></label><label class="switch"><input type="checkbox" data-big="zoom"><span>Zoom in</span></label><p id="rl-big-n" role="status"></p></div></div>
+      <div class="rl-f rl-big" id="rl-big" role="group" aria-label="On the last elim of each clip"><b>On the last elim</b><label class="switch"><input type="checkbox" data-big="slow"><span>Slow motion</span></label><label class="switch"><input type="checkbox" data-big="zoom"><span>Zoom in</span></label><p id="rl-big-n" role="status"></p></div>${capPart()}</div>
     <div class="rl-p rl-f" data-part="1"><div class="rl-lays" id="rl-lays" role="group" aria-label="Layout"></div>
       <a class="btn small" href="#/layouts" id="rl-edit">${ico("layout-template")}Edit layouts</a>
       <label for="rl-title">Name</label><input type="text" id="rl-title" maxlength="60"><p id="rl-note" hidden>This layout shows it as the title.</p></div>
@@ -398,7 +398,7 @@ async function wireReel() {
   $("#rl-title").oninput = (e) => { r.title = e.target.value; keepReel(); reelThumbs(); };
   $("#rl-trans input").checked = r.transitions; $("#rl-trans input").onchange = (e) => { r.transitions = e.target.checked; keepReel(); };
   $$("[data-big]").forEach((b) => { b.checked = !!r[b.dataset.big]; b.onchange = () => { r[b.dataset.big] = b.checked; keepReel(); paintReel(); }; });
-  wireMusic();
+  wireMusic(); capWire();
   $$(".rl [data-step]").forEach((b) => (b.onclick = () => reelStep(+b.dataset.step)));
   $("#rl-back").onclick = () => reelStep(state.reelStep - 1, true); $("#rl-next").onclick = () => reelStep(state.reelStep + 1, true);
   $("#rl-clear").onclick = () => setReel([], "Reel cleared.");
@@ -460,7 +460,7 @@ function paintReel(focus) {
   if (focus != null) $(`[data-n="${focus}"]`, el)?.focus();
   // The layouts are drawn over the first clip, also from the step that doesn't show it.
   const first = $("img", el); if (first) { first.onload = reelThumbs; if (first.dataset.still) wantStill(first); }
-  loadStills(el); reelSaving(); paintName(); reelThumbs();
+  loadStills(el); reelSaving(); paintName(); reelThumbs(); capPaint(); capWork();
 }
 // Dragging a row up or down; the others make room. A press that goes nowhere is a click. It's done with the pointer
 // because the app's window keeps the browser's own drag and drop to itself.
@@ -577,6 +577,7 @@ async function saveReel() {
   if (state.exporting || !on.length) return;
   state.exporting = { id: "reel", clip: true, reel: true, p: 0, about: videoAbout(r) }; reelSaving();
   try {
+    if (r.captions) await capReady();
     // The layout is worked out for the shape of the footage: the first still that loaded knows it.
     const v = $("#rl-list [data-size]"), [vw, vh] = v ? v.dataset.size.split("x").map(Number) : await footageSize(on) || [1920, 1080];
     await sendReel(r, reelLayout().look, reelName(), [vw, vh]);
@@ -587,14 +588,16 @@ async function sendReel(r, look, title, [vw, vh]) {
   const on = r.items;
   await document.fonts?.load('400 40px "Gasoek One"').catch(() => {});
   // Modes lay the game's display out differently, so each kind gets its own drawing.
-  const huds = [...new Set(on.map((i) => hudOf(i.mode)))], scenes = [], pictures = [];
+  const huds = [...new Set(on.map((i) => hudOf(i.mode)))], scenes = [], pictures = [], frames = [];
   for (const h of huds) {
-    const ed = { title, look, mode: on.find((i) => hudOf(i.mode) === h).mode }, s = await edScene(ed, edFrame(ed, vw, vh));
+    const ed = { title, look, mode: on.find((i) => hudOf(i.mode) === h).mode }, f = edFrame(ed, vw, vh), s = await edScene(ed, f);
+    frames.push(f);
     for (const l of s.scene.layers) if (l.kind === "picture") l.index += pictures.length;
     scenes.push(s.scene); pictures.push(...s.pictures);
   }
+  const said = []; for (const i of on) said.push(r.captions ? await capScene(i, frames[huds.indexOf(hudOf(i.mode))], pictures) : []);
   const big = { slow: !!r.slow, zoom: !!r.zoom }, bigMs = (i) => { const t = bigNow(r, i); return t == null ? null : Math.round(t); };
   // One clip keeps its map and time in the name of the file.
-  if (on.length === 1) { const [i] = on; await invoke("render_clip", { id: i.id || null, path: i.path || null, fromMs: Math.round(i.from), toMs: Math.round(i.to), title, scene: scenes[0], pictures, music: reelMusic(r), bigMs: bigMs(on[0]), big }); return; }
-  await invoke("render_reel", { items: on.map((i) => ({ id: i.id || null, path: i.path || null, from_ms: Math.round(i.from), to_ms: Math.round(i.to), scene: huds.indexOf(hudOf(i.mode)), big_ms: bigMs(i) })), title: title || "Reel", scenes, pictures, transitions: r.transitions, music: reelMusic(r), big });
+  if (on.length === 1) { const [i] = on; await invoke("render_clip", { id: i.id || null, path: i.path || null, fromMs: Math.round(i.from), toMs: Math.round(i.to), title, scene: scenes[0], pictures, music: reelMusic(r), bigMs: bigMs(on[0]), big, captions: said[0] }); return; }
+  await invoke("render_reel", { items: on.map((i, n) => ({ id: i.id || null, path: i.path || null, from_ms: Math.round(i.from), to_ms: Math.round(i.to), scene: huds.indexOf(hudOf(i.mode)), big_ms: bigMs(i), captions: said[n] })), title: title || "Reel", scenes, pictures, transitions: r.transitions, music: reelMusic(r), big });
 }

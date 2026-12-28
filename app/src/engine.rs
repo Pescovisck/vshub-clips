@@ -468,7 +468,9 @@ impl Engine {
             }
             let want = self.game_running && self.manager.want_recording(now) && self.skipped_mode().is_none();
             self.shared.want_record.store(want, Ordering::Relaxed);
-            self.ears.listen(want && self.manager.session.is_some() && self.settings.listens());
+            let hears = want && self.manager.session.is_some();
+            self.ears.listen(hears && self.settings.listens());
+            self.ears.keep((hears && self.settings.keeps_voice()).then(|| self.store.root.clone()));
             self.take_reactions();
             self.overhead_tick(now);
 
