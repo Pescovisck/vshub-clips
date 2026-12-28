@@ -32,6 +32,16 @@ function capOf(i) {
 }
 // The lines that show in it: those that are mostly inside.
 const capLines = (i) => (capHeard()[i.key]?.lines || []).filter((l) => l.text && Math.min(l.to, i.to) - Math.max(l.from, i.from) >= (l.to - l.from) / 2);
+// When they show. One person says one thing at a time, and a line only stays on
+// after its last word (up to half a second) until someone else starts: two show
+// at once only when two really talk at once.
+function capShown(i) {
+  const lines = capLines(i).sort((a, b) => a.from - b.from);
+  return lines.map((l, n) => {
+    const next = lines.slice(n + 1), mine = next.find((m) => (m.who || 0) === (l.who || 0)), other = next.find((m) => m.from >= Math.max(l.to - 500, l.from + 500));
+    return { l, from: l.from, to: Math.min(l.to, mine?.from ?? Infinity, other?.from ?? Infinity) };
+  }).filter((s) => s.to > s.from);
+}
 // A clip was renamed or deleted.
 function capMoved(path, to) { const all = capHeard(), h = all[path]; if (!h) return; delete all[path]; if (to) all[to.path] = h; capKeep(); }
 
@@ -192,7 +202,7 @@ async function capCheck(n) {
   const host = $(".cn-v", box), seek = clipPlayer(host, chunks, i.from, i.to), v = $("video", host), now = () => i.from + +$("#cn-at").value;
   const over = document.createElement("div"); over.className = "cap-over"; host.prepend(over);
   const heard = () => capHeard()[i.key];
-  const show = () => { if (!host.isConnected) return; const t = now(); over.innerHTML = capLines(i).filter((l) => l.from <= t && t < l.to).reverse().map((l) => `<span style="color:${capColor(l)}">${esc(l.text)}</span>`).join(""); };
+  const show = () => { if (!host.isConnected) return; const t = now(); over.innerHTML = capShown(i).filter((s) => s.from <= t && t < s.to).reverse().map(({ l }) => `<span style="color:${capColor(l)}">${esc(l.text)}</span>`).join(""); };
   v.addEventListener("timeupdate", show); v.addEventListener("seeked", show);
   const mine = (l) => { l.own = true; capKeep(); $("#cap-first").hidden = false; show(); };
   function list() {
@@ -274,16 +284,14 @@ function capDraw(text, f, at, color) {
 // The captions of a clip for the app to draw. Their pictures go with the rest.
 async function capScene(i, f, pictures) {
   await document.fonts?.load('800 40px "Geist"').catch(() => {});
-  const at = capPlace(f), out = [], lines = capLines(i);
-  for (const [n, l] of lines.entries()) {
-    // One person says one thing at a time; others talking at once go above.
-    const to = Math.min(l.to, lines.slice(n + 1).find((m) => (m.who || 0) === (l.who || 0))?.from ?? Infinity); if (to <= l.from) continue;
+  const at = capPlace(f), out = [];
+  for (const { l, from, to } of capShown(i)) {
     // The lowest place that's free.
-    const { c, place } = capDraw(l.text, f, at, capColor(l)), now = out.filter((o) => o.to_ms > l.from).map((o) => o.place);
+    const { c, place } = capDraw(l.text, f, at, capColor(l)), now = out.filter((o) => o.to_ms > Math.round(from)).map((o) => o.place);
     const y = [at.y, ...now.map((p) => p.y - 0.004)].map((end) => end - place.h).sort((a, b) => b - a).find((y) => y >= 0 && now.every((p) => y >= p.y + p.h || y + place.h <= p.y));
     if (y == null) continue;
     place.y = y;
-    out.push({ from_ms: Math.round(l.from), to_ms: Math.round(to), index: pictures.length, place });
+    out.push({ from_ms: Math.round(from), to_ms: Math.round(to), index: pictures.length, place });
     pictures.push(await base64(await new Promise((ok) => c.toBlob(ok, "image/png"))));
   }
   return out;

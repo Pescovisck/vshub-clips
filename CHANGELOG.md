@@ -6,7 +6,7 @@ one for fixes and small changes. Every build has its own number, also the ones
 only made for testing, so some numbers are skipped here: what was new in those
 is under the version that was published after them.
 
-## 0.25.0 (2026-12-27)
+## 0.25.1 (2026-12-27)
 
 - Captions for your friends on Discord too, each in their own color. Turn on Friends on Discord too, under
   Captions in the reel or in Settings > Audio. New matches then also keep what Discord plays, by itself on your PC,
