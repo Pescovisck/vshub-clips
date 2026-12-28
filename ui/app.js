@@ -2246,6 +2246,7 @@ async function renderSettings() {
           <div class="mon" id="mic-mon"><div><div class="mon-in"><canvas id="mic-wave" role="img" aria-label="Microphone level"></canvas><div class="pk"><b id="mic-pk">0%</b>Peak</div></div></div></div>
           ${row(key("Find when you laugh or shout", "Adds what led up to it to your highlights. Only the times are kept, on this PC."), sw("f-voice", s.voice_highlights ?? true, "Find when you laugh or shout"))}
           ${row(`<span class="k">Captions from your voice<small id="f-words-n"></small></span>`, sw("f-words", s.captions, "Captions from your voice"))}
+          ${row(`<span class="k">Friends on Discord too<small>Keeps what Discord plays by itself, on this PC, until the match's video goes. Tell your friends they're recorded.</small></span>`, sw("f-friends", s.captions_friends, "Friends on Discord too"))}
         </div></div>
       </div></div>
     </div>`),
@@ -2688,7 +2689,7 @@ async function boot() {
 var MockBackend = (() => {
   const now = Date.now();
   const mockListeners = {};
-  let mockMic = null, mockCheck = null, mockCap = new URLSearchParams(location.search).has("cap");
+  let mockMic = null, mockCheck = null, mockCap = new URLSearchParams(location.search).has("cap"), mockFriends = new URLSearchParams(location.search).has("friends");
   const mkEv = (id, t, kind, status, detail, source = "killfeed", extra = {}) => ({ id, t_ms: t, kind, status, detail, source, confidence: 0.8, range_start_ms: null, user_locked: false, ...extra });
   const s0 = now - 3 * 3600e3;
   const st = (e, d, a, r, cal, cash) => ({ elims: e, deaths: d, assists: a, revives: r, combat: cal ? 3120 : null, support: cal ? 900 : null, objective: cal ? 1500 : null, team_cash: cash, calibrated: cal, ocr_elims: e, ocr_deaths: d, scoreboard_reads: cal ? 2 : 0 });
@@ -2720,7 +2721,7 @@ var MockBackend = (() => {
     { id: "2026-11-26_09-30-00", started_ms: s0 - 2 * 3600e3, ended_ms: s0 - 2 * 3600e3 + 31 * 60e3, mode: "Ranked", tournament: true, result: "victory", matches: 3, totals: st(14, 6, 5, 3, true, 41000), footage_deleted: false, footage_bytes: 9.1e8, ranked: rk(1, 120), map: "Kyoto 1568" },
     { id: "2026-11-26_08-50-00", started_ms: s0 - 3 * 3600e3, ended_ms: s0 - 3 * 3600e3 + 18 * 60e3, mode: "Ranked", tournament: true, result: "out", matches: 2, totals: st(6, 7, 1, 0, true, 9000), footage_deleted: false, footage_bytes: 5.2e8, ranked: rk(3, null), map: "Seoul" },
     { id: "2026-11-25_20-00-00", started_ms: now - 30 * 3600e3, ended_ms: now - 30 * 3600e3 + 14 * 60e3, mode: "Quick Cash", tournament: false, result: "victory", matches: 1, totals: st(9, 3, 4, 2, true, 7000), footage_deleted: true, footage_bytes: 0 }];
-  let settings = { player_name: "", quality: "low", record_audio: true, record_mic: false, mic_device: "", mic_device_name: "", mic_volume: 100, voice_highlights: true, captions: false, recordings_dir: "C:\\Users\\you\\Videos\\Finals Replay", storage_cap_gb: 40, game_process: "Discovery*.exe", diagnostics: true, diagnostics_cap_gb: 3, chunk_seconds: 120, close_to_tray: true, start_with_windows: true, check_updates: true, setup_done: !new URLSearchParams(location.search).has("setup") };
+  let settings = { player_name: "", quality: "low", record_audio: true, record_mic: false, mic_device: "", mic_device_name: "", mic_volume: 100, voice_highlights: true, captions: false, captions_friends: false, recordings_dir: "C:\\Users\\you\\Videos\\Finals Replay", storage_cap_gb: 40, game_process: "Discovery*.exe", diagnostics: true, diagnostics_cap_gb: 3, chunk_seconds: 120, close_to_tray: true, start_with_windows: true, check_updates: true, setup_done: !new URLSearchParams(location.search).has("setup") };
   const status = { game_running: true, capturing: true, recording: true, phase: "in_match", errors: [], footage_gb: 3.4, cap_gb: 40, frames_encoded: 1000, perf: { engine: "hardware", frames: 3600, cb_avg_us: 210, cb_max_us: 1900, wait_avg_us: 0, wait_max_us: 0, queue_avg: 0.4, queue_max: 3, duplicated: 0, dropped: 0 }, engine_fallback: false, ocr_ms: 22, ocr_ok: true, player_name_missing: true, diagnostics: true, last_frame_age_ms: 30, profile_warning: null,
     live: { id: "live", started_ms: now - 9 * 60e3, mode: "World Tour", tournament: true, matches: [{ label: "Round 1", ended: true, stats: st(3, 1, 1, 0, true, 12000) }, { label: "Round 2", ended: false, stats: st(1, 0, 0, 1, false, null) }], totals: st(4, 1, 1, 1, true, 12000), recent: [[now - 60e3, "elim", "VICTIM99"], [now - 200e3, "death", "BADGUY"]] } };
   if (new URLSearchParams(location.search).has("idle")) Object.assign(status, { live: null, recording: false, phase: "idle", game_running: new URLSearchParams(location.search).get("check") === "game" });
@@ -2798,7 +2799,7 @@ var MockBackend = (() => {
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
         case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;
-        case "app_version": return "0.24.2-dev";
+        case "app_version": return "0.25.0-dev";
         case "mic_test_start": mockMic = { volume: args.volume, t0: performance.now() }; return null;
         case "mic_test_stop": mockMic = null; return null;
         case "mic_test_volume": if (mockMic) mockMic.volume = args.volume; return null;
@@ -2881,16 +2882,17 @@ var MockBackend = (() => {
           window.__stopYt = () => { clearInterval(t); emit({ error: "cancelled" }); };
           return null;
         }
-        // Dev hooks: ?cap = captions are downloaded already, &mixed = without the voice by itself, &quiet = nobody talks
-        case "captions_status": return { ready: mockCap, bytes: 190085487, languages: ["en", "pt", "es", "fr", "ja"] };
-        case "get_captions_model": for (let p = 0; p <= 1; p += 0.1) { await new Promise((ok) => setTimeout(ok, 200)); if (window.__stopCap) { window.__stopCap = false; throw "cancelled"; } (mockListeners["captions-model"] || []).forEach((cb) => cb({ payload: p })); } mockCap = true; return null;
+        // Dev hooks: ?cap = captions are downloaded already, &mixed = without the voice by itself, &quiet = nobody talks, &friends = friends talk too
+        case "captions_status": return { ready: mockCap, bytes: 190085487, languages: ["en", "pt", "es", "fr", "ja"], friends_ready: mockFriends, friends_bytes: 42570157 };
+        case "get_captions_model": for (let p = 0; p <= 1; p += 0.1) { await new Promise((ok) => setTimeout(ok, 200)); if (window.__stopCap) { window.__stopCap = false; throw "cancelled"; } (mockListeners["captions-model"] || []).forEach((cb) => cb({ payload: p })); } if (args?.friends) mockFriends = true; else mockCap = true; return null;
         case "stop_captions_model": window.__stopCap = true; return null;
         case "remove_captions_model": mockCap = false; return null;
         case "hear_clip": {
           (window.__heard ||= []).push(args); await new Promise((ok) => setTimeout(ok, 700));
           const q = new URLSearchParams(location.search), say = ["Two on the roof, two on the roof!", "Eu vou por trás, segura aí", "Nice, got him.", "One more, he's one shot"];
-          return { lines: q.has("quiet") ? [] : say.map((text, i) => ({ from: args.fromMs + 3200 + i * 2600, to: args.fromMs + 5400 + i * 2600, text })), language: "en", alone: !q.has("mixed") };
+          return { lines: q.has("quiet") ? [] : say.map((text, i) => ({ from: args.clip.from_ms + 3200 + i * (q.has("friends") ? 1500 : 2600), to: args.clip.from_ms + 5400 + i * (q.has("friends") ? 1500 : 2600), text, ...(q.has("mixed") ? {} : { who: q.has("friends") ? [0, 1, 2, 1][i] : 0 }) })), language: "en", alone: !q.has("mixed") };
         }
+        case "same_voices": return args.clips.map((c, n) => c.lines.map((_, i) => (n % 2 ? [1, 0, 1] : [0, 1, 0])[i % 3])); // Friends swap places every other clip
         case "list_music": return mockSongs;
         case "add_music": { const name = decodeURIComponent(options.headers.name); if (!/\.(mp3|m4a|aac|wav|flac|ogg)$/i.test(name)) throw "That kind of file can't be used. Pick an MP3, M4A, AAC, WAV, FLAC or OGG file."; const s = { path: URL.createObjectURL(new Blob([args])), name: name.replace(/\.\w+$/, "") }; mockSongs.push(s); return s; }
         case "open_music_folder": return null;

@@ -1404,9 +1404,10 @@ fn main() -> Result<()> {
         // words <model folder> <file> [from ms] [to ms] [--language=<code>] [--json]: the
         // captions of a video or a sound file. The model is downloaded if it isn't there.
         Some("words") => {
-            use finals_core::{captions, speech, voice};
+            use finals_core::{captions, speech, voice, who};
             static GO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             let language = args.iter().find_map(|a| a.strip_prefix("--language=")).map(str::to_string);
+            let friends = args.iter().find_map(|a| a.strip_prefix("--friends=")).map(str::to_string);
             let json = args.iter().any(|a| a == "--json");
             let args: Vec<String> = args.iter().filter(|a| !a.starts_with("--")).cloned().collect();
             let [_, _, dir, file, range @ ..] = args.as_slice() else { anyhow::bail!("usage: words <model folder> <file> [from ms] [to ms] [--language=<code>] [--json]") };
@@ -1422,16 +1423,44 @@ fn main() -> Result<()> {
             let ears = voice::Model::load();
             let talk = voice::talk(&sound, |s| ears.hear(s));
             let threads = std::thread::available_parallelism().map_or(4, |n| n.get() / 2).clamp(2, 8);
-            let said = speech::hear(&speech::file(dir), &sound, &talk, language.as_deref(), threads, &GO)?;
+            // --friends=<folder with ONNX Runtime>: tells voices apart first.
+            let people = match friends {
+                Some(runtime) => {
+                    who::fetch(dir, &mut |_| {}, &|| false)?;
+                    finals_core::netread::fetch(Path::new(&runtime))?;
+                    let mut v = who::Voices::open(dir, Path::new(&runtime))?;
+                    who::split(&sound, &talk, |s| v.print(s))?
+                }
+                None => vec![talk],
+            };
+            let (mut said, mut lines) = (speech::Said::default(), Vec::new());
+            for (n, talk) in people.iter().enumerate() {
+                let one = speech::hear(&speech::file(dir), &sound, talk, language.as_deref().or(said.language.as_deref()), threads, &GO)?;
+                lines.extend(captions::lines(&one.words).into_iter().map(|l| captions::Line { who: Some(n as u32 + 1), ..l }));
+                said.words.extend(one.words);
+                said.language = said.language.or(one.language);
+            }
+            lines.sort_by_key(|l| l.from);
             let took = t.elapsed().as_secs_f32();
-            let mut lines = captions::lines(&said.words);
             lines.iter_mut().for_each(|l| (l.from, l.to) = (l.from + from, l.to + from));
             if json {
                 println!("{}", serde_json::json!({ "language": said.language, "lines": lines, "words": said.words.iter().map(|w| (w.from + from, w.to + from, &w.text)).collect::<Vec<_>>() }));
             } else {
                 println!("{file}: {:?}, {} words in {took:.1} s", said.language, said.words.len());
-                lines.iter().for_each(|l| println!("  {:7.2} to {:7.2}  {}", l.from as f32 / 1000.0, l.to as f32 / 1000.0, l.text));
+                lines.iter().for_each(|l| println!("  {:7.2} to {:7.2}  {}: {}", l.from as f32 / 1000.0, l.to as f32 / 1000.0, l.who.unwrap_or(0), l.text));
             }
+            Ok(())
+        }
+        // discord <program.exe, ...> <secs> <out.raw>: what a program plays, by
+        // itself, as Discord's sound is kept.
+        Some("discord") => {
+            let [_, _, names, secs, out] = args.as_slice() else { anyhow::bail!("usage: discord <program.exe, ...> <secs> <out.raw>") };
+            let all = finals_core::discord::sample(names, secs.parse()?)?;
+            let frames: Vec<[i16; 2]> = all.iter().flat_map(|p| p.1.clone()).collect();
+            let loudest = frames.iter().flatten().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+            let late = all.windows(2).map(|w| (w[1].0 - w[0].0) / 10_000 - w[0].1.len() as i64 / 48).filter(|d| d.abs() > 5).count();
+            println!("{} packets, {:.2} s of sound, loudest {loudest}, {late} jumps in time", all.len(), frames.len() as f32 / 48_000.0);
+            std::fs::write(out, frames.iter().flatten().flat_map(|s| s.to_le_bytes()).collect::<Vec<u8>>())?;
             Ok(())
         }
         // moments <root>: the best moments of every saved game.

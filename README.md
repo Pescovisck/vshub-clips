@@ -27,7 +27,8 @@ The app is in early development. Version 1.0.0 will be the first full release.
   video, or let the app pick the best. Transitions are added for you, and you can
   put your own music under it.
 - **Captions.** Off until you turn them on: what you say is written on the video, on your
-  own PC, and you can fix the words before you create it.
+  own PC, and you can fix the words before you create it. Friends on Discord can have
+  captions in their own colors.
 - **Reel of the night.** Off until you turn it on in Settings: closing the game makes
   one vertical video of your best moments since you started playing.
 - **Layouts.** Make videos vertical, wide, square, portrait 4:5 or a size of your
@@ -99,6 +100,7 @@ is running, VSHUB Clips just shows its matches.
 | Microphone | Off | Records your voice with the game |
 | Find when you laugh or shout | On | Only works with the microphone on |
 | Captions from your voice | Off | Downloads 190 MB once, and keeps your voice by itself next to new recordings |
+| Friends on Discord too | Off | For captions: keeps what Discord plays by itself next to new recordings, and downloads 43 MB once |
 | Storage limit | 40 GB | Over the limit, the oldest matches lose their video first. Their stats stay. |
 | Delete old match videos | Never | Deletes the video of matches older than 7 to 180 days. Their stats, your saved clips and matches you keep (the pin in Matches) stay. |
 | Start with Windows | On | Opens hidden in the tray |
@@ -108,7 +110,9 @@ is running, VSHUB Clips just shows its matches.
 Recordings, stats and clips stay on your PC, and there's no account. Listening for
 laughs and shouts happens on your PC too, and only the times are kept. So does writing
 captions. For those your voice is also kept by itself, in the `voice` folder next to the
-recordings, until the video of the match is deleted.
+recordings, until the video of the match is deleted. If you turn on captions for friends,
+the same goes for what Discord plays, in the `friends` folder: let your friends know. What
+tells their voices apart is worked out when captions are written, and never kept.
 
 The app goes online to look for new versions on GitHub, which you can turn off,
 and to download the public leaderboard when it compares your rank score with the
@@ -239,6 +243,9 @@ That license doesn't cover:
   (`app/assets/voice-license.txt`).
 - whisper.cpp, by Georgi Gerganov and others, which is under the MIT License
   (`app/assets/captions-license.txt`).
+- The model that tells voices apart, WeSpeaker's ResNet34 trained on VoxCeleb, which is
+  under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). It isn't part of the
+  installer.
 - The text models, made from PaddleOCR's PP-OCRv6 as packed by RapidOCR, under the Apache
   License 2.0 (`app/textnet/license.txt`).
 - The map pictures (`ui/img/maps`), rank icons (`ui/img/ranks`) and other artwork from

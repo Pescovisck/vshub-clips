@@ -672,12 +672,14 @@ body:has(#im-bar:not([hidden])) { --bar: 47px; }
 .rl-cap .row { display: flex; gap: 8px; margin-top: 8px; } .rl-cap .row:empty { display: none; }
 .cn-v { position: relative; }
 .cap-over { position: absolute; z-index: 1; left: 5%; right: 5%; bottom: 90px; text-align: center; pointer-events: none; }
-.cap-over span { font: 800 26px/1.2 "Geist", "Segoe UI", sans-serif; color: #fff; -webkit-text-stroke: 6px #0d0d0d; paint-order: stroke fill; }
+.cap-over span { display: block; font: 800 26px/1.2 "Geist", "Segoe UI", sans-serif; color: #fff; -webkit-text-stroke: 6px #0d0d0d; paint-order: stroke fill; }
 .cn-b.cap-b { flex-basis: 380px; } .cap-b { display: flex; flex-direction: column; min-height: 0; max-height: 82vh; }
 .page .cap-b p { margin: 0 0 10px; } .cap-b p:empty { display: none; }
 .cap-n { display: flex; align-items: center; gap: 10px; margin: 12px 0; } .cap-n span { flex: 1; min-width: 0; } .cap-n small { display: block; color: var(--muted); }
 .cap-list { flex: 0 1 auto; min-height: 0; overflow-y: auto; margin-bottom: 12px; }
 .cap-l { display: flex; align-items: center; gap: 6px; padding: 3px; } .cap-l .btn { flex: none; min-width: 58px; font-family: var(--font-mono); }
-.cap-l textarea { flex: 1; width: 0; min-width: 0; padding: 7px 10px; border: 1px solid var(--line-2); border-radius: 2px; background: var(--panel-2); color: var(--text); font-size: 15px; font-weight: 500; line-height: 1.35; resize: none; }
+.cap-l textarea { flex: 1; width: 0; min-width: 0; padding: 7px 10px; border: 1px solid var(--line-2); border-radius: 2px; background: var(--panel-2); color: var(--text); font-size: 15px; font-weight: 500; line-height: 1.35; resize: none; field-sizing: content; }
 .cap-lang { display: flex; align-items: center; gap: 12px; margin: 16px 0; font-weight: 700; } .cap-lang select { flex: 1; min-width: 0; }
 @media (max-width: 1000px) { .cap-b { max-height: none; } }
+.cap-who { flex: none; width: 92px; padding: 8px 4px; border: 1px solid var(--line-2); border-left: 4px solid var(--who); border-radius: 2px; background: var(--panel-2); color: var(--text); font-size: 14px; }
+#cap-fr { margin-top: 12px; } #cap-fr[hidden] { display: none; }

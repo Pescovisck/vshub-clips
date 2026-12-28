@@ -6,6 +6,16 @@ one for fixes and small changes. Every build has its own number, also the ones
 only made for testing, so some numbers are skipped here: what was new in those
 is under the version that was published after them.
 
+## 0.25.0 (2026-12-27)
+
+- Captions for your friends on Discord too, each in their own color. Turn on Friends on Discord too, under
+  Captions in the reel or in Settings > Audio. New matches then also keep what Discord plays, by itself on your PC,
+  until the match's video goes. It's off unless you turn it on, and needs a download of about 43 MB. Tell your
+  friends that they're recorded.
+- When several people talk at once, everyone is heard on their own, and their captions show at the same time.
+- Check the words shows who says each line, and you can change it.
+- Captions are written faster when there's silence in a clip.
+
 ## 0.24.2 (2026-12-27)
 
 - Captions in reels: what you say is written on the video, in step with slow motion too. Turn them on in the reel's

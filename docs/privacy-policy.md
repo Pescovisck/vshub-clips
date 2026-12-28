@@ -10,7 +10,9 @@ Versus Hub. This policy covers the app, not the Versus Hub website.
 Your recordings, clips, match reports, statistics, settings and in-game name are stored on
 your computer. If you turn the microphone on, your voice is part of the recordings. If you
 also turn captions on, your voice is kept by itself next to them, until the video of the match is
-deleted, and turned into words on your computer. We don't
+deleted, and turned into words on your computer. If you
+turn on captions for friends on Discord, what Discord plays while you're in a match is kept the same
+way. We don't
 receive any of this. The app has no account, no ads and no usage tracking, and it lets no
 one else show ads or other content in it. It stores its own settings on your computer and
 uses no tracking cookies.
