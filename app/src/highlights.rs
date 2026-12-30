@@ -56,6 +56,8 @@ pub struct Moment {
     pub score: u32,
     /// Your last elim in it, for slow motion and a zoom in a reel.
     pub big_ms: Option<i64>,
+    /// Every one of your elims in this moment, in order.
+    pub elims_ms: Vec<i64>,
     /// When each thing that counts in it happened, in order.
     #[serde(skip)]
     at: Vec<i64>,
@@ -69,8 +71,8 @@ impl Moment {
 }
 
 /// Elims this close together belong to one moment.
-const ELIM_GAP: i64 = 10_000;
-const REVIVE_GAP: i64 = 12_000;
+const ELIM_GAP: i64 = 6_000;
+const REVIVE_GAP: i64 = 7_000;
 /// A kill feed row stays up this long, and can be read again until then.
 const REREAD: i64 = 8_000;
 /// Your elims this long before a wipe were part of it: a little longer than a
@@ -79,6 +81,10 @@ const WIPE_BEFORE: i64 = DEAD_MS + 15_000;
 /// The kill feed says a team is down within this of its last player.
 const WIPE_ROW: i64 = 20_000;
 const PAYBACK: i64 = 30_000;
+/// Show the death leading into a payback only when revenge comes this fast;
+/// otherwise focus on the payback elim instead of the death screen.
+const PAYBACK_SHOW_DEATH: i64 = 9_000;
+const PAYBACK_LEAD: i64 = 4_000;
 /// Two of you taking each other out at once: the feed can say it either way
 /// round, and it isn't a payback.
 const TRADE: i64 = 1_000;
@@ -86,17 +92,23 @@ const TRADE: i64 = 1_000;
 const WIN_AFTER: i64 = 30_000;
 /// Shown before the first event, for the fight that led to it, and after the
 /// last.
-const LEAD: i64 = 8_000;
-const TAIL: i64 = 4_000;
+const LEAD: i64 = 3_000;
+const TAIL: i64 = 2_000;
+const MIN_LEAD: i64 = 1_500;
+const MIN_TAIL: i64 = 1_500;
 /// A win is shown too: WINNERS comes up 5 to 11 s after the last elim.
-const WIN_TAIL: i64 = 14_000;
+const WIN_TAIL: i64 = 11_000;
 /// Shown before you laughed or shouted, for what it was about, and after.
-const REACT_LEAD: i64 = 10_000;
+const REACT_LEAD: i64 = 6_000;
 const REACT_TAIL: i64 = 2_000;
+/// Shown before a manual bookmark.
+const MARK_LEAD: i64 = 11_000;
 /// A match has at most this many moments that are only a reaction.
 const REACTIONS: usize = 3;
-/// Moments that share footage become one, up to this long.
-const LONGEST: i64 = 60_000;
+/// Every generated highlight stays strictly within 5 to 15 seconds.
+const MIN_LEN: i64 = 5_000;
+const MAX_LEN: i64 = 15_000;
+const MAX_ACTION_SPAN: i64 = MAX_LEN - MIN_LEAD - MIN_TAIL;
 
 /// The moments of a game that can be watched, best first. `footage` is the
 /// start and end of each file still there.
@@ -121,6 +133,7 @@ pub fn singles(s: &Session, footage: &[(i64, i64)], found: &[Moment]) -> Vec<Mom
         }
         x.weapons = vec![e.weapon.clone()];
         x.big_ms = Some(e.t_ms);
+        x.elims_ms = vec![e.t_ms];
         // Nothing is shown twice.
         x.from_ms = x.from_ms.max(shown_to);
         shown_to = x.to_ms;
@@ -142,7 +155,10 @@ pub fn whole(s: &Session, (from_ms, to_ms): (i64, i64)) -> Moment {
         (best.kind, best.count, best.at) = (MomentKind::Elims, elims.len() as u32, elims.iter().map(|e| e.t_ms).collect());
         best.span_ms = best.at[best.at.len() - 1] - best.at[0];
     }
-    Moment { from_ms, to_ms, big_ms: elims.last().map(|e| e.t_ms), weapons: elims.iter().map(|e| e.weapon.clone()).collect(), ..best }
+    let mut elims_ms: Vec<i64> = elims.iter().map(|e| e.t_ms).collect();
+    elims_ms.sort_unstable();
+    elims_ms.dedup();
+    Moment { from_ms, to_ms, big_ms: elims_ms.last().copied(), elims_ms, weapons: elims.iter().map(|e| e.weapon.clone()).collect(), ..best }
 }
 
 /// Whether most of your elims have a weapon: then your name was found in the
@@ -153,7 +169,7 @@ pub fn mostly_known(found: &[Session]) -> bool {
 }
 
 /// In order.
-pub(crate) fn own_elims(s: &Session) -> Vec<Event> {
+pub fn own_elims(s: &Session) -> Vec<Event> {
     let mut v: Vec<Event> = s.matches.iter().flat_map(|m| elims_of(m, s.settled)).collect();
     v.sort_by_key(|e| e.t_ms);
     v
@@ -163,6 +179,27 @@ pub(crate) fn own_elims(s: &Session) -> Vec<Event> {
 /// match when the scoreboard's count leaves room for it (another was missed
 /// then), but it's no second elim to show. Two in a row on the same player
 /// have two rows in the kill feed.
+/// Are two elim reads within `REREAD` likely the same victim?
+/// Allows small OCR misreads (e.g. "Harow" vs "Harrow") unless the teams
+/// disagree or the names only differ in ASCII digits (e.g. "Player1" vs "Player2").
+fn same_victim(a: &Event, b: &Event) -> bool {
+    let (Some(x), Some(y)) = (a.detail.as_deref(), b.detail.as_deref()) else { return false };
+    if x == y {
+        return true;
+    }
+    if let (Some(ta), Some(tb)) = (a.team.as_deref(), b.team.as_deref()) {
+        if ta != tb {
+            return false;
+        }
+    }
+    let skeleton = |s: &str| s.chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
+    let digits = |s: &str| s.chars().filter(|c| c.is_ascii_digit()).collect::<String>();
+    if !digits(x).is_empty() && !digits(y).is_empty() && digits(x) != digits(y) && skeleton(x).eq_ignore_ascii_case(&skeleton(y)) {
+        return false;
+    }
+    crate::text::name_similarity(x, y) >= 0.72
+}
+
 fn elims_of(m: &Match, settled: bool) -> Vec<Event> {
     let mut all: Vec<&Event> = m.events.iter().filter(|e| e.kind == EventKind::Elim).filter(counts).collect();
     all.sort_by_key(|e| e.t_ms);
@@ -171,7 +208,7 @@ fn elims_of(m: &Match, settled: bool) -> Vec<Event> {
     }
     let mut same: Vec<Vec<&Event>> = Vec::new();
     for e in all {
-        let last = |g: &Vec<&Event>| e.detail.is_some() && g[0].detail == e.detail && e.t_ms - g[g.len() - 1].t_ms <= REREAD;
+        let last = |g: &Vec<&Event>| same_victim(g[0], e) && e.t_ms - g[g.len() - 1].t_ms <= REREAD;
         match same.iter_mut().rev().find(|g| last(g)) {
             Some(g) => g.push(e),
             None => same.push(vec![e]),
@@ -181,10 +218,20 @@ fn elims_of(m: &Match, settled: bool) -> Vec<Event> {
     let mut out: Vec<Event> = Vec::new();
     for g in same {
         let (first, last) = (g[0].t_ms, g[g.len() - 1].t_ms);
+        // Canonical victim: most frequent spelling, then longest, then latest.
+        let mut counts_map: std::collections::HashMap<&str, (usize, usize, usize)> = std::collections::HashMap::new();
+        for (idx, e) in g.iter().enumerate() {
+            if let Some(name) = e.detail.as_deref() {
+                let entry = counts_map.entry(name).or_insert((0, name.len(), idx));
+                entry.0 += 1;
+                entry.2 = idx;
+            }
+        }
+        let canon = counts_map.into_iter().max_by_key(|&(_, score)| score).map(|(name, _)| name);
         let rows = m
             .kills
             .iter()
-            .filter(|k| !k.duplicate && !k.revive && !k.team_wipe && !k.self_kill && k.victim == g[0].detail)
+            .filter(|k| !k.duplicate && !k.revive && !k.team_wipe && !k.self_kill && canon.is_some() && k.victim.as_deref() == canon)
             .filter(|k| k.player_involved || me.is_some_and(|me| crate::text::name_similarity(&k.killer_raw, me) >= 0.78))
             .filter(|k| (first - 3_000..=last + 3_000).contains(&k.t_ms))
             .count();
@@ -195,6 +242,11 @@ fn elims_of(m: &Match, settled: bool) -> Vec<Event> {
         // The first read is the closest to when it happened; the weapon may
         // be on another. What you confirmed yourself is never left out.
         let mut keep: Vec<Event> = g.iter().enumerate().filter(|(i, e)| *i < rows.max(1) || e.user_locked).map(|(_, e)| (*e).clone()).collect();
+        if let Some(name) = canon {
+            if !keep[0].user_locked && keep[0].user_who.is_none() {
+                keep[0].detail = Some(name.to_string());
+            }
+        }
         if keep.iter().all(|e| e.weapon.is_none()) {
             keep[0].weapon = g.iter().find_map(|e| e.weapon.clone());
         }
@@ -227,10 +279,58 @@ fn runs<'a>(events: &[&'a Event], gap: i64) -> Vec<Vec<&'a Event>> {
     out
 }
 
+/// Fits a footage window around `[first, last]` using `lead` and `tail` while
+/// staying strictly within `MIN_LEN..=MAX_LEN`.
+fn fit_window(first: i64, last: i64, lead: i64, tail: i64) -> (i64, i64) {
+    let mut from = first - lead;
+    let mut to = last + tail;
+    if to - from > MAX_LEN {
+        if last - first <= MAX_ACTION_SPAN {
+            let slack = MAX_LEN - (last - first);
+            let extra = slack - MIN_LEAD - MIN_TAIL;
+            let l = MIN_LEAD + (extra * lead) / (lead + tail).max(1);
+            let t = slack - l;
+            from = first - l;
+            to = last + t;
+        } else {
+            to = last + MIN_TAIL;
+            from = to - MAX_LEN;
+        }
+    }
+    if to - from < MIN_LEN {
+        let need = MIN_LEN - (to - from);
+        from -= (need + 1) / 2;
+        to += need / 2;
+    }
+    (from, to)
+}
+
+/// Splits a long continuous run into windows of span `<= max_span`, peeling
+/// from the end so the climax stays intact.
+fn split_long_run<'a>(run: Vec<&'a Event>, max_span: i64) -> Vec<Vec<&'a Event>> {
+    if run.len() <= 1 || run[run.len() - 1].t_ms - run[0].t_ms <= max_span {
+        return vec![run];
+    }
+    let mut chunks = Vec::new();
+    let mut end = run.len();
+    while end > 0 {
+        let last_t = run[end - 1].t_ms;
+        let mut start = end - 1;
+        while start > 0 && last_t - run[start - 1].t_ms <= max_span {
+            start -= 1;
+        }
+        chunks.push(run[start..end].to_vec());
+        end = start;
+    }
+    chunks.reverse();
+    chunks
+}
+
 /// `at` is when each thing that counts happened, in order.
 fn moment(kind: MomentKind, count: usize, at: Vec<i64>, score: u32) -> Moment {
     let (first, last) = (at[0], at[at.len() - 1]);
-    Moment { kind, count: count as u32, wipes: 0, span_ms: last - first, who: None, also: Vec::new(), weapons: Vec::new(), from_ms: first - LEAD, to_ms: last + TAIL, score, big_ms: None, at }
+    let (from_ms, to_ms) = fit_window(first, last, LEAD, TAIL);
+    Moment { kind, count: count as u32, wipes: 0, span_ms: last - first, who: None, also: Vec::new(), weapons: Vec::new(), from_ms, to_ms, score, big_ms: None, elims_ms: Vec::new(), at }
 }
 
 fn times(events: &[&Event]) -> Vec<i64> {
@@ -254,7 +354,19 @@ fn reaction(r: &Reaction) -> Moment {
     };
     let secs = ((r.end_ms - r.start_ms) / 1000).clamp(0, 6) as u32;
     let score = 18 + (r.strength.clamp(0.0, 1.0) * 10.0) as u32 + secs;
-    Moment { from_ms: r.start_ms - REACT_LEAD, to_ms: r.end_ms + REACT_TAIL, ..moment(kind, 1, vec![r.start_ms, r.end_ms], score) }
+    let mut from_ms = r.start_ms - REACT_LEAD;
+    let mut to_ms = r.end_ms + REACT_TAIL;
+    if to_ms - from_ms > MAX_LEN {
+        from_ms = r.start_ms - 4_000.min(REACT_LEAD);
+        to_ms = (from_ms + MAX_LEN).min(r.end_ms + REACT_TAIL);
+        from_ms = to_ms - MAX_LEN;
+    }
+    if to_ms - from_ms < MIN_LEN {
+        let need = MIN_LEN - (to_ms - from_ms);
+        from_ms -= (need + 1) / 2;
+        to_ms += need / 2;
+    }
+    Moment { from_ms, to_ms, ..moment(kind, 1, vec![r.start_ms, r.end_ms], score) }
 }
 
 fn of_match(m: &Match, reactions: &[Reaction], settled: bool) -> Vec<Moment> {
@@ -283,7 +395,7 @@ fn of_match(m: &Match, reactions: &[Reaction], settled: bool) -> Vec<Moment> {
         of_wipes.push((w, mine));
     }
 
-    for r in runs(&elims, ELIM_GAP).into_iter().filter(|r| r.len() >= 2) {
+    for r in runs(&elims, ELIM_GAP).into_iter().flat_map(|r| split_long_run(r, MAX_ACTION_SPAN)).filter(|r| r.len() >= 2) {
         let n = r.len();
         let mut x = moment(MomentKind::Elims, n, times(&r), [0, 0, 40, 70, 90][n.min(4)] + 15 * n.saturating_sub(4) as u32);
         // Teams finished off along the way with one elim each; with more it's
@@ -294,9 +406,20 @@ fn of_match(m: &Match, reactions: &[Reaction], settled: bool) -> Vec<Moment> {
     }
     for (w, mine) in &of_wipes {
         if mine.len() >= 2 {
-            let mut x = moment(MomentKind::TeamWipe, mine.len(), times(mine), 60 + 20 * mine.len() as u32);
-            // Someone else may have had the last one.
-            x.to_ms = x.to_ms.max(w.t_ms + TAIL);
+            let last_elim = mine[mine.len() - 1].t_ms;
+            let wipe_end = w.t_ms.max(last_elim);
+            let shown_end = if wipe_end - last_elim <= MAX_ACTION_SPAN { wipe_end } else { last_elim };
+            let cluster = runs(mine, ELIM_GAP).pop().unwrap_or_else(|| mine.clone());
+            let mut start = cluster.len() - 1;
+            while start > 0 && shown_end - cluster[start - 1].t_ms <= MAX_ACTION_SPAN {
+                start -= 1;
+            }
+            let shown = &cluster[start..];
+            let (from_ms, to_ms) = fit_window(shown[0].t_ms, shown_end, LEAD, TAIL);
+            let mut x = moment(MomentKind::TeamWipe, mine.len(), times(shown), 60 + 20 * mine.len() as u32);
+            x.span_ms = last_elim - mine[0].t_ms;
+            x.from_ms = from_ms;
+            x.to_ms = to_ms;
             x.wipes = 1;
             found.push(x);
         }
@@ -304,7 +427,12 @@ fn of_match(m: &Match, reactions: &[Reaction], settled: bool) -> Vec<Moment> {
     let same = |a: &Event, b: &Event| a.detail.is_some() && a.detail == b.detail;
     for d in &deaths {
         if let Some(e) = elims.iter().find(|e| same(e, d) && (TRADE..=PAYBACK).contains(&(e.t_ms - d.t_ms))) {
-            let mut x = moment(MomentKind::Payback, 1, vec![d.t_ms, e.t_ms], 30);
+            let mut x = if e.t_ms - d.t_ms <= PAYBACK_SHOW_DEATH {
+                moment(MomentKind::Payback, 1, vec![d.t_ms, e.t_ms], 30)
+            } else {
+                let (from_ms, to_ms) = fit_window(e.t_ms, e.t_ms, PAYBACK_LEAD, TAIL);
+                Moment { span_ms: e.t_ms - d.t_ms, from_ms, to_ms, ..moment(MomentKind::Payback, 1, vec![e.t_ms], 30) }
+            };
             x.who = e.detail.clone();
             found.push(x);
         }
@@ -312,17 +440,19 @@ fn of_match(m: &Match, reactions: &[Reaction], settled: bool) -> Vec<Moment> {
     if let (Some(EndKind::Victory), Some(end), Some(e)) = (m.end_kind, m.ended_ms, elims.last()) {
         if end >= e.t_ms && end - e.t_ms <= WIN_AFTER {
             // Not past the end of the match, which is read a little late.
-            let to_ms = (e.t_ms + WIN_TAIL).min(end + TAIL);
-            found.push(Moment { to_ms, ..moment(MomentKind::Winner, 1, vec![e.t_ms], 50) });
+            let from_ms = e.t_ms - LEAD;
+            let to_ms = (e.t_ms + WIN_TAIL).min(end + TAIL).max(from_ms + MIN_LEN).min(from_ms + MAX_LEN);
+            found.push(Moment { from_ms, to_ms, ..moment(MomentKind::Winner, 1, vec![e.t_ms], 50) });
         }
     }
-    for r in runs(&revives, REVIVE_GAP).into_iter().filter(|r| r.len() >= 2) {
+    for r in runs(&revives, REVIVE_GAP).into_iter().flat_map(|r| split_long_run(r, MAX_ACTION_SPAN)).filter(|r| r.len() >= 2) {
         let n = r.len();
         found.push(moment(MomentKind::Revives, n, times(&r), 15 + 10 * n as u32));
     }
     // Marks are made just after something happened.
     for b in of(EventKind::Bookmark) {
-        found.push(Moment { from_ms: b.t_ms - 15_000, ..moment(MomentKind::Marked, 1, vec![b.t_ms], 100) });
+        let (from_ms, to_ms) = fit_window(b.t_ms, b.t_ms, MARK_LEAD, TAIL);
+        found.push(Moment { from_ms, to_ms, ..moment(MomentKind::Marked, 1, vec![b.t_ms], 100) });
     }
     let during = |r: &&Reaction| r.start_ms >= m.started_ms && m.ended_ms.is_none_or(|e| r.start_ms <= e + TAIL);
     found.extend(reactions.iter().filter(during).map(reaction));
@@ -335,9 +465,11 @@ fn of_match(m: &Match, reactions: &[Reaction], settled: bool) -> Vec<Moment> {
     });
     for x in &mut out {
         x.weapons = elims.iter().filter(|e| x.at.contains(&e.t_ms)).map(|e| e.weapon.clone()).collect();
-        // One that counts in it, or else any that's shown: you marked it, or laughed.
-        let last = |own: &dyn Fn(i64) -> bool| elims.iter().map(|e| e.t_ms).filter(|t| own(*t)).max();
-        x.big_ms = last(&|t| x.at.contains(&t)).or_else(|| last(&|t| (x.from_ms..=x.to_ms).contains(&t)));
+        let mut inside: Vec<i64> = elims.iter().map(|e| e.t_ms).filter(|t| (x.from_ms..=x.to_ms).contains(t)).collect();
+        inside.sort_unstable();
+        inside.dedup();
+        x.big_ms = inside.last().copied();
+        x.elims_ms = inside;
     }
     out
 }
@@ -351,7 +483,7 @@ fn joined(mut found: Vec<Moment>) -> Vec<Moment> {
             let shared = a.to_ms.min(m.to_ms) - a.from_ms.max(m.from_ms);
             if a.kind == MomentKind::TeamWipe && m.kind == a.kind {
                 // One team right after another.
-                return shared > 0 && a.to_ms.max(m.to_ms) - a.from_ms.min(m.from_ms) <= LONGEST;
+                return shared > 0 && a.to_ms.max(m.to_ms) - a.from_ms.min(m.from_ms) <= MAX_LEN;
             }
             shared * 2 >= (a.to_ms - a.from_ms).min(m.to_ms - m.from_ms)
         };
@@ -373,9 +505,9 @@ fn joined(mut found: Vec<Moment>) -> Vec<Moment> {
             a.score += m.score / 2;
         }
         // The best one's own events stay the ones counted; the footage grows
-        // to show both.
+        // to show both, within MAX_LEN.
         let (from, to) = (a.from_ms.min(m.from_ms), a.to_ms.max(m.to_ms));
-        if to - from <= LONGEST {
+        if to - from <= MAX_LEN {
             (a.from_ms, a.to_ms) = (from, to);
         }
     }
@@ -444,10 +576,11 @@ mod tests {
 
     #[test]
     fn elims_close_together_are_one_moment() {
-        let m = find(&game(vec![elim(100_000, "A", "pink"), elim(106_000, "B", "orange"), elim(115_000, "C", "pink"), elim(130_000, "D", "pink")], &[], None));
+        let m = find(&game(vec![elim(100_000, "A", "pink"), elim(104_000, "B", "orange"), elim(109_000, "C", "pink"), elim(120_000, "D", "pink")], &[], None));
         assert_eq!(m.len(), 1, "{m:?}");
-        assert_eq!((m[0].kind, m[0].count, m[0].span_ms), (MomentKind::Elims, 3, 15_000));
-        assert_eq!((m[0].from_ms, m[0].to_ms, m[0].big_ms), (92_000, 119_000, Some(115_000)));
+        assert_eq!((m[0].kind, m[0].count, m[0].span_ms), (MomentKind::Elims, 3, 9_000));
+        assert_eq!((m[0].from_ms, m[0].to_ms, m[0].big_ms), (97_000, 111_000, Some(109_000)));
+        assert_eq!(m[0].elims_ms, vec![100_000, 104_000, 109_000]);
     }
 
     #[test]
@@ -465,7 +598,7 @@ mod tests {
         let one = own_elims(&s);
         assert_eq!((one.len(), one[0].t_ms, one[0].weapon.as_deref()), (1, 100_000, Some("AKM")));
         // Back up at once and taken out again: two rows.
-        let s = with(vec![gun(100_000), gun(107_000)], &[100_000, 107_000]);
+        let s = with(vec![gun(100_000), gun(105_000)], &[100_000, 105_000]);
         assert_eq!(find(&s)[0].count, 2);
         // Later than a row stays up, or confirmed by you.
         assert_eq!(own_elims(&with(vec![gun(100_000), gun(109_000)], &[100_000])).len(), 2);
@@ -476,9 +609,31 @@ mod tests {
     }
 
     #[test]
+    fn misread_name_does_not_make_a_double_elim() {
+        let row = |t: i64, v: &str| -> crate::lobby::KillRec { serde_json::from_value(serde_json::json!({"t_ms": t, "killer_raw": "P", "victim_raw": v, "victim": v, "player_involved": true})).unwrap() };
+        let mut s = game(vec![elim(100_000, "Harow", "pink"), elim(102_000, "Harrow", "pink"), elim(105_000, "Harrow", "pink")], &[], None);
+        s.matches[0].kills = vec![row(100_000, "Harow"), row(102_000, "Harrow")];
+        let one = own_elims(&s);
+        assert_eq!(one.len(), 1, "{one:?}");
+        assert_eq!((one[0].t_ms, one[0].detail.as_deref()), (100_000, Some("Harrow")));
+    }
+
+    #[test]
+    fn similar_digit_names_stay_two_elims() {
+        let s = game(vec![elim(100_000, "Player1", "pink"), elim(103_000, "Player2", "pink")], &[], None);
+        assert_eq!(own_elims(&s).len(), 2);
+    }
+
+    #[test]
+    fn different_teams_stay_two_elims() {
+        let s = game(vec![elim(100_000, "Harow", "pink"), elim(103_000, "Harrow", "orange")], &[], None);
+        assert_eq!(own_elims(&s).len(), 2);
+    }
+
+    #[test]
     fn a_moment_knows_its_weapons() {
         let with = |t, who: &str, weapon: Option<&str>| Event { weapon: weapon.map(String::from), ..elim(t, who, "pink") };
-        let m = find(&game(vec![with(100_000, "A", Some("AKM")), with(106_000, "B", None), with(300_000, "C", Some("Sword"))], &[], None));
+        let m = find(&game(vec![with(100_000, "A", Some("AKM")), with(105_000, "B", None), with(300_000, "C", Some("Sword"))], &[], None));
         assert_eq!(m[0].weapons, [Some("AKM".to_string()), None]);
     }
 
@@ -493,12 +648,12 @@ mod tests {
 
     #[test]
     fn a_wipe_you_finished_beats_the_elims_in_it() {
-        let events = || vec![elim(100_000, "A", "pink"), elim(107_000, "B", "pink"), elim(113_000, "C", "pink")];
-        let m = find(&game(events(), &[(113_000, "pink", "blue")], None));
+        let events = || vec![elim(100_000, "A", "pink"), elim(104_000, "B", "pink"), elim(108_000, "C", "pink")];
+        let m = find(&game(events(), &[(108_000, "pink", "blue")], None));
         assert_eq!(m.len(), 1, "{m:?}");
-        assert_eq!((m[0].kind, m[0].count, m[0].span_ms, m[0].also.as_slice()), (MomentKind::TeamWipe, 3, 13_000, &[MomentKind::Elims][..]));
+        assert_eq!((m[0].kind, m[0].count, m[0].span_ms, m[0].also.as_slice()), (MomentKind::TeamWipe, 3, 8_000, &[MomentKind::Elims][..]));
         // Another team finished them, or one elim of it was yours.
-        assert_eq!(find(&game(events(), &[(113_000, "pink", "orange")], None))[0].kind, MomentKind::Elims);
+        assert_eq!(find(&game(events(), &[(108_000, "pink", "orange")], None))[0].kind, MomentKind::Elims);
         assert!(find(&game(vec![elim(100_000, "A", "pink")], &[(101_000, "pink", "blue")], None)).is_empty());
     }
 
@@ -512,13 +667,13 @@ mod tests {
 
     #[test]
     fn two_teams_in_a_row_beat_one() {
-        let events = vec![elim(100_000, "A", "pink"), elim(107_000, "B", "pink"), elim(113_000, "C", "orange"), elim(121_000, "D", "orange")];
-        let m = find(&game(events, &[(107_000, "pink", "blue"), (122_000, "orange", "blue")], None));
+        let events = vec![elim(100_000, "A", "pink"), elim(103_000, "B", "pink"), elim(106_000, "C", "orange"), elim(109_000, "D", "orange")];
+        let m = find(&game(events, &[(103_000, "pink", "blue"), (110_000, "orange", "blue")], None));
         assert_eq!(m.len(), 1, "{m:?}");
-        assert_eq!((m[0].kind, m[0].wipes, m[0].count, m[0].span_ms, m[0].to_ms), (MomentKind::TeamWipe, 2, 4, 21_000, 126_000));
+        assert_eq!((m[0].kind, m[0].wipes, m[0].count, m[0].span_ms, m[0].to_ms), (MomentKind::TeamWipe, 2, 4, 9_000, 112_000));
         // Two at the same moment, then a teammate finishes the same team again.
         let m = find(&game(vec![elim(100_000, "A", "pink"), elim(100_000, "B", "pink")], &[(100_000, "pink", "blue"), (137_000, "pink", "blue")], None));
-        assert_eq!((m.len(), m[0].kind, m[0].wipes, m[0].count, m[0].to_ms), (1, MomentKind::TeamWipe, 1, 2, 104_000));
+        assert_eq!((m.len(), m[0].kind, m[0].wipes, m[0].count, m[0].to_ms), (1, MomentKind::TeamWipe, 1, 2, 102_000));
         // One elim on each of two teams that went down.
         let last = |w| find(&game(vec![elim(100_000, "A", "pink"), elim(103_700, "C", "orange")], w, None))[0].clone();
         let (with, without) = (last(&[(100_000, "pink", "blue"), (103_700, "orange", "blue")]), last(&[]));
@@ -542,8 +697,8 @@ mod tests {
         let e = || vec![elim(100_000, "A", "pink")];
         // Long enough to see WINNERS, but not the podium after it.
         let win = |end| find(&game(e(), &[], Some((end, EndKind::Victory)))).remove(0);
-        assert_eq!((win(125_000).kind, win(125_000).peak_ms(), win(125_000).to_ms), (MomentKind::Winner, 100_000, 114_000));
-        assert_eq!(win(106_000).to_ms, 110_000);
+        assert_eq!((win(125_000).kind, win(125_000).peak_ms(), win(125_000).to_ms), (MomentKind::Winner, 100_000, 111_000));
+        assert_eq!(win(106_000).to_ms, 108_000);
         assert!(find(&game(e(), &[], Some((110_000, EndKind::Out)))).is_empty());
         assert!(find(&game(e(), &[], Some((190_000, EndKind::Victory)))).is_empty());
     }
@@ -558,7 +713,7 @@ mod tests {
         s.reactions = vec![react(ReactionKind::Laugh, 100_000, 104_000, 0.9)];
         let m = find(&s);
         assert_eq!(m.iter().map(|m| m.kind).collect::<Vec<_>>(), [MomentKind::Elims, MomentKind::Laugh]);
-        assert_eq!((m[1].from_ms, m[1].to_ms, m[1].span_ms), (90_000, 106_000, 4_000));
+        assert_eq!((m[1].from_ms, m[1].to_ms, m[1].span_ms), (94_000, 106_000, 4_000));
         // Its footage is gone, or it was in the menus.
         assert_eq!(moments(&s, &[(102_000, 2_000_000)]).len(), 1);
         s.matches[0].started_ms = 200_000;
@@ -573,23 +728,23 @@ mod tests {
         let m = find(&s);
         assert_eq!((m.len(), m[0].kind, m[0].also.as_slice()), (1, MomentKind::Elims, &[MomentKind::Shout][..]));
         assert!(m[0].score > alone);
-        assert_eq!((m[0].count, m[0].from_ms, m[0].to_ms), (2, 92_000, 109_500));
+        assert_eq!((m[0].count, m[0].from_ms, m[0].to_ms), (2, 97_000, 109_500));
     }
 
     #[test]
     fn a_match_spent_laughing_keeps_the_best_three() {
         let mut s = game(vec![], &[], None);
         s.reactions = (0..8).map(|i| react(ReactionKind::Laugh, 100_000 + i * 60_000, 102_000 + i * 60_000, i as f32 / 10.0)).collect();
-        assert_eq!(find(&s).iter().map(|m| m.from_ms).collect::<Vec<_>>(), [510_000, 450_000, 390_000]);
+        assert_eq!(find(&s).iter().map(|m| m.from_ms).collect::<Vec<_>>(), [514_000, 454_000, 394_000]);
     }
 
     #[test]
     fn elims_on_their_own_are_kept_for_weapon_videos() {
         let with = |t, who: &str, weapon: Option<&str>| Event { weapon: weapon.map(String::from), ..elim(t, who, "pink") };
-        let s = game(vec![with(100_000, "A", Some("AKM")), with(106_000, "B", Some("AKM")), with(300_000, "C", Some("Sword")), with(311_000, "D", Some("Sword")), with(500_000, "E", None)], &[], None);
+        let s = game(vec![with(100_000, "A", Some("AKM")), with(105_000, "B", Some("AKM")), with(300_000, "C", Some("Sword")), with(307_000, "D", Some("Sword")), with(500_000, "E", None)], &[], None);
         let all = find(&s);
         let one = singles(&s, &[(0, 2_000_000)], &all);
-        assert_eq!(one.iter().map(|m| (m.kind, m.from_ms, m.to_ms)).collect::<Vec<_>>(), [(MomentKind::Elim, 292_000, 304_000), (MomentKind::Elim, 304_000, 315_000)]);
+        assert_eq!(one.iter().map(|m| (m.kind, m.from_ms, m.to_ms)).collect::<Vec<_>>(), [(MomentKind::Elim, 297_000, 302_000), (MomentKind::Elim, 304_000, 309_000)]);
         assert!(singles(&s, &[(0, 200_000)], &all).is_empty());
     }
 
@@ -615,5 +770,91 @@ mod tests {
         // Only the first two minutes are still there.
         assert_eq!(moments(&s, &[(0, 120_000)]).len(), 1);
         assert!(moments(&s, &[(103_000, 120_000)]).is_empty());
+    }
+
+    #[test]
+    fn slow_team_wipe_focuses_on_finishing_action_without_idle_gap() {
+        let s = game(vec![elim(100_000, "A", "pink"), elim(130_000, "B", "pink")], &[(130_000, "pink", "blue")], None);
+        let m = find(&s);
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert_eq!((m[0].kind, m[0].count, m[0].span_ms, m[0].from_ms, m[0].to_ms), (MomentKind::TeamWipe, 2, 30_000, 127_000, 132_000));
+    }
+
+    #[test]
+    fn slow_payback_skips_death_screen_while_fast_payback_keeps_it() {
+        let died = |t| ev(t, EventKind::Death, "Harrow", "orange");
+        let slow = find(&game(vec![died(100_000), elim(119_000, "Harrow", "orange")], &[], None));
+        assert_eq!((slow[0].kind, slow[0].from_ms, slow[0].to_ms, slow[0].span_ms), (MomentKind::Payback, 115_000, 121_000, 19_000));
+        let fast = find(&game(vec![died(100_000), elim(106_000, "Harrow", "orange")], &[], None));
+        assert_eq!((fast[0].kind, fast[0].from_ms, fast[0].to_ms, fast[0].span_ms), (MomentKind::Payback, 97_000, 108_000, 6_000));
+    }
+
+    #[test]
+    fn long_elim_streak_splits_into_tight_highlights() {
+        let s = game(
+            vec![elim(100_000, "A", "pink"), elim(105_000, "B", "orange"), elim(110_000, "C", "pink"), elim(115_000, "D", "orange"), elim(120_000, "E", "pink")],
+            &[],
+            None,
+        );
+        let m = find(&s);
+        assert_eq!(m.len(), 2, "{m:?}");
+        for x in &m {
+            let len = x.to_ms - x.from_ms;
+            assert!((MIN_LEN..=MAX_LEN).contains(&len), "{x:?} len={len}");
+        }
+        assert_eq!((m[0].count, m[0].from_ms, m[0].to_ms), (3, 107_000, 122_000));
+        assert_eq!((m[1].count, m[1].from_ms, m[1].to_ms), (2, 97_000, 107_000));
+    }
+
+    #[test]
+    fn all_generated_moments_stay_within_5_to_15_seconds() {
+        let mut events = vec![
+            // Long 5-elim streak
+            elim(100_000, "A", "pink"),
+            elim(105_000, "B", "orange"),
+            elim(110_000, "C", "pink"),
+            elim(115_000, "D", "orange"),
+            elim(120_000, "E", "pink"),
+            // Slow 30s team wipe
+            elim(200_000, "F", "pink"),
+            elim(230_000, "G", "pink"),
+            // Fast double team wipe
+            elim(300_000, "H", "pink"),
+            elim(304_000, "I", "pink"),
+            elim(307_000, "J", "orange"),
+            elim(310_000, "K", "orange"),
+            // Slow 25s payback
+            ev(400_000, EventKind::Death, "Zed", "orange"),
+            elim(425_000, "Zed", "orange"),
+            // Fast 6s payback
+            ev(500_000, EventKind::Death, "Kai", "orange"),
+            elim(506_000, "Kai", "orange"),
+            // Revives
+            ev(600_000, EventKind::Revive, "Moss", "blue"),
+            ev(606_000, EventKind::Revive, "Juno", "blue"),
+            // Bookmark
+            ev(700_000, EventKind::Bookmark, "", ""),
+            // Single with weapon
+            Event { weapon: Some("AKM".into()), ..elim(800_000, "Solo", "pink") },
+            // Winner
+            elim(900_000, "Last", "orange"),
+        ];
+        let mut s = game(
+            events.drain(..).collect(),
+            &[(230_000, "pink", "blue"), (304_000, "pink", "blue"), (311_000, "orange", "blue")],
+            Some((925_000, EndKind::Victory)),
+        );
+        s.reactions = vec![
+            react(ReactionKind::Laugh, 1_000_000, 1_018_000, 0.9),
+            react(ReactionKind::Shout, 1_100_000, 1_100_500, 0.8),
+        ];
+        let found = find(&s);
+        assert!(!found.is_empty());
+        let mut all = found.clone();
+        all.extend(singles(&s, &[(0, 2_000_000)], &found));
+        for x in &all {
+            let len = x.to_ms - x.from_ms;
+            assert!((MIN_LEN..=MAX_LEN).contains(&len), "out of bounds {:?} len={len}", x);
+        }
     }
 }

@@ -1,6 +1,7 @@
-//! Slow motion and a closer look at the big moment of a clip: when the footage
-//! runs slower, how close the picture gets, and the sound at that pace. Nothing
-//! here is about one game or about Windows; `render` does the drawing.
+//! Slow motion and a closer look at the big moments of a clip: when the footage
+//! runs slower, how close the picture gets, how effects are mixed across any
+//! eliminations, and the sound at that pace. Nothing here is about one game or
+//! about Windows; `render` does the drawing.
 
 use crate::clip::TICKS_PER_MS;
 use crate::scene::{Rect, SOUND_BLOCK};
@@ -9,6 +10,65 @@ use crate::scene::{Rect, SOUND_BLOCK};
 const SLOWER: f64 = 2.5;
 /// How many times bigger the picture gets.
 const CLOSER: f32 = 1.35;
+
+/// How much footage plays after the last elim of the video before it ends.
+pub const FINALE_TAIL_MS: i64 = 900;
+/// Video and audio fade-to-black length at the end of a video ending on an elim.
+pub const FADE_OUT_MS: i64 = 1_000;
+
+/// Minimum time between two accented elims inside one clip.
+const HIT_GAP_MS: i64 = 2_600;
+/// Minimum time between two slow-motion hits inside one clip.
+const SLOW_GAP_MS: i64 = 4_500;
+/// Keep hits away from the very edges of a clip.
+const EDGE_START_MS: i64 = 300;
+const EDGE_END_MS: i64 = 200;
+
+/// Smart reel splicing keeps this much footage after an action burst before
+/// cutting out idle dead air, and this much before the next action burst.
+pub const SPLICE_POST_MS: i64 = 1_500;
+pub const SPLICE_PRE_MS: i64 = 2_200;
+/// Minimum idle middle time removed to justify inserting a splice transition.
+pub const SPLICE_MIN_CUT_MS: i64 = 2_500;
+/// Minimum sub-segment duration so `transition::plan` always gets full transitions.
+pub const SPLICE_MIN_SEG_MS: i64 = 2_000;
+
+/// One kept sub-segment of a clip after smart splicing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpliceSegment {
+    pub from_ms: i64,
+    pub to_ms: i64,
+    pub elims_ms: Vec<i64>,
+}
+
+/// Splits a clip around idle middle gaps between eliminations so long dead
+/// stretches are cut out with transitions in a reel. Returns a single segment
+/// unchanged when there is nothing worth cutting.
+pub fn splice_clip(clip: &ClipInput) -> Vec<SpliceSegment> {
+    let mut elims: Vec<i64> = clip.elims_ms.iter().copied().filter(|&t| t > clip.from_ms && t < clip.to_ms).collect();
+    elims.sort_unstable();
+    elims.dedup();
+    if elims.len() < 2 || clip.to_ms - clip.from_ms < SPLICE_MIN_SEG_MS * 2 + SPLICE_MIN_CUT_MS {
+        return vec![SpliceSegment { from_ms: clip.from_ms, to_ms: clip.to_ms, elims_ms: elims }];
+    }
+    let mut out = Vec::new();
+    let mut seg_start = clip.from_ms;
+    let mut seg_elims = vec![elims[0]];
+    for &next in &elims[1..] {
+        let prev = *seg_elims.last().unwrap();
+        let cut_out = (prev + SPLICE_POST_MS).max(seg_start + SPLICE_MIN_SEG_MS);
+        let cut_in = (next - SPLICE_PRE_MS).min(clip.to_ms - SPLICE_MIN_SEG_MS);
+        if cut_in - cut_out >= SPLICE_MIN_CUT_MS && cut_out < next && cut_in > prev {
+            out.push(SpliceSegment { from_ms: seg_start, to_ms: cut_out, elims_ms: std::mem::take(&mut seg_elims) });
+            seg_start = cut_in;
+            seg_elims.push(next);
+        } else {
+            seg_elims.push(next);
+        }
+    }
+    out.push(SpliceSegment { from_ms: seg_start, to_ms: clip.to_ms, elims_ms: seg_elims });
+    out
+}
 
 /// Something that comes up, stays for a while and goes away: in ms from the
 /// moment.
@@ -37,56 +97,71 @@ fn risen(x: f64) -> f64 {
 }
 
 impl Hump {
-    /// 0 to 1.
-    fn at(&self, ms: f64) -> f64 {
-        rise((ms - self.from) / (self.full - self.from)) - rise((ms - self.until) / (self.gone - self.until))
+    /// 0 to 1. When `stay` is true it stays at 1 instead of coming back down.
+    fn at(&self, ms: f64, stay: bool) -> f64 {
+        let up = rise((ms - self.from) / (self.full - self.from));
+        if stay { up } else { up - rise((ms - self.until) / (self.gone - self.until)) }
     }
 
     /// The sum of `at` over all the ms before this one.
-    fn sum(&self, ms: f64) -> f64 {
+    fn sum(&self, ms: f64, stay: bool) -> f64 {
         let (up, down) = (self.full - self.from, self.gone - self.until);
-        up * risen((ms - self.from) / up) - down * risen((ms - self.until) / down)
+        let rising = up * risen((ms - self.from) / up);
+        if stay { rising } else { rising - down * risen((ms - self.until) / down) }
     }
 }
 
-/// What happens at the big moment of a clip. By itself: nothing. All times are
-/// in ticks, counted in the clip's file.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Accent {
+/// One moment inside a clip that gets slow motion, a closer look, or both.
+/// Times are in ticks, counted in the clip's file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hit {
     /// When it is. It may be outside the part of the file that's used.
     pub at: i64,
     pub slow: bool,
     pub zoom: bool,
+    /// Stays slow and close through the end of the clip (last elim of the video).
+    pub stay: bool,
+}
+
+/// What happens at the accented moments of a clip. By itself: nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Accent {
+    pub hits: Vec<Hit>,
 }
 
 const TICKS: f64 = TICKS_PER_MS as f64;
 
 impl Accent {
-    fn ms(&self, t: f64) -> f64 {
-        (t - self.at as f64) / TICKS
+    /// A single accent hit that rises and falls back.
+    pub fn one(at: i64, slow: bool, zoom: bool) -> Self {
+        Self { hits: vec![Hit { at, slow, zoom, stay: false }] }
+    }
+
+    /// Does any hit run in slow motion?
+    pub fn has_slow(&self) -> bool {
+        self.hits.iter().any(|h| h.slow)
     }
 
     /// When the footage at `t` shows, on a clock that runs along with it until
-    /// the slow motion starts.
+    /// slow motion starts.
     fn shows(&self, t: f64) -> f64 {
-        if self.slow { t + (SLOWER - 1.0) * SLOW.sum(self.ms(t)) * TICKS } else { t }
+        let extra: f64 = self.hits.iter().filter(|h| h.slow).map(|h| SLOW.sum((t - h.at as f64) / TICKS, h.stay)).sum();
+        t + (SLOWER - 1.0) * extra * TICKS
     }
 
     /// The other way round: the footage that shows at `t`.
     fn footage(&self, t: f64) -> f64 {
-        if !self.slow {
+        if !self.has_slow() || self.shows(t) <= t {
             return t;
         }
-        let most = (SLOWER - 1.0) * SLOW.sum(SLOW.gone) * TICKS;
-        if self.ms(t) <= SLOW.from {
-            return t;
+        let (mut a, mut b, mut step) = (t, t, TICKS * 1000.0);
+        while self.shows(a) > t {
+            b = a;
+            a -= step;
+            step *= 2.0;
         }
-        if self.ms(t - most) >= SLOW.gone {
-            return t - most;
-        }
-        let (mut a, mut b) = (t - most, t);
         // To well under a tick.
-        for _ in 0..40 {
+        for _ in 0..50 {
             let mid = (a + b) / 2.0;
             if self.shows(mid) < t { a = mid } else { b = mid }
         }
@@ -95,23 +170,172 @@ impl Accent {
 
     /// How long the footage between two times plays.
     pub fn length(&self, from: i64, to: i64) -> i64 {
-        if self.slow { (self.shows(to as f64) - self.shows(from as f64)).round() as i64 } else { to - from }
+        if self.has_slow() { (self.shows(to as f64) - self.shows(from as f64)).round() as i64 } else { to - from }
     }
 
     /// The footage that shows `after` ticks of a clip that starts at `from`.
     pub fn after(&self, from: i64, after: i64) -> i64 {
-        if self.slow { self.footage(self.shows(from as f64) + after as f64).round() as i64 } else { from + after }
+        if self.has_slow() { self.footage(self.shows(from as f64) + after as f64).round() as i64 } else { from + after }
     }
 
     /// Does the footage at `t` run slower?
     pub fn slows(&self, t: i64) -> bool {
-        self.slow && SLOW.at(self.ms(t as f64)) > 0.0
+        self.hits.iter().any(|h| h.slow && SLOW.at((t as f64 - h.at as f64) / TICKS, h.stay) > 0.0)
     }
 
     /// How many times bigger the picture is at `t`.
     pub fn closer(&self, t: i64) -> f32 {
-        if self.zoom { 1.0 + (CLOSER - 1.0) * NEAR.at(self.ms(t as f64)) as f32 } else { 1.0 }
+        self.hits
+            .iter()
+            .filter(|h| h.zoom)
+            .map(|h| 1.0 + (CLOSER - 1.0) * NEAR.at((t as f64 - h.at as f64) / TICKS, h.stay) as f32)
+            .fold(1.0f32, f32::max)
     }
+}
+
+/// One clip passed into the interchangeable effects planner. Times are on the
+/// clip's own clock, in milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipInput {
+    pub from_ms: i64,
+    pub to_ms: i64,
+    pub elims_ms: Vec<i64>,
+}
+
+/// One planned hit on a clip's clock, in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlannedHit {
+    pub at_ms: i64,
+    pub slow: bool,
+    pub zoom: bool,
+    pub stay: bool,
+}
+
+/// Planned effects across all clips of a reel or single clip.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Plan {
+    /// One list of planned hits per clip (on that clip's clock, in ms).
+    pub hits: Vec<Vec<PlannedHit>>,
+    /// If the last clip has a finale elim, the trimmed `to_ms` for that last clip.
+    pub last_to_ms: Option<i64>,
+    /// Fade-to-black duration at the end of the video (`FADE_OUT_MS` when ending on the last elim, else 0).
+    pub fade_out_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Zoom,
+    Slow,
+    Both,
+}
+
+const LOOKS: [Look; 3] = [Look::Zoom, Look::Slow, Look::Both];
+
+/// splitmix64, matching `transition.rs`.
+fn random(seed: &mut u64) -> u64 {
+    *seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *seed;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Deterministically plans interchangeable zoom, slow-motion, and combined hits
+/// across any well-spaced eliminations in `clips`. When the last clip contains
+/// an elimination, it ends on that elimination with slow+zoom staying through
+/// a fade to black.
+pub fn plan(clips: &[ClipInput]) -> Plan {
+    if clips.is_empty() {
+        return Plan::default();
+    }
+    let mut seed = clips.iter().fold(0x9E37_79B9_7F4A_7C15u64, |h, c| {
+        let h = (h ^ c.from_ms as u64).wrapping_mul(0x100_0000_01B3).rotate_left(23) ^ c.to_ms as u64;
+        c.elims_ms.iter().fold(h, |h, &t| (h ^ t as u64).wrapping_mul(0x100_0000_01B3).rotate_left(17))
+    });
+
+    let last_idx = clips.len() - 1;
+    let last = &clips[last_idx];
+    let finale_at = last
+        .elims_ms
+        .iter()
+        .copied()
+        .filter(|&t| t >= last.from_ms + EDGE_START_MS && t < last.to_ms)
+        .max();
+    let (last_to_ms, fade_out_ms) = match finale_at {
+        Some(f) => {
+            let trimmed = last.to_ms.min(f + FINALE_TAIL_MS).max(last.from_ms + 1_000).min(last.to_ms);
+            (Some(trimmed), FADE_OUT_MS)
+        }
+        None => (None, 0),
+    };
+
+    let mut left: Vec<Look> = Vec::new();
+    let mut last_look: Option<Look> = None;
+    let mut hits = Vec::with_capacity(clips.len());
+
+    for (ci, c) in clips.iter().enumerate() {
+        let end_ms = if ci == last_idx { last_to_ms.unwrap_or(c.to_ms) } else { c.to_ms };
+        let max_ms = if ci == last_idx {
+            finale_at.map_or(end_ms - EDGE_END_MS, |f| f - HIT_GAP_MS)
+        } else {
+            end_ms - EDGE_END_MS
+        };
+
+        let mut candidates: Vec<i64> = c
+            .elims_ms
+            .iter()
+            .copied()
+            .filter(|&t| t >= c.from_ms + EDGE_START_MS && t <= max_ms)
+            .collect();
+        candidates.sort_unstable();
+        candidates.dedup();
+
+        let mut kept: Vec<i64> = Vec::new();
+        for t in candidates {
+            if kept.last().is_none_or(|&prev| t - prev >= HIT_GAP_MS) {
+                kept.push(t);
+            }
+        }
+
+        let mut clip_hits = Vec::new();
+        let mut last_slow_ms: Option<i64> = None;
+        for at_ms in kept {
+            let near_prev_slow = last_slow_ms.is_some_and(|prev| at_ms - prev < SLOW_GAP_MS);
+            let near_finale = ci == last_idx && finale_at.is_some_and(|f| f - at_ms < SLOW_GAP_MS);
+            let look = if near_prev_slow || near_finale {
+                Look::Zoom
+            } else {
+                if left.is_empty() {
+                    left = LOOKS.to_vec();
+                }
+                let mut n = (random(&mut seed) % left.len() as u64) as usize;
+                if Some(left[n]) == last_look && left.len() > 1 {
+                    n = (n + 1) % left.len();
+                }
+                let picked = left.remove(n);
+                last_look = Some(picked);
+                picked
+            };
+            let (slow, zoom) = match look {
+                Look::Zoom => (false, true),
+                Look::Slow => (true, false),
+                Look::Both => (true, true),
+            };
+            if slow {
+                last_slow_ms = Some(at_ms);
+            }
+            clip_hits.push(PlannedHit { at_ms, slow, zoom, stay: false });
+        }
+
+        if ci == last_idx {
+            if let Some(f) = finale_at {
+                clip_hits.push(PlannedHit { at_ms: f, slow: true, zoom: true, stay: true });
+            }
+        }
+        hits.push(clip_hits);
+    }
+
+    Plan { hits, last_to_ms, fade_out_ms }
 }
 
 /// When the frames of a video are drawn while the footage is slower: at a steady
@@ -125,6 +349,11 @@ pub struct Steady {
 impl Steady {
     pub fn new(one: i64) -> Self {
         Self { one: one.max(1), next: None }
+    }
+
+    /// Resets the frame clock (for instance across a transition).
+    pub fn reset(&mut self) {
+        self.next = None;
     }
 
     /// When to draw the picture that shows from `t` for `dur`, and for how long
@@ -219,22 +448,21 @@ mod tests {
     use super::*;
 
     const RATE: i64 = 48_000;
-    /// The slow motion makes a clip this much longer. The interface says so too
-    /// (SLOW_MORE in ui/reel.js).
+    /// A single slow-motion hit makes a clip this much longer.
     const MORE_MS: i64 = 2_175;
 
     fn ms(v: i64) -> i64 {
         v * TICKS_PER_MS
     }
     fn slow(at: i64) -> Accent {
-        Accent { at: ms(at), slow: true, zoom: true }
+        Accent::one(ms(at), true, true)
     }
 
     #[test]
     fn without_it_nothing_changes() {
         let a = Accent::default();
         assert_eq!((a.length(ms(3), ms(9)), a.after(ms(3), ms(2)), a.closer(0), a.slows(0)), (ms(6), ms(5), 1.0, false));
-        let z = Accent { slow: false, ..slow(5_000) };
+        let z = Accent::one(ms(5_000), false, true);
         assert_eq!((z.length(0, ms(9_000)), z.closer(ms(5_000)), z.closer(ms(1_000)), z.closer(ms(6_000))), (ms(9_000), CLOSER, 1.0, 1.0));
     }
 
@@ -254,6 +482,50 @@ mod tests {
         assert_eq!(slow(60_000).length(0, ms(9_000)), ms(9_000));
         assert_eq!(slow(-5_000).length(0, ms(9_000)), ms(9_000));
         assert!(a.slows(ms(7_500)) && !a.slows(ms(6_000)) && !a.slows(ms(9_000)));
+    }
+
+    #[test]
+    fn multiple_hits_add_up_and_stay_reversible() {
+        let a = Accent {
+            hits: vec![
+                Hit { at: ms(3_000), slow: true, zoom: true, stay: false },
+                Hit { at: ms(8_000), slow: false, zoom: true, stay: false },
+                Hit { at: ms(12_000), slow: true, zoom: false, stay: false },
+            ],
+        };
+        assert_eq!(a.length(0, ms(16_000)), ms(16_000 + 2 * MORE_MS));
+        assert!((a.closer(ms(3_000)) - CLOSER).abs() < 1e-5);
+        assert!((a.closer(ms(8_000)) - CLOSER).abs() < 1e-5);
+        assert_eq!(a.closer(ms(12_000)), 1.0);
+        assert!(a.slows(ms(3_000)) && !a.slows(ms(8_000)) && a.slows(ms(12_000)));
+        for t in (0..16_000).step_by(97) {
+            assert!((a.after(0, a.length(0, ms(t))) - ms(t)).abs() <= 2, "{t}");
+        }
+        let v = heard(a, 0, RATE * 4);
+        assert_eq!(v.len() as i64, RATE * 4);
+    }
+
+    #[test]
+    fn finale_hit_stays_slow_and_close() {
+        let a = Accent { hits: vec![Hit { at: ms(5_000), slow: true, zoom: true, stay: true }] };
+        assert!(a.slows(ms(6_500)) && a.slows(ms(9_000)));
+        assert!((a.closer(ms(5_000)) - CLOSER).abs() < 1e-5);
+        assert!((a.closer(ms(6_500)) - CLOSER).abs() < 1e-5);
+        assert!((a.closer(ms(9_000)) - CLOSER).abs() < 1e-5);
+        // Before -1.2s is untouched.
+        assert_eq!(a.length(0, ms(3_800)), ms(3_800));
+        assert_eq!(a.closer(ms(3_000)), 1.0);
+        // After -0.9s everything runs at SLOWER (2.5x).
+        assert_eq!(a.length(ms(4_200), ms(6_200)), ms(5_000));
+        for t in (0..8_000).step_by(73) {
+            assert!((a.after(0, a.length(0, ms(t))) - ms(t)).abs() <= 2, "{t}");
+        }
+        let v = heard(a.clone(), ms(3_000), RATE * 4);
+        for n in (0..RATE * 4).step_by(1_201) {
+            let t = n * ms(1_000) / RATE;
+            let want = (a.after(ms(3_000), t) - ms(3_000)) as f64 * RATE as f64 / ms(1_000) as f64 / 4.0;
+            assert!((v[n as usize] as f64 - want).abs() <= 1.5, "frame {n}: {} for {want}", v[n as usize]);
+        }
     }
 
     #[test]
@@ -319,7 +591,7 @@ mod tests {
     #[test]
     fn sound_keeps_up_with_the_picture() {
         let (a, from) = (slow(1_500), ms(250));
-        let v = heard(a, from, RATE * 3);
+        let v = heard(a.clone(), from, RATE * 3);
         assert_eq!(v.len() as i64, RATE * 3);
         for n in (0..RATE * 3).step_by(997) {
             let t = n * ms(1_000) / RATE;
@@ -339,5 +611,97 @@ mod tests {
         for i in RATE * 21 / 10..RATE * 28 / 10 {
             assert_eq!(v[(i + more) as usize], own(i), "{i}");
         }
+    }
+
+    #[test]
+    fn plan_handles_single_multi_and_empty_last_clip() {
+        assert_eq!(plan(&[]), Plan::default());
+
+        // Single clip with one elim: becomes the finale and trims tail + fades out.
+        let one = plan(&[ClipInput { from_ms: 0, to_ms: 12_000, elims_ms: vec![8_000] }]);
+        assert_eq!(one.last_to_ms, Some(8_000 + FINALE_TAIL_MS));
+        assert_eq!(one.fade_out_ms, FADE_OUT_MS);
+        assert_eq!(one.hits, vec![vec![PlannedHit { at_ms: 8_000, slow: true, zoom: true, stay: true }]]);
+
+        // Single clip with 3 spaced elims (including two close enough to force zoom on the second).
+        let single_multi = plan(&[ClipInput { from_ms: 0, to_ms: 20_000, elims_ms: vec![2_000, 3_000, 5_000, 12_000, 15_000] }]);
+        assert_eq!(single_multi.last_to_ms, Some(15_000 + FINALE_TAIL_MS));
+        assert_eq!(single_multi.fade_out_ms, FADE_OUT_MS);
+        let h = &single_multi.hits[0];
+        // 3_000 is within HIT_GAP_MS of 2_000 so dropped; 12_000 is within SLOW_GAP_MS of finale 15_000 so zoom-only.
+        assert_eq!(h.iter().map(|x| x.at_ms).collect::<Vec<_>>(), vec![2_000, 5_000, 12_000, 15_000]);
+        assert_eq!((h[2].slow, h[2].zoom, h[2].stay), (false, true, false));
+        assert_eq!((h[3].slow, h[3].zoom, h[3].stay), (true, true, true));
+
+        // Multi-clip reel: deterministic, mixed looks, never identical back-to-back from the bag.
+        let clips = vec![
+            ClipInput { from_ms: 0, to_ms: 15_000, elims_ms: vec![2_000, 7_000, 12_000] },
+            ClipInput { from_ms: 0, to_ms: 15_000, elims_ms: vec![3_000, 8_000, 13_000] },
+            ClipInput { from_ms: 0, to_ms: 12_000, elims_ms: vec![2_000, 8_000] },
+        ];
+        let p1 = plan(&clips);
+        let p2 = plan(&clips);
+        assert_eq!(p1, p2);
+        assert_eq!(p1.last_to_ms, Some(8_000 + FINALE_TAIL_MS));
+        assert_eq!(p1.fade_out_ms, FADE_OUT_MS);
+        let bag_looks: Vec<(bool, bool)> = p1.hits[..2].iter().flatten().map(|x| (x.slow, x.zoom)).collect();
+        assert!(bag_looks.windows(2).all(|w| w[0] != w[1]), "{bag_looks:?}");
+        assert!(bag_looks.contains(&(true, false)) && bag_looks.contains(&(false, true)) && bag_looks.contains(&(true, true)), "{bag_looks:?}");
+
+        // Last clip with no elims: no trim, no fade, earlier clips still accented.
+        let no_end = plan(&[
+            ClipInput { from_ms: 0, to_ms: 10_000, elims_ms: vec![4_000] },
+            ClipInput { from_ms: 0, to_ms: 8_000, elims_ms: vec![] },
+        ]);
+        assert_eq!(no_end.last_to_ms, None);
+        assert_eq!(no_end.fade_out_ms, 0);
+        assert_eq!(no_end.hits[0].len(), 1);
+        assert!(!no_end.hits[0][0].stay);
+        assert!(no_end.hits[1].is_empty());
+    }
+
+    #[test]
+    fn splice_clip_cuts_idle_gaps_and_leaves_tight_clips_alone() {
+        // 0 or 1 elims: untouched.
+        let empty = ClipInput { from_ms: 0, to_ms: 20_000, elims_ms: vec![] };
+        assert_eq!(splice_clip(&empty), vec![SpliceSegment { from_ms: 0, to_ms: 20_000, elims_ms: vec![] }]);
+        let one = ClipInput { from_ms: 0, to_ms: 20_000, elims_ms: vec![10_000] };
+        assert_eq!(splice_clip(&one), vec![SpliceSegment { from_ms: 0, to_ms: 20_000, elims_ms: vec![10_000] }]);
+
+        // Tight double elim (5s apart): untouched.
+        let tight = ClipInput { from_ms: 0, to_ms: 12_000, elims_ms: vec![3_000, 8_000] };
+        assert_eq!(splice_clip(&tight), vec![SpliceSegment { from_ms: 0, to_ms: 12_000, elims_ms: vec![3_000, 8_000] }]);
+
+        // Long 30s clip with 18s dead gap between elims: spliced cleanly into two segments.
+        let gapped = ClipInput { from_ms: 1_000, to_ms: 31_000, elims_ms: vec![4_000, 22_000] };
+        let segs = splice_clip(&gapped);
+        assert_eq!(segs.len(), 2, "{segs:?}");
+        assert_eq!(segs[0], SpliceSegment { from_ms: 1_000, to_ms: 5_500, elims_ms: vec![4_000] });
+        assert_eq!(segs[1], SpliceSegment { from_ms: 19_800, to_ms: 31_000, elims_ms: vec![22_000] });
+
+        // Composes cleanly with plan(): finale trim + fade on last segment, mixed hit on first.
+        let inputs: Vec<ClipInput> = segs.iter().map(|s| ClipInput { from_ms: s.from_ms, to_ms: s.to_ms, elims_ms: s.elims_ms.clone() }).collect();
+        let p = plan(&inputs);
+        assert_eq!(p.last_to_ms, Some(22_000 + FINALE_TAIL_MS));
+        assert_eq!(p.fade_out_ms, FADE_OUT_MS);
+        assert_eq!(p.hits.len(), 2);
+        assert_eq!(p.hits[0].len(), 1);
+        assert_eq!(p.hits[1][0].stay, true);
+
+        // Multiple bursts preserve every elim, stay non-overlapping, and keep min segment length.
+        let multi = ClipInput { from_ms: 0, to_ms: 40_000, elims_ms: vec![1_000, 3_000, 15_000, 30_000, 33_000] };
+        let segs = splice_clip(&multi);
+        assert_eq!(segs.len(), 3, "{segs:?}");
+        for s in &segs {
+            assert!(s.to_ms - s.from_ms >= SPLICE_MIN_SEG_MS, "{s:?}");
+            for &t in &s.elims_ms {
+                assert!(t > s.from_ms && t < s.to_ms, "{t} not in {s:?}");
+            }
+        }
+        for w in segs.windows(2) {
+            assert!(w[0].to_ms < w[1].from_ms, "{w:?}");
+        }
+        let all_elims: Vec<i64> = segs.iter().flat_map(|s| s.elims_ms.iter().copied()).collect();
+        assert_eq!(all_elims, vec![1_000, 3_000, 15_000, 30_000, 33_000]);
     }
 }

@@ -20,6 +20,10 @@ pub struct Line {
     pub from: i64,
     pub to: i64,
     pub text: String,
+    /// Who says it: 0 is the player, friends count from 1. None when it's
+    /// from a sound with everything in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub who: Option<u32>,
 }
 
 /// A line on a video: one of the pictures, and when it shows, in ticks of the
@@ -32,10 +36,9 @@ pub struct Caption {
     pub place: Rect,
 }
 
-/// Which one shows with the footage at `t`.
-pub fn at(all: &[Caption], t: i64) -> Option<&Caption> {
-    // The latest: an end that's a little late gives way.
-    all.iter().filter(|c| c.from <= t && t < c.to).max_by_key(|c| c.from)
+/// Which ones show with the footage at `t`: several people can talk at once.
+pub fn at(all: &[Caption], t: i64) -> impl Iterator<Item = &Caption> {
+    all.iter().filter(move |c| c.from <= t && t < c.to)
 }
 
 /// Letters a line holds. That's two short rows in a vertical video.
@@ -65,7 +68,7 @@ pub fn lines(words: &[Word]) -> Vec<Line> {
                 l.text = joined(l);
                 l.to = to.max(l.to);
             }
-            None => out.push(Line { from: w.from, to, text: w.text.clone() }),
+            None => out.push(Line { from: w.from, to, text: w.text.clone(), who: None }),
         }
         ended = w.text.trim_end().ends_with(['.', '!', '?', '…', '。', '！', '？']);
     }
@@ -120,7 +123,7 @@ mod tests {
     fn every_line_can_be_read() {
         // Short ones that fit go together.
         let l = lines(&say(&[(0, 400, " Nice."), (500, 900, " Got him.")]));
-        assert_eq!(l, [Line { from: 0, to: 1_300, text: "Nice. Got him.".into() }]);
+        assert_eq!(l, [Line { from: 0, to: 1_300, text: "Nice. Got him.".into(), who: None }]);
         // This one has no time of its own, and doesn't fit with the next.
         let l = lines(&say(&[(0, 500, " Hey there."), (2_000, 2_000, " Behind the big building."), (2_000, 4_000, " They are all coming.")]));
         assert_eq!((l[1].from, l[1].to, l[2].from), (1_500, 2_400, 2_400));
@@ -142,15 +145,15 @@ mod tests {
     fn other_scripts_and_odd_words() {
         // No spaces, a word of only marks, and one that seems to last forever.
         let l = lines(&say(&[(0, 200, "左"), (200, 400, "に"), (400, 500, " ♪"), (500, 9_000, "行け")]));
-        assert_eq!(l, [Line { from: 0, to: 2_400, text: "左に行け".into() }]);
+        assert_eq!(l, [Line { from: 0, to: 2_400, text: "左に行け".into(), who: None }]);
         assert!(lines(&[]).is_empty());
     }
 
     #[test]
-    fn one_shows_at_a_time() {
+    fn two_can_talk_at_once() {
         let c = |from, to, index| Caption { from, to, index, place: Rect::FULL };
         let all = [c(0, 100, 0), c(90, 200, 1), c(300, 400, 2)];
-        let shown = |t| at(&all, t).map(|c| c.index);
-        assert_eq!([0, 95, 199, 200, 300, 400].map(shown), [Some(0), Some(1), Some(1), None, Some(2), None]);
+        let shown = |t| at(&all, t).map(|c| c.index).collect::<Vec<_>>();
+        assert_eq!([0, 95, 199, 200, 300, 400].map(shown), [vec![0], vec![0, 1], vec![1], vec![], vec![2], vec![]]);
     }
 }

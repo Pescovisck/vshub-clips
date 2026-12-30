@@ -29,13 +29,13 @@ function clock(ms) {
 }
 // For the axis of a graph, with the year only when it covers more than one.
 const yearsApart = (all) => new Set(all.map((ms) => new Date(ms).getFullYear())).size > 1;
-const shortDay = (ms, year) => new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short", ...(year && { year: "numeric" }) });
+const shortDay = (ms, year) => new Date(ms).toLocaleDateString(i18n.locale(), { day: "numeric", month: "short", ...(year && { year: "numeric" }) });
 function when(ms) {
   const d = new Date(ms);
   const today = new Date(); const yest = new Date(Date.now() - 864e5);
-  const day = d.toDateString() === today.toDateString() ? "Today" : d.toDateString() === yest.toDateString() ? "Yesterday"
-    : d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", ...(d.getFullYear() !== today.getFullYear() && { year: "numeric" }) });
-  return { day, time: d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) };
+  const day = d.toDateString() === today.toDateString() ? tr("Today") : d.toDateString() === yest.toDateString() ? tr("Yesterday")
+    : d.toLocaleDateString(i18n.locale(), { weekday: "short", day: "numeric", month: "short", ...(d.getFullYear() !== today.getFullYear() && { year: "numeric" }) });
+  return { day, time: d.toLocaleTimeString(i18n.locale(), { hour: "numeric", minute: "2-digit" }) };
 }
 const money = (v) => (v == null ? "—" : "$" + Number(v).toLocaleString());
 const kd = (e, d) => (e / Math.max(d, 1)).toFixed(2);
@@ -198,15 +198,15 @@ function rankWidget(rs, { before = null, top = null, size = "", placement = null
   let label, value;
   if (before != null) {
     const d = rs - before;
-    label = placement ? placeLabel(placement) : d >= 0 ? "Won" : "Lost";
+    label = placement ? placeLabel(placement) : tr(d >= 0 ? "Won" : "Lost");
     value = `<b class="${d >= 0 ? "gain" : "lossv"}">${signed(d)}</b>`;
   } else if (ruby) {
-    label = "Rank score"; value = `<b class="gain">#${fmt(top.position)}</b>`;
+    label = tr("Rank score"); value = `<b class="gain">#${fmt(top.position)}</b>`;
   } else if (r.i === 19) {
-    label = "Rank score";
+    label = tr("Rank score");
     value = top?.cutoff != null ? `<b class="gain">${fmt(within)}</b> / ${fmt(span - 1)}` : `<b class="gain">${fmt(rs)}</b>`;
   } else {
-    label = "Rank score"; value = `<b class="gain">${fmt(within)}</b> / ${fmt(DIV - 1)}`;
+    label = tr("Rank score"); value = `<b class="gain">${fmt(within)}</b> / ${fmt(DIV - 1)}`;
   }
   const rankName = ruby ? "Ruby" : r.name;
   const extra = !ruby && r.i === 19 && top ? ` • #${fmt(top.position)}` : "";
@@ -241,30 +241,30 @@ function rsHtml(r, big = false) {
     : `<span class="rs ${cls}" title="${tip}">${sign(r.total)} RS</span>`;
 }
 function resultBadge(s, live) {
-  if (live) return `<span class="badge live">In progress</span>`;
+  if (live) return `<span class="badge live">${esc(tr("In progress"))}</span>`;
   const p = s.ranked?.placement;
   if (p) return `<span class="badge place ${p === 1 ? "first" : ""}">${placeShort(p)}</span>`;
   const last = s.matches?.length ? s.matches[s.matches.length - 1] : null;
   switch (s.result) {
-    case "victory": return `<span class="badge win">Won</span>`;
-    case "out": return s.tournament ? `<span class="badge out">Out${last ? " · " + esc(last.label) : ""}</span>` : `<span class="badge out">Lost</span>`;
-    case "advance": return `<span class="badge">Advanced</span>`;
-    case "generic": return `<span class="badge">Finished</span>`;
+    case "victory": return `<span class="badge win">${esc(tr("Won"))}</span>`;
+    case "out": return s.tournament ? `<span class="badge out">${esc(tr("Out"))}${last ? " · " + esc(last.label) : ""}</span>` : `<span class="badge out">${esc(tr("Lost"))}</span>`;
+    case "advance": return `<span class="badge">${esc(tr("Advanced"))}</span>`;
+    case "generic": return `<span class="badge">${esc(tr("Finished"))}</span>`;
     default: return `<span class="badge">—</span>`;
   }
 }
 // A game's mode as the game names it. Private matches (scrims) lead with
 // that, then the ruleset they were played on.
 function modeName(s, full) {
-  return esc((full && s.mode === "Ranked" ? "Ranked Cashout" : s.mode) || (s.tournament ? "Tournament" : "Match")) + (s.tournament && s.mode && !/tour|rank|cashout/i.test(s.mode) ? " · tournament" : "");
+  return esc(tr((full && s.mode === "Ranked" ? "Ranked Cashout" : s.mode) || (s.tournament ? "Tournament" : "Match"))) + (s.tournament && s.mode && !/tour|rank|cashout/i.test(s.mode) ? ` · ${esc(tr("tournament"))}` : "");
 }
 // In the games list: a private match's ruleset sits under it, small.
 function modeOnly(s) {
   if (!s.private) return modeName(s);
-  return `Private Match${s.mode && s.mode !== "Private Match" ? `<small class="rule">${modeName(s)}</small>` : ""}`;
+  return `${esc(tr("Private Match"))}${s.mode && s.mode !== "Private Match" ? `<small class="rule">${modeName(s)}</small>` : ""}`;
 }
 function modeLabel(s) {
-  const m = s.private ? `Private Match${s.mode && s.mode !== "Private Match" ? ` · ${modeName(s, true)}` : ""}` : modeName(s, true);
+  const m = s.private ? `${esc(tr("Private Match"))}${s.mode && s.mode !== "Private Match" ? ` · ${modeName(s, true)}` : ""}` : modeName(s, true);
   return m + (s.map ? ` <span class="map">· ${esc(s.map)}</span>` : "");
 }
 
@@ -432,8 +432,8 @@ const Motion = (() => {
 const EXPORT_BTN = (id) => `${ico("download")}${exportLabel(id)}`;
 function exportLabel(id) {
   const x = state.exporting;
-  if (!x) return "Export video";
-  return x.id === id && !x.clip ? `Exporting ${Math.round(x.p * 100)}%` : "Export video";
+  if (!x) return tr("Export video");
+  return x.id === id && !x.clip ? tr("Exporting {pct}%", { pct: Math.round(x.p * 100) }) : tr("Export video");
 }
 // Every button that makes a video, after one started, got further or ended.
 function savingPaint() {
@@ -462,14 +462,15 @@ function setPage(html) {
 // ------------------------------------------------------------- status
 function renderPill() {
   const p = $("#status-pill"); const s = state.status;
-  let cls = "pill-idle", label = "Waiting for THE FINALS";
-  if (!state.records) { cls = state.recorder ? "pill-ready" : "pill-off"; label = state.recorder ? "Finals Replay is on" : "Finals Replay is off"; p.title = state.recorder ? "Finals Replay is recording your matches" : "Your matches aren't being recorded"; }
+  let cls = "pill-idle", label = tr("Waiting for THE FINALS");
+  if (!state.records) { cls = state.recorder ? "pill-ready" : "pill-off"; label = state.recorder ? tr("Finals Replay is on") : tr("Finals Replay is off"); p.title = state.recorder ? tr("Finals Replay is recording your matches") : tr("Your matches aren't being recorded"); }
   else if (s) {
-    if (!s.game_running) { cls = "pill-idle"; label = "Waiting for THE FINALS"; }
-    else if (s.recording) { cls = "pill-rec"; label = s.phase === "in_match" ? "Recording · in match" : s.live ? "Recording · between rounds" : "Recording"; }
-    else { cls = "pill-ready"; label = s.phase === "menu" ? "Game detected · in menus" : "Game detected"; }
+    if (!s.game_running) { cls = "pill-idle"; label = tr("Waiting for THE FINALS"); }
+    else if (s.recording) { cls = "pill-rec"; label = s.phase === "in_match" ? tr("Recording · in match") : s.live ? tr("Recording · between rounds") : tr("Recording"); }
+    else { cls = "pill-ready"; label = s.phase === "menu" ? tr("Game detected · in menus") : tr("Game detected"); }
   }
   p.className = "pill " + cls;
+  if (state.records) p.title = label;
   $(".label", p).textContent = label;
 }
 
@@ -491,7 +492,7 @@ function route() {
     case "matches": return renderMatches();
     case "highlights": return renderHighlights();
     case "videos": return renderVideos(decodeURIComponent(h.slice(9)));
-    case "community": return renderCommunity();
+    case "community": return renderCommunity(h.slice(12).replace(/[/?].*/, ""));
     default: return renderTonight();
   }
 }
@@ -500,7 +501,7 @@ window.addEventListener("hashchange", () => { footage?.v.pause(); route(); });
 // ------------------------------------------------------------- tonight
 // Matches in play sessions: a break of three hours or more starts a new one.
 const BREAK_MS = 3 * 3600e3;
-const hhmm = (ms) => new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+const hhmm = (ms) => new Date(ms).toLocaleTimeString(i18n.locale(), { hour: "numeric", minute: "2-digit" });
 function playSessions(list) {
   const out = [];
   for (const s of [...list].sort((a, b) => b.started_ms - a.started_ms)) {
@@ -514,7 +515,7 @@ function won(s) {
   if (s.ranked?.placement) return s.ranked.placement === 1;
   return s.result === "victory" ? true : s.result === "out" || s.result === "defeat" ? false : null;
 }
-const plural = (n, one, many = one + "s") => `${fmt(n)} ${n === 1 ? one : many}`;
+const plural = (n, one, many = one + "s") => `${fmt(n)} ${tr(n === 1 ? one : many)}`;
 function sumUp(list) {
   const t = { n: list.length, won: 0, decided: 0, elims: 0, deaths: 0, assists: 0, revives: 0, rs: null };
   for (const s of list) {
@@ -529,7 +530,7 @@ function sumUp(list) {
 // went on past midnight is "Last night": part of it was today.
 function sessionName(g) {
   const last = g[0], first = g[g.length - 1], end = last.ended_ms ?? last.started_ms;
-  const from = when(first.started_ms).day, d = from === "Yesterday" && when(last.started_ms).day === "Today" ? "Last night" : from;
+  const from = when(first.started_ms).day, d = from === tr("Yesterday") && when(last.started_ms).day === tr("Today") ? tr("Last night") : from;
   return { fresh: Date.now() - end < 8 * 3600e3, day: d, span: g.length > 1 ? `${hhmm(first.started_ms)} to ${hhmm(last.started_ms)}` : hhmm(first.started_ms) };
 }
 const rsInk = (v) => (v > 0 ? "var(--elim)" : v < 0 ? "var(--death)" : "var(--muted)");
@@ -537,7 +538,7 @@ const rsText = (v) => (v == null ? "" : `<b style="color:${rsInk(v)}">${signed(v
 // A match's picture, or its map's colour with the name when there is none.
 function thumb(s, cls = "") {
   const look = mapLook(s.map, s.id);
-  return `<span class="thumb ${cls} ${look?.img ? "" : "plain"}" style="${mapVars(look)}">${look?.img ? "" : `<i class="h">${esc(look?.title || "Unknown map")}</i>`}</span>`;
+  return `<span class="thumb ${cls} ${look?.img ? "" : "plain"}" style="${mapVars(look)}">${look?.img ? "" : `<i class="h">${esc(look?.title || tr("Unknown map"))}</i>`}</span>`;
 }
 const openGame = (el) => $$("[data-open]", el).forEach((b) => (b.onclick = (e) => { if (!e.target.closest(".del")) location.hash = "#/game/" + encodeURIComponent(b.dataset.open); }));
 
@@ -549,7 +550,7 @@ async function loadSessions() {
 // Matches you keep: cleaning up never takes their video. Only this app's own
 // recordings can go, so only those can be kept.
 const KEEP_WHY = "Keep this video: it isn't deleted to free up space", KEPT_WHY = "You keep this video. Click to let it go when space is needed";
-const keepBtn = (on) => `${ico("pin", on ? "solid" : "")}${on ? "Video kept" : "Keep video"}`;
+const keepBtn = (on) => `${ico("pin", on ? "solid" : "")}${esc(tr(on ? "Video kept" : "Keep video"))}`;
 const keptRoom = (list) => { const k = (list || []).filter((s) => s.kept && !s.footage_deleted); return { n: k.length, bytes: k.reduce((n, s) => n + s.footage_bytes, 0) }; };
 async function keepMatch(id, on) {
   try { await invoke("keep_match", { id, on }); } catch (e) { toast(esc(e)); return false; }
@@ -576,7 +577,7 @@ async function renderTonight() {
       <div class="panel" id="dash-status"></div>
       <div class="panel" id="dash-storage"></div>
     </div>
-    <section class="hubstrip"><div><h2>Part of Versus Hub</h2><p>The home for esports communities and their tournaments.</p></div><button class="btn" id="open-hub">${ico("external-link")}Open Versus Hub</button></section>
+    <section class="hubstrip"><div><h2>${esc(tr("Part of Versus Hub"))}</h2><p>${esc(tr("The home for esports communities and their tournaments."))}</p></div><button class="btn" id="open-hub">${ico("external-link")}${esc(tr("Open Versus Hub"))}</button></section>
   </div>`);
   $("#open-hub").onclick = () => invoke("open_hub").catch(() => {});
   updateDashboardLive();
@@ -590,30 +591,39 @@ function paintTonight() {
   const liveId = state.status?.live?.id;
   const done = (state.sessions || []).filter((s) => s.id !== liveId);
   const reel = done.length ? nightOf(playSessions(done)[0]) : null, making = !!state.exporting?.night;
-  const key = JSON.stringify([done, Object.keys(state.mapArt || {}), state.ranked?.length, reel, making]);
+  const key = JSON.stringify([done, Object.keys(state.mapArt || {}), state.ranked?.length, reel, making, i18n.locale()]);
   if (el._key === key) return; el._key = key;
   if (!done.length) {
-    el.innerHTML = `<div class="empty">${ico("gamepad-2", "big")}<h2>No matches yet</h2>Play THE FINALS with VSHUB Clips running and your matches show up here.<p>Have videos of older matches? <a class="st-link" href="#/import">Import them</a> and start with your history.</p></div>`;
+    el.innerHTML = `<div class="empty">${ico("gamepad-2", "big")}<h2>${esc(tr("No matches yet"))}</h2>${esc(tr("Play THE FINALS with VSHUB Clips running and your matches show up here."))}<p>${esc(tr("Have videos of older matches?"))} <a class="st-link" href="#/import">${esc(tr("Import them"))}</a></p></div>`;
     return;
   }
   const g = playSessions(done)[0], t = sumUp(g), name = sessionName(g), last = g[0], look = mapLook(last.map, last.id);
-  const head = name.fresh ? `${plural(t.n, "match", "matches")} tonight` : `${plural(t.n, "match", "matches")}, ${name.day.toLowerCase() === "today" ? "earlier today" : ["Yesterday", "Last night"].includes(name.day) ? name.day.toLowerCase() : name.day}`;
+  const head = name.fresh
+    ? tr("{n} this session", { n: plural(t.n, "match", "matches") })
+    : tr("{n}, {day}", { n: plural(t.n, "match", "matches"), day: name.day });
   const best = bestOf(g), len = best.reduce((n, m) => n + momentMs(m), 0), recap = recapOf(g, done);
+  const heroSub = making
+    ? tr("Your reel of the night is being made. You can go on using the app.")
+    : reel
+      ? tr("Your reel of the night is ready.")
+      : best.length
+        ? tr("A reel of your best {n} is ready, {len} long.", { n: best.length === 1 ? tr("moment") : tr("{n} moments", { n: best.length }), len: clock(len) })
+        : tr("Open one, find the moment and press C to cut a clip.");
   el.innerHTML = `<div class="tn-top">
       <section class="hero ${look?.img ? "" : "plain"}" style="${mapVars(look)}">
-        <div><h1>${esc(head)}</h1><p>${making ? "Your reel of the night is being made. You can go on using the app." : reel ? "Your reel of the night is ready." : best.length ? `A reel of your best ${best.length === 1 ? "moment" : `${best.length} moments`} is ready, ${clock(len)} long.` : "Open one, find the moment and press C to cut a clip."}</p></div>
-        <div class="row">${making ? "" : reel ? `<a class="btn primary" href="${videoLink(reel)}">${ico("play")}Watch your reel</a>` : best.length ? `<button class="btn primary" id="tn-reel">${ico("clapperboard")}Open the reel</button>` : ""}<button class="btn${!making && (best.length || reel) ? "" : " primary"}" data-open="${esc(last.id)}">${ico("play")}Open last match</button><a class="btn" href="#/matches">${ico("swords")}All matches</a></div>
+        <div><h1>${esc(head)}</h1><p>${esc(heroSub)}</p></div>
+        <div class="row">${making ? "" : reel ? `<a class="btn primary" href="${videoLink(reel)}">${ico("play")}${esc(tr("Watch your reel"))}</a>` : best.length ? `<button class="btn primary" id="tn-reel">${ico("clapperboard")}${esc(tr("Open the reel"))}</button>` : ""}<button class="btn${!making && (best.length || reel) ? "" : " primary"}" data-open="${esc(last.id)}">${ico("play")}${esc(tr("Open last match"))}</button><a class="btn" href="#/matches">${ico("swords")}${esc(tr("All matches"))}</a></div>
       </section>
       ${rankCard(g, t, !!recap)}
     </div>
     ${recap ? recapPart(recap, name.fresh) : ""}
-    <h2 class="sect">${name.fresh ? "Tonight's matches" : "Your last session"}</h2>
+    <h2 class="sect">${esc(tr(name.fresh ? "This session's matches" : "Your last session"))}</h2>
     <div class="cards">${g.map((s) => `<button class="mcard" data-open="${esc(s.id)}">${thumb(s, "big")}
-      <span class="mc-b"><span class="mc-t"><b>${esc(mapLook(s.map, s.id)?.title || "Unknown map")}</b>${rsText(s.ranked?.total)}</span>
-      <span class="sub">${s.private ? "Private Match" : modeName(s)}, ${hhmm(s.started_ms)}</span>
-      <span class="mc-r">${resultBadge(s)}<span>${plural(s.totals.elims, "elim")}, ${plural(s.totals.deaths, "death")}</span></span></span></button>`).join("")}</div>`;
+      <span class="mc-b"><span class="mc-t"><b>${esc(mapLook(s.map, s.id)?.title || tr("Unknown map"))}</b>${rsText(s.ranked?.total)}</span>
+      <span class="sub">${s.private ? esc(tr("Private Match")) : modeName(s)}, ${hhmm(s.started_ms)}</span>
+      <span class="mc-r">${resultBadge(s)}<span>${esc(plural(s.totals.elims, "elim"))}, ${esc(plural(s.totals.deaths, "death"))}</span></span></span></button>`).join("")}</div>`;
   openGame(el); wireRecap(el, recap);
-  if ($("#tn-reel")) $("#tn-reel").onclick = () => openReelOf(g, `Best of ${name.fresh ? "tonight" : name.day.toLowerCase()}`);
+  if ($("#tn-reel")) $("#tn-reel").onclick = () => openReelOf(g, tr("Best of {name}", { name: name.fresh ? tr("this session") : name.day }));
 }
 
 // The yellow card: what the session did to your rank, or how it went.
@@ -621,25 +631,25 @@ function paintTonight() {
 // this one only counts: the same number twice, over other matches, looks wrong.
 function rankCard(g, t, recap) {
   const rs = currentRs(), r = rs == null ? null : rankAt(rs);
-  const top = t.rs != null ? [`${signed(t.rs)} RS`, r ? `You're at ${r.name}` : "Ranked this session"] : r ? [r.name, `${fmt(rs)} RS`] : recap ? [plural(t.elims, "elim"), "This session"] : [kd(t.elims, t.deaths), "K/D this session"];
-  const count = (k) => [fmt(t[k]), t[k] === 1 ? k.slice(0, -1) : k];
-  const three = !recap ? [[`${t.won} of ${t.decided}`, "won"], [kd(t.elims, t.deaths), "K/D"], count("revives")] : (t.rs != null || r ? ["elims", "deaths", "assists"] : ["deaths", "assists", "revives"]).map(count);
+  const top = t.rs != null ? [`${signed(t.rs)} RS`, r ? tr("You're at {rank}", { rank: r.name }) : tr("Ranked this session")] : r ? [r.name, `${fmt(rs)} RS`] : recap ? [plural(t.elims, "elim"), tr("This session")] : [kd(t.elims, t.deaths), tr("K/D this session")];
+  const count = (k) => [fmt(t[k]), tr(t[k] === 1 ? k.slice(0, -1) : k)];
+  const three = !recap ? [[tr("{w} of {d}", { w: t.won, d: t.decided }), tr("won")], [kd(t.elims, t.deaths), tr("K/D")], count("revives")] : (t.rs != null || r ? ["elims", "deaths", "assists"] : ["deaths", "assists", "revives"]).map(count);
   const ids = new Set(g.map((s) => s.id));
   const pts = (state.ranked || []).filter((e) => ids.has(e.id));
   const vals = pts.length ? [pts[0].rs_before, ...pts.map(rsAfter)].filter((v) => v != null) : [];
   let chart = "";
   if (vals.length > 1) {
     const lo = Math.min(...vals), hi = Math.max(...vals), y = (v) => 88 - ((v - lo) / (hi - lo || 1)) * 80, x = (i) => 6 + (i / (vals.length - 1)) * 288;
-    chart = `<svg viewBox="0 0 300 96" role="img" aria-label="Rank score this session, from ${fmt(vals[0])} to ${fmt(vals[vals.length - 1])}"><path d="${vals.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join("")}" fill="none" stroke="var(--card-line)" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+    chart = `<svg viewBox="0 0 300 96" role="img" aria-label="${esc(tr("Rank score this session"))}"><path d="${vals.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join("")}" fill="none" stroke="var(--card-line)" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
   }
   return `<section class="rankcard"><div><h1>${esc(top[0])}</h1><div>${esc(top[1])}</div></div>${chart}
-    <div class="rc-n">${three.map(([n, of]) => `<div><b>${n}</b>${of}</div>`).join("")}</div>
-    <a class="btn" href="#/stats">${ico("chart-column")}See your stats</a></section>`;
+    <div class="rc-n">${three.map(([n, of]) => `<div><b>${n}</b>${esc(of)}</div>`).join("")}</div>
+    <a class="btn" href="#/stats">${ico("chart-column")}${esc(tr("See your stats"))}</a></section>`;
 }
 
 // ------------------------------------------------------------- matches
 async function renderMatches() {
-  setPage(`<div class="page wide"><div class="ma-top"><div><h1>Every match you've played</h1><p class="sub lead">Grouped by session, newest first</p></div><span id="ma-src"></span>${importLink()}</div><div id="matches"></div></div>`);
+  setPage(`<div class="page wide"><div class="ma-top"><div><h1>${esc(tr("Every match you've played"))}</h1><p class="sub lead">${esc(tr("Grouped by session, newest first"))}</p></div><span id="ma-src"></span>${importLink()}</div><div id="matches"></div></div>`);
   if (state.sessions) paintMatches();
   await loadSessions();
   paintMatches();
@@ -650,23 +660,23 @@ function paintMatches() {
   if (!state.sessions) return;
   const src = anyVideo(state.sessions) ? state.maFrom || "" : "", list = state.sessions.filter(fromSource(src));
   if (anyVideo(state.sessions)) { $("#ma-src").innerHTML = sourceSelect("ma-from", src); $("#ma-from").onchange = (e) => { state.maFrom = e.target.value; paintMatches(); $("#ma-from")?.focus(); }; } else $("#ma-src").innerHTML = "";
-  const key = JSON.stringify([list, Object.keys(state.mapArt || {}), liveId]);
+  const key = JSON.stringify([list, Object.keys(state.mapArt || {}), liveId, i18n.locale()]);
   if (el._key === key) return;
   const cap = el._key ? Motion.capture(el) : null;
   el._key = key;
-  if (!list.length) { el.innerHTML = `<div class="empty">${state.sessions.length ? "No matches from there." : "No matches yet. Play with VSHUB Clips running, or import videos you already have."}</div>`; return; }
+  if (!list.length) { el.innerHTML = `<div class="empty">${esc(state.sessions.length ? tr("No matches from there.") : tr("No matches yet. Play with VSHUB Clips running, or import videos you already have."))}</div>`; return; }
   el.innerHTML = playSessions(list).map((g) => {
     const t = sumUp(g), n = sessionName(g);
-    return `<section class="night"><div class="night-h"><h2>${esc(n.day)}</h2><span class="sub">${n.span}</span>${rsText(t.rs)}<span class="sub">${g.every(uncounted) ? "Not in your stats" : `${t.won} of ${t.decided} won, ${kd(t.elims, t.deaths)} K/D`}</span></div>
+    return `<section class="night"><div class="night-h"><h2>${esc(n.day)}</h2><span class="sub">${n.span}</span>${rsText(t.rs)}<span class="sub">${g.every(uncounted) ? esc(tr("Not in your stats")) : `${esc(tr("{w} of {d} won", { w: t.won, d: t.decided }))}, ${kd(t.elims, t.deaths)} K/D`}</span></div>
       ${g.map((s) => { const live = s.id === liveId, dur = s.ended_ms ? clock(s.ended_ms - s.started_ms) : "";
         return `<div class="mrow" role="link" tabindex="0" data-fk="${esc(s.id)}" data-open="${esc(s.id)}">${thumb(s)}
-          <span class="mr-n"><b>${esc(mapLook(s.map, s.id)?.title || "Unknown map")}</b><small>${modeOnly(s)}</small>${videoTag(s)}</span>
+          <span class="mr-n"><b>${esc(mapLook(s.map, s.id)?.title || tr("Unknown map"))}</b><small>${modeOnly(s)}</small>${videoTag(s)}</span>
           <span class="mr-r">${resultBadge(s, live)}</span>
-          <span class="mr-s">${plural(s.totals.elims, "elim")}, ${plural(s.totals.deaths, "death")}, ${plural(s.totals.assists, "assist")}</span>
+          <span class="mr-s">${esc(plural(s.totals.elims, "elim"))}, ${esc(plural(s.totals.deaths, "death"))}, ${esc(plural(s.totals.assists, "assist"))}</span>
           <span class="mr-rs">${rsText(s.ranked?.total)}</span>
-          <span class="mr-w">${hhmm(s.started_ms)}<small>${s.footage_deleted ? (s.video ? "video is gone" : "video expired") : dur}</small></span>
-          ${!state.records ? "" : s.video || s.footage_deleted || live ? `<span class="keep-gap"></span>` : `<button class="icon-btn keep${s.kept ? " on" : ""}" aria-pressed="${!!s.kept}" title="${s.kept ? KEPT_WHY : KEEP_WHY}" aria-label="Keep this video">${ico("pin", s.kept ? "solid" : "")}</button>`}
-          ${state.records ? `<button class="icon-btn del" title="${s.video ? "Take it out of your matches" : "Delete this match"}" aria-label="${s.video ? "Take it out of your matches" : "Delete this match"}">${ico(s.video ? "x" : "trash-2")}</button>` : ""}</div>`; }).join("")}</section>`;
+          <span class="mr-w">${hhmm(s.started_ms)}<small>${s.footage_deleted ? esc(tr(s.video ? "video is gone" : "video expired")) : dur}</small></span>
+          ${!state.records ? "" : s.video || s.footage_deleted || live ? `<span class="keep-gap"></span>` : `<button class="icon-btn keep${s.kept ? " on" : ""}" aria-pressed="${!!s.kept}" title="${esc(tr(s.kept ? KEPT_WHY : KEEP_WHY))}" aria-label="${esc(tr("Keep this video"))}">${ico("pin", s.kept ? "solid" : "")}</button>`}
+          ${state.records ? `<button class="icon-btn del" title="${esc(tr(s.video ? "Take it out of your matches" : "Delete this match"))}" aria-label="${esc(tr(s.video ? "Take it out of your matches" : "Delete this match"))}">${ico(s.video ? "x" : "trash-2")}</button>` : ""}</div>`; }).join("")}</section>`;
   }).join("");
   Motion.flip(cap);
   openGame(el);
@@ -716,13 +726,13 @@ function paintMoments(all = false) {
   const arms = [...new Set(momentsOf(mine).flatMap((m) => m.weapons || []).filter(Boolean))].sort();
   if (!arms.includes(state.arm)) state.arm = "";
   const groups = playSessions(withWeapon(mine, state.arm)).filter((g) => momentsOf(g).length);
-  if (!groups.length) { el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Your best moments show up here after a match: multiple elims, team wipes, paybacks and wins. With your microphone in the recording, also when you laugh or shout.</p></div>${importLink()}</div>${sourcePicker()}`; wireSource(el); return; }
+  if (!groups.length) { el.innerHTML = `<div class="clips-h"><div><h1>${esc(tr("Highlights"))}</h1><p>${esc(tr("Your best moments show up here after a match: multiple elims, team wipes, paybacks and wins. With your microphone in the recording, also when you laugh or shout."))}</p></div>${importLink()}</div>${sourcePicker()}`; wireSource(el); return; }
   const shown = groups.slice(0, all ? groups.length : 2);
-  el.innerHTML = `<div class="clips-h"><div><h1>Highlights</h1><p>Click the ones you want in your reel.</p></div>${arms.length > 1 ? `<select id="mo-arm" aria-label="Weapon"><option value="">Every weapon</option>${arms.map((w) => `<option ${w === state.arm ? "selected" : ""}>${esc(w)}</option>`).join("")}</select>` : ""}${importLink()}</div>${sourcePicker()}` + shown.map((g, i) => `<section class="night" data-g="${i}"><div class="night-h"><h2>${esc(sessionName(g).day)}</h2><span class="sub">${plural(momentsOf(g).length, "moment")}</span>${bestOf(g).length > 1 ? `<button class="btn small" data-best="${i}">${ico("sparkles")}Pick the best ${bestOf(g).length}</button>` : ""}</div><div class="clip-grid"></div></section>`).join("")
-    + (groups.length > shown.length ? `<div class="row more"><button class="btn" id="mo-more">${ico("chevron-down")}Show older moments</button></div>` : "");
+  el.innerHTML = `<div class="clips-h"><div><h1>${esc(tr("Highlights"))}</h1><p>${esc(tr("Click the ones you want in your reel."))}</p></div>${arms.length > 1 ? `<select id="mo-arm" aria-label="${esc(tr("Weapon"))}"><option value="">${esc(tr("Every weapon"))}</option>${arms.map((w) => `<option ${w === state.arm ? "selected" : ""}>${esc(w)}</option>`).join("")}</select>` : ""}${importLink()}</div>${sourcePicker()}` + shown.map((g, i) => `<section class="night" data-g="${i}"><div class="night-h"><h2>${esc(sessionName(g).day)}</h2><span class="sub">${esc(plural(momentsOf(g).length, "moment"))}</span>${bestOf(g).length > 1 ? `<button class="btn small" data-best="${i}">${ico("sparkles")}${esc(tr("Pick the best {n}", { n: bestOf(g).length }))}</button>` : ""}</div><div class="clip-grid"></div></section>`).join("")
+    + (groups.length > shown.length ? `<div class="row more"><button class="btn" id="mo-more">${ico("chevron-down")}${esc(tr("Show older moments"))}</button></div>` : "");
   shown.forEach((g, i) => {
     momentGrid($(`[data-g="${i}"] .clip-grid`, el), momentsOf(g).sort((a, b) => b.score - a.score));
-    const best = $(`[data-best="${i}"]`, el); if (best) best.onclick = () => openReelOf(g, `Best of ${sessionName(g).day.toLowerCase()}`);
+    const best = $(`[data-best="${i}"]`, el); if (best) best.onclick = () => openReelOf(g, tr("Best of {name}", { name: sessionName(g).day }));
   });
   wireSource(el);
   if ($("#mo-arm")) $("#mo-arm").onchange = (e) => { state.arm = e.target.value; paintMoments(all); $("#mo-arm")?.focus(); };
@@ -731,26 +741,21 @@ function paintMoments(all = false) {
 // The first of these moments, and the rest on request.
 function momentGrid(grid, list) {
   const draw = (n) => {
-    grid.innerHTML = list.slice(0, n).map(momentCard).join("") + (list.length > n ? `<button class="ccard mo-all">${plural(list.length - n, "more moment")}</button>` : "");
+    grid.innerHTML = list.slice(0, n).map(momentCard).join("") + (list.length > n ? `<button class="ccard mo-all">${esc(plural(list.length - n, "more moment"))}</button>` : "");
     wirePicks(grid, list.slice(0, n).map(momentItem), (k) => watchMoment(list[k]));
     const b = $(".mo-all", grid); if (b) b.onclick = () => draw(list.length);
   };
   draw(list.length > 8 ? 7 : 8);
 }
-// Sections still being built say so.
-function renderCommunity() {
-  setPage(`<div class="page wide"><section class="soon">${ico("users", "big")}<h1>Community comes later</h1>
-    <p>Leaderboards, and win rates for maps, weapons and gadgets, will go here once there is real data to show.</p>
-    <p>Nothing about you is shared from this version.</p></section></div>`);
-}
+// Community view is implemented in ui/community.js.
 
 function updateDashboardLive() {
   if (!$("#dash-status")) return;
   const s = state.status;
   const banner = [];
   if (!state.records && state.recorder === false) banner.push(`<div class="banner err">${ico("triangle-alert")}<div><b>Finals Replay was closed, so your matches aren't being recorded.</b> <span class="sub">VSHUB Clips can take over. It restarts to do that.</span></div><span class="spacer"></span><button class="btn primary" id="take-over">${ico("video")}Record with VSHUB Clips</button></div>`);
-  if (s?.player_name_missing) banner.push(`<div class="banner">${ico("user-pen")}<div><b>Set your in-game name.</b></div><span class="spacer"></span><a class="btn primary" href="#/settings">${ico("settings")}Open settings</a></div>`);
-  if (s && !s.ocr_ok) banner.push(`<div class="banner err">${ico("triangle-alert")}<div><b>Text recognition unavailable.</b> <span class="sub">Install the English language pack in Windows.</span></div></div>`);
+  if (s?.player_name_missing) banner.push(`<div class="banner">${ico("user-pen")}<div><b>${esc(tr("Set your in-game name."))}</b></div><span class="spacer"></span><a class="btn primary" href="#/settings">${ico("settings")}${esc(tr("Open settings"))}</a></div>`);
+  if (s && !s.ocr_ok) banner.push(`<div class="banner err">${ico("triangle-alert")}<div><b>${esc(tr("Text recognition unavailable."))}</b> <span class="sub">${esc(tr("Install the English language pack in Windows."))}</span></div></div>`);
   if (s?.profile_warning) banner.push(`<div class="banner err">${ico("triangle-alert")}<div>${esc(s.profile_warning)}</div></div>`);
   $("#dash-banner").innerHTML = banner.join("");
   if ($("#take-over")) $("#take-over").onclick = () => invoke("restart_app").catch((e) => toast(esc(e)));
@@ -760,38 +765,38 @@ function updateDashboardLive() {
   const stalled = !!(s?.capturing && s.last_frame_age_ms >= 10000);
   const capOk = !!(s?.capturing && !stalled);
   let icon = "", title, note, warn = false;
-  if (!s) { title = "Starting up"; note = "Connecting to the recorder…"; }
-  else if (!s.game_running) { title = "Waiting for THE FINALS"; note = "Launch the game and recording starts by itself."; }
-  else if (stalled) { icon = "warn"; title = "No picture"; note = "No frames from the game. Is it minimised?"; warn = true; }
-  else if (!s.capturing) { title = "Game found"; note = "Starting capture…"; }
+  if (!s) { title = tr("Starting up"); note = tr("Connecting to the recorder…"); }
+  else if (!s.game_running) { title = tr("Waiting for THE FINALS"); note = tr("Launch the game and recording starts by itself."); }
+  else if (stalled) { icon = "warn"; title = tr("No picture"); note = tr("No frames from the game. Is it minimised?"); warn = true; }
+  else if (!s.capturing) { title = tr("Game found"); note = tr("Starting capture…"); }
   else if (s.recording) {
-    icon = "rec"; title = s.live ? "Recording your game" : "Recording";
+    icon = "rec"; title = s.live ? tr("Recording your game") : tr("Recording");
     const lv = s.live;
-    note = lv ? [lv.mode || (lv.tournament ? "Tournament" : "Match"), `started ${new Date(lv.started_ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`, lv.matches?.length > 1 ? `round ${lv.matches.length}` : ""].filter(Boolean).join(" · ") : "Saving footage in the background.";
-  } else { icon = "ready"; title = "Ready"; note = "Recording starts when a match begins."; }
-  if (s?.engine_fallback) { note = "Hardware engine unavailable, using Standard."; warn = true; }
-  if (s?.overhead_measuring) { icon = "warn"; title = "Measuring overhead"; note = `${s.overhead_test}. Pauses for your matches.`; }
+    note = lv ? [tr(lv.mode || (lv.tournament ? "Tournament" : "Match")), new Date(lv.started_ms).toLocaleTimeString(i18n.locale(), { hour: "numeric", minute: "2-digit" }), lv.matches?.length > 1 ? tr("round {n}", { n: lv.matches.length }) : ""].filter(Boolean).join(" · ") : tr("Saving footage in the background.");
+  } else { icon = "ready"; title = tr("Ready"); note = tr("Recording starts when a match begins."); }
+  if (s?.engine_fallback) { note = tr("Hardware engine unavailable, using Standard."); warn = true; }
+  if (s?.overhead_measuring) { icon = "warn"; title = tr("Measuring overhead"); note = `${s.overhead_test}.`; }
   // A game of a mode left out in settings: found, but not recorded.
   const skipped = s?.skipped_mode && !s?.overhead_measuring ? s.skipped_mode : null;
-  if (skipped) { icon = ""; title = "Not recording"; note = `${skipped} isn't recorded`; }
-  const step = (label, on, bad) => `<div class="st-step ${on ? "on" : ""} ${bad ? "bad" : ""}"><i></i><span>${label}</span></div>`;
-  const lastFrame = capOk ? "receiving frames" : stalled ? "no frames (game minimised?)" : "not capturing";
+  if (skipped) { icon = ""; title = tr("Not recording"); note = tr("{mode} isn't recorded", { mode: skipped }); }
+  const step = (label, on, bad) => `<div class="st-step ${on ? "on" : ""} ${bad ? "bad" : ""}"><i></i><span>${esc(tr(label))}</span></div>`;
+  const lastFrame = tr(capOk ? "receiving frames" : stalled ? "no frames (game minimised?)" : "not capturing");
   const nerr = s?.errors?.length || 0;
   $("#dash-status").innerHTML = `
-    <div class="st-head"><h2>Status</h2>
-      <button class="st-more ${state.statusMore ? "open" : ""}" title="Details" aria-label="Details" aria-expanded="${!!state.statusMore}">
+    <div class="st-head"><h2>${esc(tr("Status"))}</h2>
+      <button class="st-more ${state.statusMore ? "open" : ""}" title="${esc(tr("Details"))}" aria-label="${esc(tr("Details"))}" aria-expanded="${!!state.statusMore}">
         ${ico("info")}
         ${nerr ? `<b class="st-badge">${nerr}</b>` : ""}
       </button></div>
-    <div class="st-main"><span class="st-dot ${icon}"></span><span class="st-title">${title}</span></div>
+    <div class="st-main"><span class="st-dot ${icon}"></span><span class="st-title">${esc(title)}</span></div>
     <div class="st-track">${step("Game", !!s?.game_running)}${step("Capture", capOk, stalled)}${step(skipped ? "Not recorded" : "Recording", !!s?.recording)}</div>
-    <div class="note st-note ${warn ? "warn" : ""}">${esc(note)}${skipped ? ` · <a href="#/settings" class="st-link">Change</a>` : ""}</div>
+    <div class="note st-note ${warn ? "warn" : ""}">${esc(note)}${skipped ? ` · <a href="#/settings" class="st-link">${esc(tr("Change"))}</a>` : ""}</div>
     <div class="st-pop ${state.statusMore ? "open" : ""}">
       <div class="kv">
-        <span>Capture</span><b>${esc(lastFrame)}</b>
-        <span>Text recognition</span><b>${s ? (s.ocr_ok ? `${s.ocr_ms.toFixed(0)} ms per region` : "unavailable") : "—"}</b>
-        ${s?.perf ? `<span>Encoder</span><b title="${esc(perfTitle(s.perf))}">${esc(perfLine(s))}</b>` : ""}
-        ${s?.diagnostics ? `<span>Diagnostics</span><b>saving tuning captures</b>` : ""}
+        <span>${esc(tr("Capture"))}</span><b>${esc(lastFrame)}</b>
+        <span>${esc(tr("Text recognition"))}</span><b>${s ? (s.ocr_ok ? tr("{ms} ms per region", { ms: s.ocr_ms.toFixed(0) }) : tr("unavailable")) : "—"}</b>
+        ${s?.perf ? `<span>${esc(tr("Encoder"))}</span><b title="${esc(perfTitle(s.perf))}">${esc(perfLine(s))}</b>` : ""}
+        ${s?.diagnostics ? `<span>${esc(tr("Diagnostics"))}</span><b>${esc(tr("saving tuning captures"))}</b>` : ""}
       </div>
       ${nerr ? `<div class="st-warns">${s.errors.map(esc).join("<br>")}</div>` : ""}
     </div>`;
@@ -806,25 +811,25 @@ function updateDashboardLive() {
   const used = s?.footage_gb ?? 0, cap = s?.cap_gb ?? state.settings?.storage_cap_gb ?? 40;
   const q = state.settings?.quality ?? "low";
   const perHour = gbPerHour(q, state.settings?.av1);
-  $("#dash-storage").innerHTML = `<h2>Storage</h2>
-    <div class="row"><span class="num" style="font-size:20px;font-weight:650">${gb(used * 1e9)}</span><span class="sub">of ${cap} GB</span></div>
+  $("#dash-storage").innerHTML = `<h2>${esc(tr("Storage"))}</h2>
+    <div class="row"><span class="num" style="font-size:20px;font-weight:650">${gb(used * 1e9)}</span><span class="sub">${esc(tr("of {cap} GB", { cap }))}</span></div>
     <div class="meter"><div style="width:${Math.min(100, (used / cap) * 100).toFixed(1)}%"></div></div>
-    <div class="note" style="margin-top:10px">≈ ${Math.max(0, Math.floor(cap / perHour))} h of footage at ${esc(q)} quality</div>`;
+    <div class="note" style="margin-top:10px">${esc(tr("≈ {h} h of footage at {q} quality", { h: Math.max(0, Math.floor(cap / perHour)), q }))}</div>`;
 
   const live = s?.skipped_mode ? null : s?.live;
   $("#dash-live").innerHTML = live ? `<div class="panel">
-      <div class="row"><h2 style="margin:0">Current game</h2><span class="badge live">Live</span><span class="sub">${modeLabel(live)} · started ${when(live.started_ms).time}</span><span class="spacer"></span>
-        <button class="btn small" id="btn-bookmark" title="Add a bookmark at the current moment">${ico("bookmark")}Bookmark now</button>
-        <button class="btn small" id="btn-finish" title="Close this game and build the report now">${ico("flag")}End game now</button></div>
+      <div class="row"><h2 style="margin:0">${esc(tr("Current game"))}</h2><span class="badge live">${esc(tr("Live"))}</span><span class="sub">${modeLabel(live)} · ${when(live.started_ms).time}</span><span class="spacer"></span>
+        <button class="btn small" id="btn-bookmark" title="${esc(tr("Bookmark now"))}">${ico("bookmark")}${esc(tr("Bookmark now"))}</button>
+        <button class="btn small" id="btn-finish" title="${esc(tr("End game now"))}">${ico("flag")}${esc(tr("End game now"))}</button></div>
       <div class="live-rounds">${live.matches.map((m, i) => `<div class="live-round ${!m.ended ? "current" : ""}">
-          <div class="t">${esc(m.label)}${!m.ended ? " · playing" : ""}</div>
+          <div class="t">${esc(m.label)}${!m.ended ? ` · ${esc(tr("playing"))}` : ""}</div>
           <div class="statline"><span class="e"><b>${m.stats.elims}</b>E</span><span class="d"><b>${m.stats.deaths}</b>D</span><span><b>${m.stats.assists}</b>A</span><span><b>${m.stats.revives}</b>R</span></div>
-          <div class="note" style="margin-top:4px">${m.stats.team_cash != null ? "Team " + money(m.stats.team_cash) : ""}</div>
-        </div>`).join("") || `<div class="note">Waiting for the first round to start…</div>`}</div>
-      ${live.recent.length ? `<div class="feed">${live.recent.map(([t, k, d]) => `<div><span class="num">${when(t).time}</span> · ${k === "elim" ? `<span style="color:var(--elim)">Elim</span>` : k === "death" ? `<span style="color:var(--death)">Death</span>` : "Bookmark"}${d ? " · " + esc(d) : ""}</div>`).join("")}</div>` : ""}
+          <div class="note" style="margin-top:4px">${m.stats.team_cash != null ? `${esc(tr("Team"))} ${money(m.stats.team_cash)}` : ""}</div>
+        </div>`).join("") || `<div class="note">${esc(tr("Waiting for the first round to start…"))}</div>`}</div>
+      ${live.recent.length ? `<div class="feed">${live.recent.map(([t, k, d]) => `<div><span class="num">${when(t).time}</span> · ${k === "elim" ? `<span style="color:var(--elim)">${esc(tr("Elim"))}</span>` : k === "death" ? `<span style="color:var(--death)">${esc(tr("Death"))}</span>` : esc(tr("Bookmark"))}${d ? " · " + esc(d) : ""}</div>`).join("")}</div>` : ""}
     </div>` : "";
-  const fin = $("#btn-finish"); if (fin) fin.onclick = () => { invoke("finish_session"); toast("Ending the game and building the report…"); };
-  const bm = $("#btn-bookmark"); if (bm) bm.onclick = () => { invoke("add_live_bookmark"); toast("Bookmark added"); };
+  const fin = $("#btn-finish"); if (fin) fin.onclick = () => { invoke("finish_session"); toast(tr("Ending the game and building the report…")); };
+  const bm = $("#btn-bookmark"); if (bm) bm.onclick = () => { invoke("add_live_bookmark"); toast(tr("Bookmark added")); };
 }
 
 // Map identity for the games list: the name as the loading screen shows it, the
@@ -1162,7 +1167,7 @@ function makeClipTool(r, { origin, pct, items }) {
 async function renderReport(id) {
   const app = $("#app");
   // "Loading" only if it's slow; otherwise the last page holds until the report is ready.
-  const slow = setTimeout(() => setPage(`<div class="page"><div class="empty">Loading report…</div></div>`), 400);
+  const slow = setTimeout(() => setPage(`<div class="page"><div class="empty">${esc(tr("Loading report…"))}</div></div>`), 400);
   let view;
   if (!state.mapArt) { try { state.mapArt = (await invoke("map_art")) || {}; } catch { state.mapArt = {}; } }
   try { view = blueVsRed(await invoke("get_session", { id })); }
@@ -1480,31 +1485,34 @@ function drawReport(hint) {
     state.rankStrip = { id: s.id, html };
     if (el.innerHTML !== html) el.innerHTML = html;
   });
+  const feelLabels = [[1, "Rough"], [2, "Tough"], [3, "Okay"], [4, "Good"], [5, "Great"]];
+  const feelBar = !view.live ? `<div class="feel-bar" id="feel-bar" role="group" aria-label="${esc(tr("How did this match feel?"))}"><span>${esc(tr("How did this match feel?"))}</span><div class="feel-btns">${feelLabels.map(([n, l]) => `<button type="button" class="btn small" data-feel="${n}" aria-pressed="${s.feeling === n}">${n} · ${esc(tr(l))}</button>`).join("")}</div></div>` : "";
   $("#app").innerHTML = `<div class="page" style="max-width:1500px">
     <div class="report-head ${look?.rgb ? "styled" : ""} ${look?.img ? "has-art" : ""}" style="${mapVars(look)}">
-      <a class="btn ghost" href="#/matches">${ico("arrow-left")}Matches</a>
+      <a class="btn ghost" href="#/matches">${ico("arrow-left")}${esc(tr("Matches"))}</a>
       <div><h1>${modeLabel(s)}</h1>
-        <div class="sub">${resultBadge(s, view.live)} &nbsp;${w.day}, ${w.time} · ${s.matches.length} round${s.matches.length === 1 ? "" : "s"}${s.ended_ms ? " · " + clock(s.ended_ms - s.started_ms) : ""}${s.id.startsWith("old_") ? ` &nbsp;<span class="v-tag">${ico("video")}From a video</span>` : ""}</div></div>
+        <div class="sub">${resultBadge(s, view.live)} &nbsp;${w.day}, ${w.time} · ${trPlural(s.matches.length, "round", "rounds")}${s.ended_ms ? " · " + clock(s.ended_ms - s.started_ms) : ""}${s.id.startsWith("old_") ? ` &nbsp;<span class="v-tag">${ico("video")}${esc(tr("From a video"))}</span>` : ""}</div></div>
       <div class="totals">
         ${s.ranked && !view.live ? `<button class="rs-edit" id="rs-edit" title="Edit RS">${rsHtml(s.ranked, true) || `<div class="total rs"><b>?</b><small>RS</small></div>`}</button>` : rsHtml(s.ranked, true)}
-        <div class="total e"><b data-tick="h-e">${t.elims}</b><small>Elims</small></div>
-        <div class="total d"><b data-tick="h-d">${t.deaths}</b><small>Deaths</small></div>
-        <div class="total"><b data-tick="h-a">${t.assists}</b><small>Assists</small></div>
-        <div class="total"><b data-tick="h-r">${t.revives}</b><small>Revives</small></div>
-        <div class="total"><b data-tick="h-kd">${kd(t.elims, t.deaths)}</b><small>K/D</small></div>
+        <div class="total e"><b data-tick="h-e">${t.elims}</b><small>${esc(tr("Elims"))}</small></div>
+        <div class="total d"><b data-tick="h-d">${t.deaths}</b><small>${esc(tr("Deaths"))}</small></div>
+        <div class="total"><b data-tick="h-a">${t.assists}</b><small>${esc(tr("Assists"))}</small></div>
+        <div class="total"><b data-tick="h-r">${t.revives}</b><small>${esc(tr("Revives"))}</small></div>
+        <div class="total"><b data-tick="h-kd">${kd(t.elims, t.deaths)}</b><small>${esc(tr("K/D"))}</small></div>
       </div>
     </div>
     <div id="from-video"></div>
     ${s.ranked && !view.live ? rsEditor(s) : ""}
     <div class="tabs">
-      <button class="tab ${tab === "replay" ? "active" : ""}" data-tab="replay">${ico("square-play")}Replay</button>
-      <button class="tab ${tab === "stats" ? "active" : ""}" data-tab="stats">${ico("chart-column")}Stats</button>
+      <button class="tab ${tab === "replay" ? "active" : ""}" data-tab="replay">${ico("square-play")}${esc(tr("Replay"))}</button>
+      <button class="tab ${tab === "stats" ? "active" : ""}" data-tab="stats">${ico("chart-column")}${esc(tr("Stats"))}</button>
       <span class="tab-ind"></span>
-      ${view.live ? "" : `<button class="btn small card-btn" id="card-btn" title="A picture of this match to share">${ico("image")}Match card</button>`}
-      ${state.records && !view.live && !s.id.startsWith("old_") && view.chunks.some((c) => c.exists) ? `<button class="btn small keep-btn" id="keep-btn" aria-pressed="${!!view.kept}" title="${view.kept ? KEPT_WHY : KEEP_WHY}">${keepBtn(view.kept)}</button>` : ""}
+      ${view.live ? "" : `<button class="btn small card-btn" id="card-btn" title="${esc(tr("A picture of this match to share"))}">${ico("image")}${esc(tr("Match card"))}</button>`}
+      ${state.records && !view.live && !s.id.startsWith("old_") && view.chunks.some((c) => c.exists) ? `<button class="btn small keep-btn" id="keep-btn" aria-pressed="${!!view.kept}" title="${esc(tr(view.kept ? KEPT_WHY : KEEP_WHY))}">${keepBtn(view.kept)}</button>` : ""}
       ${!view.live && view.chunks.some((c) => c.exists) ? `<button class="btn small export-btn" id="export-btn" data-id="${esc(s.id)}">${EXPORT_BTN(s.id)}</button>` : ""}
     </div>
     <div id="tab-body"></div>
+    ${feelBar}
   </div>`;
   // The colour block only spans the title (like the games list), leaving the
   // picture clear on the right.
@@ -1518,6 +1526,17 @@ function drawReport(hint) {
   };
   fitHead(); document.fonts.ready.then(fitHead);
   $$(".tab").forEach((b) => (b.onclick = () => { if (state.report.tab === b.dataset.tab) return; state.report.tab = b.dataset.tab; drawReport("tab"); }));
+  $$("#feel-bar button").forEach((b) => (b.onclick = async () => {
+    const val = Number(b.dataset.feel), next = s.feeling === val ? null : val;
+    try {
+      const saved = await invoke("set_session_feeling", { id: s.id, feeling: next });
+      s.feeling = saved;
+      const sum = (state.sessions || []).find((x) => x.id === s.id);
+      if (sum) sum.feeling = saved;
+      $$("#feel-bar button").forEach((x) => x.setAttribute("aria-pressed", String(Number(x.dataset.feel) === saved)));
+      toast(esc(tr(saved == null ? "Match feel cleared" : "Match feel saved")));
+    } catch (e) { toast(esc(e?.message || e)); }
+  }));
   if ($("#card-btn")) $("#card-btn").onclick = () => showCard(view.session);
   const hold = $("#keep-btn");
   if (hold) hold.onclick = async () => {
@@ -1580,7 +1599,7 @@ function drawReplay(keep = null, hint = null) {
   closeWhoPop();
   const r = state.report; const { view } = r; const s = view.session;
   const body = $("#tab-body");
-  const roundChips = s.matches.length > 1 ? [`<button class="chip ${r.matchIdx === -1 ? "active" : ""}" data-m="-1">Whole game</button>`, ...s.matches.map((m, i) => `<button class="chip ${r.matchIdx === i ? "active" : ""}" data-m="${i}">${esc(m.label)}</button>`)].join("") : "";
+  const roundChips = s.matches.length > 1 ? [`<button class="chip ${r.matchIdx === -1 ? "active" : ""}" data-m="-1">${esc(tr("Whole game"))}</button>`, ...s.matches.map((m, i) => `<button class="chip ${r.matchIdx === i ? "active" : ""}" data-m="${i}">${esc(m.label)}</button>`)].join("") : "";
   body.innerHTML = `<div class="replay">
     <div class="stage">
       ${roundChips ? `<div class="chips" style="margin-bottom:10px">${roundChips}</div>` : ""}
@@ -1593,36 +1612,36 @@ function drawReplay(keep = null, hint = null) {
       <div class="legend" id="legend"></div>
       <div class="filters" id="filters" hidden></div>
       <div class="controls">
-        <button class="pc-btn ev-step" id="b-prev" title="Previous event (P)">${ICON.prev}</button>
-        <button class="pc-play" id="b-play" title="Play/pause (Space)">${ICON.play}</button>
-        <button class="pc-btn ev-step" id="b-next" title="Next event (N)">${ICON.next}</button>
+        <button class="pc-btn ev-step" id="b-prev" title="${esc(tr("Previous event (P)"))}">${ICON.prev}</button>
+        <button class="pc-play" id="b-play" title="${esc(tr("Play/pause (Space)"))}">${ICON.play}</button>
+        <button class="pc-btn ev-step" id="b-next" title="${esc(tr("Next event (N)"))}">${ICON.next}</button>
         <span class="pc-time" id="time"><b>--:--</b></span>
         <span class="spacer"></span>
-        <button class="btn small clip-btn" id="b-clip" title="Make a clip from here (C)" ${view.live || !view.chunks.some((c) => c.exists) ? "disabled" : ""}>${ICON.clip}Clip</button>
-        <span class="menu-wrap"><button class="pc-btn" id="b-add" title="Add at the playhead" ${view.live ? "disabled" : ""}>${ICON.plus}</button>
+        <button class="btn small clip-btn" id="b-clip" title="${esc(tr("Make a clip from here (C)"))}" ${view.live || !view.chunks.some((c) => c.exists) ? "disabled" : ""}>${ICON.clip}${esc(tr("Clip"))}</button>
+        <span class="menu-wrap"><button class="pc-btn" id="b-add" title="${esc(tr("Add at the playhead"))}" ${view.live ? "disabled" : ""}>${ICON.plus}</button>
           <div class="pc-menu pc-adds" id="add-menu" hidden>
-            <button id="a-elim"><span class="ti elim" style="color:var(--elim)"></span>Add elim</button>
-            <button id="a-death"><span class="ti death" style="color:var(--death)"></span>Add death</button>
-            <button id="a-mark">${ICON.mark}Bookmark</button>
+            <button id="a-elim"><span class="ti elim" style="color:var(--elim)"></span>${esc(tr("Add elim"))}</button>
+            <button id="a-death"><span class="ti death" style="color:var(--death)"></span>${esc(tr("Add death"))}</button>
+            <button id="a-mark">${ICON.mark}${esc(tr("Bookmark"))}</button>
           </div></span>
-        <span class="vol"><button class="pc-btn" id="b-mute" title="Mute (M)"></button><input type="range" id="vol" min="0" max="1" step="0.05" title="Volume"></span>
-        <span class="menu-wrap"><button class="pc-btn pc-speed" id="speed" title="Playback speed ([ and ])">1x</button>
+        <span class="vol"><button class="pc-btn" id="b-mute" title="${esc(tr("Mute (M)"))}"></button><input type="range" id="vol" min="0" max="1" step="0.05" title="${esc(tr("Volume"))}"></span>
+        <span class="menu-wrap"><button class="pc-btn pc-speed" id="speed" title="${esc(tr("Playback speed ([ and ])"))}">1x</button>
           <div class="pc-menu" id="speed-menu" hidden>${[2, 1.5, 1, 0.5].map((x) => `<button data-v="${x}">${x}x</button>`).join("")}</div></span>
-        <button class="pc-btn" id="b-fs" title="Fullscreen (F, or double-click the video)">${ICON.fs}</button>
+        <button class="pc-btn" id="b-fs" title="${esc(tr("Fullscreen (F, or double-click the video)"))}">${ICON.fs}</button>
       </div>
       </div>
       <div id="board"></div>
     </div>
     <div class="side panel feedbox ${r.side === "cost" ? "costing" : ""}">
-      ${view.live ? "" : `<div class="seg fb-seg">${[["feed", "Feed", "list"], ["cost", "What went wrong", "heart-crack"]].map(([k, l, i]) => `<button data-side="${k}" class="${r.side === k ? "active" : ""}" aria-pressed="${r.side === k}">${ico(i)}${l}</button>`).join("")}</div>`}
+      ${view.live ? "" : `<div class="seg fb-seg">${[["feed", "Feed", "list"], ["cost", "What went wrong", "heart-crack"]].map(([k, l, i]) => `<button data-side="${k}" class="${r.side === k ? "active" : ""}" aria-pressed="${r.side === k}">${ico(i)}${esc(tr(l))}</button>`).join("")}</div>`}
       <div id="ask"></div>
-      <div class="row fb-head">${view.live ? "<h2>Feed</h2>" : ""}
-        <span class="chips viewbar">${["key:You", "team:Team"].map((x) => { const [k, l] = x.split(":"); return `<button class="chip ${r.filter === k ? "active" : ""}" data-f="${k}">${l}</button>`; }).join("")}</span>
+      <div class="row fb-head">${view.live ? `<h2>${esc(tr("Feed"))}</h2>` : ""}
+        <span class="chips viewbar">${[["key", "You"], ["team", "Team"]].map(([k, l]) => `<button class="chip ${r.filter === k ? "active" : ""}" data-f="${k}">${esc(tr(l))}</button>`).join("")}</span>
         <span class="spacer"></span>
-        <span class="menu-wrap"><button class="icon-btn" id="view-menu-btn" title="More options" aria-label="More options">${ico("ellipsis")}</button>
+        <span class="menu-wrap"><button class="icon-btn" id="view-menu-btn" title="${esc(tr("More options"))}" aria-label="${esc(tr("More options"))}">${ico("ellipsis")}</button>
           <div class="menu" id="view-menu" hidden>
-            <label><input type="checkbox" id="pref-showall" ${viewPrefs.get("showAll") ? "checked" : ""}> Show doubtful and removed readings</label>
-            ${hasAnswers(r) ? `<button id="ask-answers">Names and weapons you confirmed</button>` : ""}
+            <label><input type="checkbox" id="pref-showall" ${viewPrefs.get("showAll") ? "checked" : ""}> ${esc(tr("Show doubtful and removed readings"))}</label>
+            ${hasAnswers(r) ? `<button id="ask-answers">${esc(tr("Names and weapons you confirmed"))}</button>` : ""}
           </div></span>
       </div>
       <div id="rank-strip">${state.rankStrip?.id === s.id ? state.rankStrip.html : ""}</div>
@@ -1742,7 +1761,7 @@ function drawReplay(keep = null, hint = null) {
 
   // side stats
   const st = rangeStats();
-  $("#side-stats").innerHTML = `<div class="e" data-s="elim"><b data-tick="s-e">${st.elims}</b><small>Elims</small></div><div class="d" data-s="death"><b data-tick="s-d">${st.deaths}</b><small>Deaths</small></div><div data-s="assist"><b data-tick="s-a">${st.assists}</b><small>Assists</small></div><div data-s="revive"><b data-tick="s-r">${st.revives}</b><small>Revives</small></div>`;
+  $("#side-stats").innerHTML = `<div class="e" data-s="elim"><b data-tick="s-e">${st.elims}</b><small>${esc(tr("Elims"))}</small></div><div class="d" data-s="death"><b data-tick="s-d">${st.deaths}</b><small>${esc(tr("Deaths"))}</small></div><div data-s="assist"><b data-tick="s-a">${st.assists}</b><small>${esc(tr("Assists"))}</small></div><div data-s="revive"><b data-tick="s-r">${st.revives}</b><small>${esc(tr("Revives"))}</small></div>`;
   // With filters applied, the timeline dims what they don't match (markers
   // carry data-f="1" when they do); otherwise nothing is dimmed.
   function restoreSpot() {
@@ -2136,7 +2155,7 @@ function drawReplay(keep = null, hint = null) {
     if (hint === "round" && (t == null || t < a || t > b)) footage.seek(origin - 5000, !video.paused);
     else if (t != null) updatePlayhead(t);
   } else if (view.chunks.some((c) => c.exists)) footage.seek(origin - 5000, false);
-  else gap.hidden = false, gap.textContent = view.session.footage_deleted ? "Footage for this game was deleted to free up space. Stats are still here." : "No footage was recorded for this game.";
+  else gap.hidden = false, gap.textContent = tr(view.session.footage_deleted ? "Footage for this game was deleted to free up space. Stats are still here." : "No footage was recorded for this game.");
 }
 
 function lobbyPanel(s) {
@@ -2171,19 +2190,19 @@ function drawStats() {
   };
   body.innerHTML = `<div class="stack">
     <div class="panel"><table class="stats">
-      <thead><tr><th>Round</th><th>Result</th><th>Length</th><th>Elims</th><th>Deaths</th><th>Assists</th><th>Revives</th><th>K/D</th><th>Combat</th><th>Support</th><th>Objective</th><th>Team cash</th><th>Scoreboard</th></tr></thead>
+      <thead><tr><th>${esc(tr("Round"))}</th><th>${esc(tr("Result"))}</th><th>${esc(tr("Length"))}</th><th>${esc(tr("Elims"))}</th><th>${esc(tr("Deaths"))}</th><th>${esc(tr("Assists"))}</th><th>${esc(tr("Revives"))}</th><th>${esc(tr("K/D"))}</th><th>${esc(tr("Combat"))}</th><th>${esc(tr("Support"))}</th><th>${esc(tr("Objective"))}</th><th>${esc(tr("Team cash"))}</th><th>${esc(tr("Scoreboard"))}</th></tr></thead>
       <tbody>${rows}${total}</tbody>
     </table></div>
-    <div class="panel"><h2>Timeline</h2>
+    <div class="panel"><h2>${esc(tr("Timeline"))}</h2>
       ${s.matches.map((m) => `<div style="margin-bottom:12px"><div class="row note"><b style="color:var(--text)">${esc(m.label)}</b><span class="spacer"></span><span>${clock(0)}</span>–<span>${m.ended_ms ? clock(m.ended_ms - m.started_ms) : "…"}</span></div>${mini(m)}</div>`).join("")}
-      <div class="legend"><span><i style="background:var(--elim)"></i>Elim (top)</span><span><i style="background:var(--death)"></i>Death (bottom)</span><span><i style="background:var(--inferred)"></i>Missed by detection</span></div>
+      <div class="legend"><span><i style="background:var(--elim)"></i>${esc(tr("Elim (top)"))}</span><span><i style="background:var(--death)"></i>${esc(tr("Death (bottom)"))}</span><span><i style="background:var(--inferred)"></i>${esc(tr("Missed by detection"))}</span></div>
     </div>
     ${lobbyPanel(s)}
-    <div class="panel"><h2>How these numbers were worked out</h2>
+    <div class="panel"><h2>${esc(tr("How these numbers were worked out"))}</h2>
       ${s.notes?.length ? `<ul class="note">${s.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
     </div>
-    <div class="panel"><h2>Event log</h2><table class="stats"><thead><tr><th>Round</th><th>Time</th><th>Event</th><th>Detail</th><th>Source</th><th>Confidence</th><th>Status</th></tr></thead><tbody>
-      ${s.matches.flatMap((m) => m.events.map((e) => `<tr class="jump" data-t="${e.status === "inferred" ? e.range_start_ms ?? e.t_ms : e.t_ms}"><td>${esc(m.label)}</td><td>${clock(e.t_ms - m.started_ms)}</td><td>${esc(e.kind)}</td><td style="text-align:left">${esc(e.detail || "")}</td><td>${esc(srcLabel[e.source] || e.source)}</td><td>${(e.confidence * 100).toFixed(0)}%</td><td>${esc(e.status)}</td></tr>`)).join("") || `<tr><td colspan="7" class="note">No events.</td></tr>`}
+    <div class="panel"><h2>${esc(tr("Event log"))}</h2><table class="stats"><thead><tr><th>${esc(tr("Round"))}</th><th>${esc(tr("Time"))}</th><th>${esc(tr("Event"))}</th><th>${esc(tr("Detail"))}</th><th>${esc(tr("Source"))}</th><th>${esc(tr("Confidence"))}</th><th>${esc(tr("Status"))}</th></tr></thead><tbody>
+      ${s.matches.flatMap((m) => m.events.map((e) => `<tr class="jump" data-t="${e.status === "inferred" ? e.range_start_ms ?? e.t_ms : e.t_ms}"><td>${esc(m.label)}</td><td>${clock(e.t_ms - m.started_ms)}</td><td>${esc(e.kind)}</td><td style="text-align:left">${esc(e.detail || "")}</td><td>${esc(srcLabel[e.source] || e.source)}</td><td>${(e.confidence * 100).toFixed(0)}%</td><td>${esc(e.status)}</td></tr>`)).join("") || `<tr><td colspan="7" class="note">${esc(tr("No events."))}</td></tr>`}
     </tbody></table></div>
   </div>`;
   // Timeline marks and log rows open the replay at that moment.
@@ -2224,65 +2243,67 @@ async function renderSettings() {
   const sec = (id, icon, title, body) => `<section class="ssec" id="s-${id}"><div class="ssec-h">${ico(icon)}<h2>${title}</h2></div>${body}</section>`;
   const rf = s.record_filter || "all", vol = s.mic_volume ?? 100;
   const sections = [
-    sec("rec", "video", "Recording", `<div class="slist">
-      ${state.records ? row(key("Check recording", "Records 6 seconds and tells you if anything needs fixing"), `<button class="btn" id="run-check">${ico("video")}Check recording</button>`) : ""}
-      ${row(key("In-game name", "", "f-name"), `<input id="f-name" type="text" placeholder="Name#1234" value="${esc(s.player_name)}"/>`)}
-      <div class="srow stack">${key("Quality")}<div class="qlist" role="radiogroup" aria-label="Quality">${QUALITIES.map(([v, l, res]) => `<label><input type="radio" name="f-q" value="${v}" ${s.quality === v ? "checked" : ""}/><span class="n">${l}</span><span>${res}${v === "max" ? `<span class="w" id="f-qwarn" ${s.quality === "max" ? "" : "hidden"}>FPS cost, very large files</span>` : ""}</span><span class="gb" data-gb="${v}">${gbLabel(v, s.av1)}</span></label>`).join("")}</div></div>
-      <div class="srow" id="av1-row" hidden>${key("Smaller recordings (AV1)", `<span id="av1-why"></span>`)}<div class="c"><button class="btn" id="av1-get" hidden>${ico("download")}Get it</button><span id="av1-sw">${sw("f-av1", s.av1, "Smaller recordings")}</span></div></div>
-      <div class="srow stack"><div class="srow-top">${key("Games to record")}<div class="seg" id="f-rf" role="radiogroup" aria-label="Games to record">${["all", "ranked", "custom"].map((v) => `<button type="button" data-rf="${v}" role="radio" aria-checked="${rf === v}" class="${rf === v ? "active" : ""}">${{ all: "All", ranked: "Ranked only", custom: "Custom" }[v]}</button>`).join("")}</div></div>
+    sec("rec", "video", tr("Recording"), `<div class="slist">
+      ${state.records ? row(key(tr("Check recording"), tr("Records 6 seconds and tells you if anything needs fixing")), `<button class="btn" id="run-check">${ico("video")}${esc(tr("Check recording"))}</button>`) : ""}
+      ${row(key(tr("In-game name"), "", "f-name"), `<input id="f-name" type="text" placeholder="Name#1234" value="${esc(s.player_name)}"/>`)}
+      <div class="srow stack">${key(tr("Quality"))}<div class="qlist" role="radiogroup" aria-label="${esc(tr("Quality"))}">${QUALITIES.map(([v, l, res]) => `<label><input type="radio" name="f-q" value="${v}" ${s.quality === v ? "checked" : ""}/><span class="n">${esc(tr(l))}</span><span>${res}${v === "max" ? `<span class="w" id="f-qwarn" ${s.quality === "max" ? "" : "hidden"}>${esc(tr("FPS cost, very large files"))}</span>` : ""}</span><span class="gb" data-gb="${v}">${gbLabel(v, s.av1)}</span></label>`).join("")}</div></div>
+      <div class="srow" id="av1-row" hidden>${key(tr("Smaller recordings (AV1)"), `<span id="av1-why"></span>`)}<div class="c"><button class="btn" id="av1-get" hidden>${ico("download")}${esc(tr("Get it"))}</button><span id="av1-sw">${sw("f-av1", s.av1, tr("Smaller recordings (AV1)"))}</span></div></div>
+      <div class="srow stack"><div class="srow-top">${key(tr("Games to record"))}<div class="seg" id="f-rf" role="radiogroup" aria-label="${esc(tr("Games to record"))}">${["all", "ranked", "custom"].map((v) => `<button type="button" data-rf="${v}" role="radio" aria-checked="${rf === v}" class="${rf === v ? "active" : ""}">${esc(tr({ all: "All", ranked: "Ranked only", custom: "Custom" }[v]))}</button>`).join("")}</div></div>
         <div class="modes" id="f-modes" ${rf === "custom" ? "" : "hidden"}>${MODE_GROUPS.map(([title, kind, modes]) => `<div class="mgroup ${kind}"><div class="mg-h">${title}</div>${modes.map(([v, l]) => `<label class="mpick"><span class="mi">${MODE_ICONS[v === "Private Match" ? "private" : kind]}</span><span class="mn">${esc(l)}</span><input type="checkbox" value="${esc(v)}" ${(s.record_modes || ["Ranked", "Cashout"]).some((m) => m === v || (v === "Cashout" && m === "World Tour")) ? "checked" : ""}/><span class="mc" aria-hidden="true"></span></label>`).join("")}</div>`).join("")}</div></div>
     </div>`),
-    sec("import", "folder-open", "Importing videos", `<div class="slist">
-      ${row(key("How much of your PC it uses", "You can also change this while videos are being read. It always waits while THE FINALS is open."), `<select id="f-level" aria-label="How much of your PC importing uses">${LEVELS.map(([v, t, why]) => `<option value="${v}" ${v === (s.import_level || "balanced") ? "selected" : ""}>${t}: ${why[0].toLowerCase()}${why.slice(1)}</option>`).join("")}</select>`)}
+    sec("import", "folder-open", tr("Importing videos"), `<div class="slist">
+      ${row(key(tr("How much of your PC it uses"), tr("You can also change this while videos are being read. It always waits while THE FINALS is open.")), `<select id="f-level" aria-label="${esc(tr("How much of your PC it uses"))}">${LEVELS.map(([v, t, why]) => `<option value="${v}" ${v === (s.import_level || "balanced") ? "selected" : ""}>${esc(tr(t))}: ${esc(tr(why))}</option>`).join("")}</select>`)}
     </div>`),
-    sec("audio", "volume-2", "Audio", `<div class="slist">
-      ${row(key("Game audio"), sw("f-audio", s.record_audio, "Game audio"))}
+    sec("audio", "volume-2", tr("Audio"), `<div class="slist">
+      ${row(key(tr("Game audio")), sw("f-audio", s.record_audio, tr("Game audio")))}
       <div class="kids" id="k-audio"><div>
-        ${row(key("Microphone"), sw("f-mic", s.record_mic, "Microphone"))}
+        ${row(key(tr("Microphone")), sw("f-mic", s.record_mic, tr("Microphone")))}
         <div class="kids" id="k-mic"><div>
-          ${row(key("Device", "", "f-mic-dev"), `<select id="f-mic-dev">${micOptions([], s.mic_device, s.mic_device_name)}</select>`)}
-          ${row(key("Volume", "", "f-mic-vol"), `<input type="range" class="rng" id="f-mic-vol" min="0" max="200" step="5" value="${vol}"/><output id="f-mic-pct">${vol}%</output>`, "mvol")}
-          ${row(key("Test"), `<button class="btn" id="mic-test" aria-expanded="false"></button>`)}
+          ${row(key(tr("Device"), "", "f-mic-dev"), `<select id="f-mic-dev">${micOptions([], s.mic_device, s.mic_device_name)}</select>`)}
+          ${row(key(tr("Volume"), "", "f-mic-vol"), `<input type="range" class="rng" id="f-mic-vol" min="0" max="200" step="5" value="${vol}"/><output id="f-mic-pct">${vol}%</output>`, "mvol")}
+          ${row(key(tr("Test")), `<button class="btn" id="mic-test" aria-expanded="false"></button>`)}
           <div class="mon" id="mic-mon"><div><div class="mon-in"><canvas id="mic-wave" role="img" aria-label="Microphone level"></canvas><div class="pk"><b id="mic-pk">0%</b>Peak</div></div></div></div>
-          ${row(key("Find when you laugh or shout", "Adds what led up to it to your highlights. Only the times are kept, on this PC."), sw("f-voice", s.voice_highlights ?? true, "Find when you laugh or shout"))}
-          ${row(`<span class="k">Captions from your voice<small id="f-words-n"></small></span>`, sw("f-words", s.captions, "Captions from your voice"))}
+          ${row(key(tr("Find when you laugh or shout"), tr("Adds what led up to it to your highlights. Only the times are kept, on this PC.")), sw("f-voice", s.voice_highlights ?? true, tr("Find when you laugh or shout")))}
+          ${row(`<span class="k">${esc(tr("Captions from your voice"))}<small id="f-words-n"></small></span>`, sw("f-words", s.captions, tr("Captions from your voice")))}
+          ${row(`<span class="k">${esc(tr("Friends on Discord too"))}<small>${esc(tr("Keeps what Discord plays by itself, on this PC, until the match's video goes. Tell your friends they're recorded."))}</small></span>`, sw("f-friends", s.captions_friends, tr("Friends on Discord too")))}
         </div></div>
       </div></div>
     </div>`),
-    sec("storage", "hard-drive", "Storage", `<div class="slist">
-      ${row(key("Storage limit", "Above it, the oldest matches lose their video first", "f-cap"), `<input id="f-cap" class="num-in" type="number" min="2" step="5" value="${s.storage_cap_gb}"/><span class="unit">GB</span>`)}
+    sec("storage", "hard-drive", tr("Storage"), `<div class="slist">
+      ${row(key(tr("Storage limit"), tr("Above it, the oldest matches lose their video first"), "f-cap"), `<input id="f-cap" class="num-in" type="number" min="2" step="5" value="${s.storage_cap_gb}"/><span class="unit">GB</span>`)}
       <div class="srow usage-row"><div class="usage"><div class="bar"><i id="f-ubar"></i></div><div class="lab"><span id="f-ulab"></span><span id="f-uhrs"></span></div></div></div>
-      ${row(key("Delete old match videos", "Also when there's space left", "f-old"), `<select id="f-old">${[...new Set([0, 7, 14, 30, 60, 90, 180, s.clear_after_days || 0])].sort((a, b) => a - b).map((d) => `<option value="${d}" ${d === (s.clear_after_days || 0) ? "selected" : ""}>${d ? `After ${plural(d, "day")}` : "Never"}</option>`).join("")}</select>`)}
-      <div class="srow stack"><p class="st-what"><b>What gets deleted:</b> the full recording of a match, for good, and the highlights in it that you haven't saved.<br><b>What always stays:</b> results and stats, saved clips and reels, videos you imported, and matches you keep with ${ico("pin")} in Matches.<span id="f-kept"></span></p></div>
-      ${row(key("Recordings folder", "", "f-dir"), `<input id="f-dir" type="text" value="${esc(s.recordings_dir)}"/><button class="btn" id="open-dir">${ico("folder-open")}Open</button>`)}
+      ${row(key(tr("Delete old match videos"), tr("Also when there's space left"), "f-old"), `<select id="f-old">${[...new Set([0, 7, 14, 30, 60, 90, 180, s.clear_after_days || 0])].sort((a, b) => a - b).map((d) => `<option value="${d}" ${d === (s.clear_after_days || 0) ? "selected" : ""}>${d ? esc(tr("After {n}", { n: plural(d, "day") })) : esc(tr("Never"))}</option>`).join("")}</select>`)}
+      <div class="srow stack"><p class="st-what"><b>${esc(tr("What gets deleted:"))}</b> ${esc(tr("the full recording of a match, for good, and the highlights in it that you haven't saved."))}<br><b>${esc(tr("What always stays:"))}</b> ${esc(tr("results and stats, saved clips and reels, videos you imported, and matches you keep with the pin in Matches."))}<span id="f-kept"></span></p></div>
+      ${row(key(tr("Recordings folder"), "", "f-dir"), `<input id="f-dir" type="text" value="${esc(s.recordings_dir)}"/><button class="btn" id="open-dir">${ico("folder-open")}${esc(tr("Open"))}</button>`)}
     </div>`),
-    sec("reports", "file-text", "Reports", `<div class="slist">
-      ${row(key(NIGHT_NAME, "When you close THE FINALS, makes a vertical video of your best moments, with the music, transitions, slow motion and zoom your reels use. It needs at least three good ones. Nothing is posted."), sw("f-night", s.reel_of_night, NIGHT_NAME))}
-      ${row(key("Top 500", "In Diamond 1, compares you with the public leaderboard and saves your score from it"), sw("f-top500", s.top500 !== false, "Top 500"))}
-      ${row(key("Jump lead-in", "", "f-lead"), `<input id="f-lead" class="num-in" type="number" min="0" max="30" step="1" value="${s.lead_in_s ?? 5}"/><span class="unit">s</span>`)}
-      ${row(`<span class="k">Learned from your answers<small id="taught-n"></small></span>`, `<button class="btn small ghost" id="taught-x" hidden></button>`)}
-      ${row(key("Diagnostics captures", "Screenshots and text-recognition logs"), sw("f-diag", s.diagnostics, "Diagnostics captures"))}
+    sec("reports", "file-text", tr("Reports"), `<div class="slist">
+      ${row(key(NIGHT_NAME, tr("When you close THE FINALS, makes a vertical video of your best moments, with the music and effects your reels use. It needs at least three good ones. Nothing is posted.")), sw("f-night", s.reel_of_night, NIGHT_NAME))}
+      ${row(key(tr("Top 500"), tr("In Diamond 1, compares you with the public leaderboard and saves your score from it")), sw("f-top500", s.top500 !== false, tr("Top 500")))}
+      ${row(key(tr("Jump lead-in"), "", "f-lead"), `<input id="f-lead" class="num-in" type="number" min="0" max="30" step="1" value="${s.lead_in_s ?? 5}"/><span class="unit">s</span>`)}
+      ${row(`<span class="k">${esc(tr("Learned from your answers"))}<small id="taught-n"></small></span>`, `<button class="btn small ghost" id="taught-x" hidden></button>`)}
+      ${row(key(tr("Diagnostics captures"), tr("Screenshots and text-recognition logs")), sw("f-diag", s.diagnostics, tr("Diagnostics captures")))}
     </div>`),
-    sec("app", "app-window", "App", `<div class="slist">
-      ${row(key("Highlight color", "Headers, buttons and what you pick. Saved clips keep their own colors."), colourRow())}
-      ${row(key("Start with Windows", "In the tray"), sw("f-startup", s.start_with_windows, "Start with Windows"))}
-      ${row(key("Close to tray", "Keeps recording; reopens on your last game"), sw("f-tray", s.close_to_tray, "Close to tray"))}
-      ${row(`<span class="k">Check for updates<small id="f-version"></small></span>`, `<button class="btn small ghost" id="check-update">${ico("refresh-cw")}Check now</button>${sw("f-updates", s.check_updates !== false, "Check for updates")}`)}
+    sec("app", "app-window", tr("App"), `<div class="slist">
+      ${row(key(tr("Interface language"), tr("Changes the app's interface. Keep THE FINALS in English so the app can read the screen."), "f-lang"), `<select id="f-lang" aria-label="${esc(tr("Interface language"))}"><option value="en" ${!s.language || s.language === "en" ? "selected" : ""}>English</option><option value="es" ${s.language === "es" ? "selected" : ""}>Español</option><option value="pt-BR" ${s.language === "pt-BR" ? "selected" : ""}>Português (Brasil)</option></select>`)}
+      ${row(key(tr("Highlight color"), tr("Headers, buttons and what you pick. Saved clips keep their own colors.")), colourRow())}
+      ${row(key(tr("Start with Windows"), tr("In the tray")), sw("f-startup", s.start_with_windows, tr("Start with Windows")))}
+      ${row(key(tr("Close to tray"), tr("Keeps recording; reopens on your last game")), sw("f-tray", s.close_to_tray, tr("Close to tray")))}
+      ${row(`<span class="k">${esc(tr("Check for updates"))}<small id="f-version"></small></span>`, `<button class="btn small ghost" id="check-update">${ico("refresh-cw")}${esc(tr("Check now"))}</button>${sw("f-updates", s.check_updates !== false, tr("Check for updates"))}`)}
       ${ytRow(row, key)}
-      ${row(key("Built on Finals Replay", "The open source recorder by QuentinSoftpaw"), `<button class="btn small ghost" id="kofi-full">${ico("heart")}Support its author on Ko-fi</button>`)}
-      ${row(key("Map pictures and rank icons by Embark Studios", "From THE FINALS. VSHUB Clips is a fan project, not made or endorsed by Embark Studios."), "")}
+      ${row(key(tr("Built on Finals Replay"), tr("The open source recorder by QuentinSoftpaw")), `<button class="btn small ghost" id="kofi-full">${ico("heart")}${esc(tr("Support its author on Ko-fi"))}</button>`)}
+      ${row(key(tr("Map pictures and rank icons by Embark Studios"), tr("From THE FINALS. VSHUB Clips is a fan project, not made or endorsed by Embark Studios.")), "")}
     </div>`),
-    sec("adv", "wrench", "Advanced", `<button class="disc" id="adv-disc" aria-expanded="false" aria-controls="adv">${SET_ICONS.chev}<span id="adv-l">Show</span></button>
+    sec("adv", "wrench", tr("Advanced"), `<button class="disc" id="adv-disc" aria-expanded="false" aria-controls="adv">${SET_ICONS.chev}<span id="adv-l">${esc(tr("Show"))}</span></button>
       <div class="slist" id="adv" hidden>
-        ${row(key("Game executable", "", "f-proc"), `<input id="f-proc" type="text" value="${esc(s.game_process)}" style="width:200px"/>`)}
-        ${row(key("Chunk length", "", "f-chunk"), `<input id="f-chunk" class="num-in" type="number" min="30" max="600" step="30" value="${s.chunk_seconds}"/><span class="unit">s</span>`)}
-        ${row(key("Capture engine"), `<div class="seg" id="f-engine" role="radiogroup" aria-label="Capture engine">${[["hardware", "Hardware"], ["standard", "Standard"]].map(([v, l]) => `<button type="button" data-v="${v}" role="radio" aria-checked="${(s.capture_engine === "standard" ? "standard" : "hardware") === v}" class="${(s.capture_engine === "standard" ? "standard" : "hardware") === v ? "active" : ""}">${l}</button>`).join("")}</div>`)}
-        ${row(key("Detection profile"), `<button class="btn" id="open-cfg">${ico("folder-open")}Open config folder</button>`)}
-        <div class="srow"><span class="k">Overhead<small id="overhead-why"></small></span><div class="c" id="overhead-c"></div></div>
+        ${row(key(tr("Game executable"), "", "f-proc"), `<input id="f-proc" type="text" value="${esc(s.game_process)}" style="width:200px"/>`)}
+        ${row(key(tr("Chunk length"), "", "f-chunk"), `<input id="f-chunk" class="num-in" type="number" min="30" max="600" step="30" value="${s.chunk_seconds}"/><span class="unit">s</span>`)}
+        ${row(key(tr("Capture engine")), `<div class="seg" id="f-engine" role="radiogroup" aria-label="${esc(tr("Capture engine"))}">${[["hardware", "Hardware"], ["standard", "Standard"]].map(([v, l]) => `<button type="button" data-v="${v}" role="radio" aria-checked="${(s.capture_engine === "standard" ? "standard" : "hardware") === v}" class="${(s.capture_engine === "standard" ? "standard" : "hardware") === v ? "active" : ""}">${esc(tr(l))}</button>`).join("")}</div>`)}
+        ${row(key(tr("Detection profile")), `<button class="btn" id="open-cfg">${ico("folder-open")}${esc(tr("Open config folder"))}</button>`)}
+        <div class="srow"><span class="k">${esc(tr("Overhead"))}<small id="overhead-why"></small></span><div class="c" id="overhead-c"></div></div>
       </div>`),
   ];
-  setPage(`<div class="page sc"><div class="sc-head"><h1>Settings</h1><span class="ver"></span></div>
-    <nav class="sidx" aria-label="Settings sections"><div class="sidx-in" id="sidx">${[["rec", "Recording"], ["import", "Importing"], ["audio", "Audio"], ["storage", "Storage"], ["reports", "Reports"], ["app", "App"], ["adv", "Advanced"]].map(([id, l], i) => `<a href="#s-${id}" class="${i ? "" : "on"}">${l}</a>`).join("")}<span class="ind" id="sidx-ind"></span></div><span class="saved-tag" id="saved" role="status"></span></nav>
+  setPage(`<div class="page sc"><div class="sc-head"><h1>${esc(tr("Settings"))}</h1><span class="ver"></span></div>
+    <nav class="sidx" aria-label="Settings sections"><div class="sidx-in" id="sidx">${[["rec", "Recording"], ["import", "Importing"], ["audio", "Audio"], ["storage", "Storage"], ["reports", "Reports"], ["app", "App"], ["adv", "Advanced"]].map(([id, l], i) => `<a href="#s-${id}" class="${i ? "" : "on"}">${esc(tr(l))}</a>`).join("")}<span class="ind" id="sidx-ind"></span></div><span class="saved-tag" id="saved" role="status"></span></nav>
     ${state.records ? "" : `<div class="banner"><div><b>Finals Replay is running, so it does the recording.</b> <span class="sub">VSHUB Clips shows its games and leaves its settings alone. To record with VSHUB Clips and the settings here, close Finals Replay and open VSHUB Clips again.</span></div></div>`}
     ${sections.join("")}</div>`);
 
@@ -2293,8 +2314,8 @@ async function renderSettings() {
   const savedTag = $("#saved");
   const flash = (html, err) => { savedTag.innerHTML = html; savedTag.classList.toggle("err", !!err); savedTag.classList.add("show"); clearTimeout(flash.t); if (!err) flash.t = setTimeout(() => savedTag.classList.remove("show"), 1600); };
   const collect = () => {
-    const dev = $("#f-mic-dev");
-    return { ...state.settings, player_name: $("#f-name").value.trim(), quality, import_level: $("#f-level").value, storage_cap_gb: Number($("#f-cap").value) || 40, clear_after_days: clearAfter, recordings_dir: $("#f-dir").value.trim(), record_audio: $("#f-audio").checked, av1: $("#f-av1").checked, record_mic: $("#f-mic").checked, mic_device: dev.value, mic_device_name: dev.value ? dev.selectedOptions[0]?.textContent || "" : "", mic_volume: Number($("#f-mic-vol").value), voice_highlights: $("#f-voice").checked, reel_of_night: $("#f-night").checked, diagnostics: $("#f-diag").checked, close_to_tray: $("#f-tray").checked, start_with_windows: $("#f-startup").checked, check_updates: $("#f-updates").checked, top500: $("#f-top500").checked, lead_in_s: Math.max(0, Math.min(30, Number($("#f-lead").value) || 0)), game_process: $("#f-proc").value.trim() || "Discovery*.exe", chunk_seconds: Number($("#f-chunk").value) || 120, capture_engine: engine, record_filter: recordFilter, record_modes: $$("#f-modes input:checked").map((i) => i.value) };
+    const dev = $("#f-mic-dev"), lang = $("#f-lang")?.value || "en";
+    return { ...state.settings, player_name: $("#f-name").value.trim(), quality, import_level: $("#f-level").value, storage_cap_gb: Number($("#f-cap").value) || 40, clear_after_days: clearAfter, recordings_dir: $("#f-dir").value.trim(), record_audio: $("#f-audio").checked, av1: $("#f-av1").checked, record_mic: $("#f-mic").checked, mic_device: dev.value, mic_device_name: dev.value ? dev.selectedOptions[0]?.textContent || "" : "", mic_volume: Number($("#f-mic-vol").value), voice_highlights: $("#f-voice").checked, reel_of_night: $("#f-night").checked, diagnostics: $("#f-diag").checked, close_to_tray: $("#f-tray").checked, start_with_windows: $("#f-startup").checked, check_updates: $("#f-updates").checked, language: lang || null, top500: $("#f-top500").checked, lead_in_s: Math.max(0, Math.min(30, Number($("#f-lead").value) || 0)), game_process: $("#f-proc").value.trim() || "Discovery*.exe", chunk_seconds: Number($("#f-chunk").value) || 120, capture_engine: engine, record_filter: recordFilter, record_modes: $$("#f-modes input:checked").map((i) => i.value) };
   };
   // Saves run one at a time, the latest form winning.
   let saving = null, again = false;
@@ -2313,7 +2334,13 @@ async function renderSettings() {
   };
   const page = $(".sc");
   $("#f-night").addEventListener("change", (e) => { if (e.target.checked) nightOn(); });
-  page.addEventListener("change", (e) => { if (e.target.matches("input, select:not(#f-old)") && !e.target.closest(".qlist")) save(); });
+  $("#f-lang").addEventListener("change", async (e) => {
+    e.stopPropagation();
+    const val = e.target.value;
+    await save();
+    i18n.set(val, true);
+  });
+  page.addEventListener("change", (e) => { if (e.target.matches("input, select:not(#f-old):not(#f-lang)") && !e.target.closest(".qlist")) save(); });
 
   // Section index: follows the scroll; clicking jumps.
   const main = document.querySelector("main"), links = $$("#sidx a"), secs = links.map((a) => $(a.getAttribute("href")));
@@ -2352,8 +2379,8 @@ async function renderSettings() {
     const needs = av1 === "needs_decoder";
     $("#av1-row").hidden = av1 === "no" || engine !== "hardware";
     $("#av1-get").hidden = !needs; $("#av1-sw").hidden = needs;
-    $("#av1-why").textContent = needs ? "Your graphics card can, but Windows needs Microsoft's free AV1 Video Extension to play them"
-      : "About 30% less space. Videos you save are converted so they play anywhere, which takes longer. Your older recordings stay as they are.";
+    $("#av1-why").textContent = needs ? tr("Your graphics card can, but Windows needs Microsoft's free AV1 Video Extension to play them")
+      : tr("About 30% less space. Videos you save are converted so they play anywhere, which takes longer. Your older recordings stay as they are.");
   };
   const av1Ask = () => invoke("av1_support").then((v) => { if (document.body.contains(page)) { av1 = v || "no"; av1Show(); } }).catch(() => {});
   av1Ask();
@@ -2462,16 +2489,20 @@ async function renderSettings() {
   $("#open-dir").onclick = () => invoke("open_path", { path: $("#f-dir").value.trim() }).catch((e) => toast(esc(e)));
 
   // Advanced.
-  $("#adv-disc").onclick = () => { const o = $("#adv").hidden; $("#adv").hidden = !o; $("#adv-disc").setAttribute("aria-expanded", String(o)); $("#adv-l").textContent = o ? "Hide" : "Show"; spy(); };
+  $("#adv-disc").onclick = () => { const o = $("#adv").hidden; $("#adv").hidden = !o; $("#adv-disc").setAttribute("aria-expanded", String(o)); $("#adv-l").textContent = tr(o ? "Hide" : "Show"); spy(); };
   $("#open-cfg").onclick = () => invoke("open_config_dir").catch((e) => toast(esc(e)));
   // Runs only in the game's menus: matches are recorded as usual.
+  let lastOverhead = null;
+  invoke("last_overhead_report").then((p) => { lastOverhead = p || null; overheadRow(); }).catch(() => {});
   const overheadRow = () => {
     const c = $("#overhead-c"); if (!c) return clearInterval(state.overheadTimer);
     const on = state.status?.overhead_test || "";
-    $("#overhead-why").textContent = on || "About 11 min in the game's menus. Pauses for your matches, which are recorded as usual.";
-    if (c.dataset.on === String(!!on)) return;
-    c.dataset.on = String(!!on);
-    c.innerHTML = `<button class="btn" id="run-overhead">${on ? `${ico("square", "solid")}Stop measuring` : `${ico("gauge")}Measure overhead`}</button>`;
+    $("#overhead-why").textContent = on || tr("About 11 min in the game's menus. Pauses for your matches, which are recorded as usual.");
+    const key = `${!!on}:${!!lastOverhead}`;
+    if (c.dataset.on === key) return;
+    c.dataset.on = key;
+    c.innerHTML = `${lastOverhead ? `<button class="btn" id="open-overhead">${ico("file-text")}${esc(tr("Open last report"))}</button>` : ""}<button class="btn" id="run-overhead">${on ? `${ico("square", "solid")}${esc(tr("Stop measuring"))}` : `${ico("gauge")}${esc(tr("Measure overhead"))}`}</button>`;
+    if ($("#open-overhead")) $("#open-overhead").onclick = () => invoke("open_path", { path: lastOverhead }).catch((err) => toast(esc(err)));
     $("#run-overhead").onclick = async () => {
       try {
         await invoke(on ? "stop_overhead_test" : "start_overhead_test");
@@ -2485,10 +2516,10 @@ async function renderSettings() {
   overheadRow();
 
   $("#kofi-full").onclick = () => invoke("open_support").catch(() => {});
-  invoke("app_version").then((v) => { $$("#f-version, .sc-head .ver").forEach((e) => (e.textContent = `Version ${v}`)); }).catch(() => {});
+  invoke("app_version").then((v) => { $$("#f-version, .sc-head .ver").forEach((e) => (e.textContent = tr("Version {v}", { v }))); }).catch(() => {});
   $("#check-update").onclick = async (e) => {
     const b = e.currentTarget; b.disabled = true;
-    try { const u = await invoke("check_update"); setUpdate(u); if (u) showUpdate(); else toast("VSHUB Clips is up to date."); }
+    try { const u = await invoke("check_update"); setUpdate(u); if (u) showUpdate(); else toast(tr("VSHUB Clips is up to date.")); }
     catch (err) { toast(esc(err)); }
     b.disabled = false;
   };
@@ -2507,8 +2538,8 @@ function renderUpdateBtn() {
   b.hidden = !u;
   if (!u) return;
   b.classList.toggle("busy", p != null);
-  b.querySelector("span").textContent = p != null ? `Updating ${Math.round(p * 100)}%` : `Update ${u.version}`;
-  b.title = `Update to VSHUB Clips ${u.version}`;
+  b.querySelector("span").textContent = p != null ? tr("Updating {pct}%", { pct: Math.round(p * 100) }) : tr("Update {v}", { v: u.version });
+  b.title = tr("Update to VSHUB Clips {v}", { v: u.version });
 }
 function showUpdate() {
   const u = state.update; if (!u || $(".update-dlg")) return;
@@ -2555,24 +2586,24 @@ function showSetup() {
   const el = document.createElement("div");
   el.className = "setup-back";
   el.innerHTML = `<div class="setup" role="dialog" aria-modal="true" aria-labelledby="setup-title">
-    <h1 id="setup-title">Welcome to VSHUB Clips</h1>
+    <h1 id="setup-title">${esc(tr("Welcome to VSHUB Clips"))}</h1>
     <div class="form">
-      <label class="k" for="su-name">In-game name</label>
+      <label class="k" for="su-name">${esc(tr("In-game name"))}</label>
       <div><input id="su-name" type="text" placeholder="e.g. Name#1234" value="${esc(s.player_name || "")}"/></div>
-      <label class="k">Recording quality</label>
-      <div>${seg("su-q", "quality", [["low", "Low", "720p30"], ["medium", "Medium", "900p30"], ["high", "High", "1080p60"], ["max", "Max", "1440p120"]])}
-        <div class="q-warn" id="su-qwarn" ${pick.quality === "max" ? "" : "hidden"}>Not recommended: very large files, and it can cost in-game FPS.</div></div>
-      <label class="k">Games to record</label>
-      <div>${seg("su-rf", "filter", [["all", "All"], ["ranked", "Ranked only"]])}</div>
-      <label class="k" for="su-mic">Microphone</label>
-      <div><label class="switch"><input type="checkbox" id="su-mic" ${s.record_mic ? "checked" : ""}/> <span>Record my voice too</span></label>
-        <div id="su-mic-row" hidden><select id="su-mic-dev" aria-label="Which microphone">${micOptions([], s.mic_device, s.mic_device_name)}</select></div></div>
-      <label class="k" for="su-cap">Storage limit</label>
+      <label class="k">${esc(tr("Recording quality"))}</label>
+      <div>${seg("su-q", "quality", [["low", tr("Low"), "720p30"], ["medium", tr("Medium"), "900p30"], ["high", tr("High"), "1080p60"], ["max", tr("Max"), "1440p120"]])}
+        <div class="q-warn" id="su-qwarn" ${pick.quality === "max" ? "" : "hidden"}>${esc(tr("Not recommended: very large files, and it can cost in-game FPS."))}</div></div>
+      <label class="k">${esc(tr("Games to record"))}</label>
+      <div>${seg("su-rf", "filter", [["all", tr("All")], ["ranked", tr("Ranked only")]])}</div>
+      <label class="k" for="su-mic">${esc(tr("Microphone"))}</label>
+      <div><label class="switch"><input type="checkbox" id="su-mic" ${s.record_mic ? "checked" : ""}/> <span>${esc(tr("Record my voice too"))}</span></label>
+        <div id="su-mic-row" hidden><select id="su-mic-dev" aria-label="${esc(tr("Which microphone"))}">${micOptions([], s.mic_device, s.mic_device_name)}</select></div></div>
+      <label class="k" for="su-cap">${esc(tr("Storage limit"))}</label>
       <div><div class="row"><input id="su-cap" type="number" min="2" step="5" value="${s.storage_cap_gb ?? 40}" style="width:110px"/><span class="sub">GB</span><span class="sub" id="su-est"></span></div></div>
-      <label class="k">Startup</label>
-      <div><label class="switch"><input type="checkbox" id="su-startup" ${s.start_with_windows !== false ? "checked" : ""}/> <span>Start with Windows, in the tray</span></label></div>
+      <label class="k">${esc(tr("Startup"))}</label>
+      <div><label class="switch"><input type="checkbox" id="su-startup" ${s.start_with_windows !== false ? "checked" : ""}/> <span>${esc(tr("Start with Windows, in the tray"))}</span></label></div>
     </div>
-    <div class="row setup-actions"><button class="btn ghost" id="su-skip">Skip</button><span class="spacer"></span><button class="btn primary" id="su-done">${ico("chevron-right")}Next: check recording</button></div>
+    <div class="row setup-actions"><button class="btn ghost" id="su-skip">${esc(tr("Skip"))}</button><span class="spacer"></span><button class="btn primary" id="su-done">${ico("chevron-right")}${esc(tr("Next: check recording"))}</button></div>
   </div>`;
   document.body.appendChild(el);
   const est = () => { const cap = Number($("#su-cap").value) || 0; $("#su-est").textContent = `≈ ${Math.max(0, Math.floor(cap / gbPerHour(pick.quality, s.av1)))} h of footage`; };
@@ -2623,6 +2654,7 @@ async function checkRecorder() {
 }
 async function boot() {
   try { state.settings = await invoke("get_settings"); } catch {}
+  i18n.set(state.settings?.language || "en", false);
   // False while Finals Replay does the recording and this app shows it.
   try { state.records = (await invoke("records")) !== false; } catch { state.records = true; }
   try { state.status = await invoke("get_status"); } catch {}
@@ -2688,7 +2720,7 @@ async function boot() {
 var MockBackend = (() => {
   const now = Date.now();
   const mockListeners = {};
-  let mockMic = null, mockCheck = null, mockCap = new URLSearchParams(location.search).has("cap");
+  let mockMic = null, mockCheck = null, mockCap = new URLSearchParams(location.search).has("cap"), mockFriends = new URLSearchParams(location.search).has("friends");
   const mkEv = (id, t, kind, status, detail, source = "killfeed", extra = {}) => ({ id, t_ms: t, kind, status, detail, source, confidence: 0.8, range_start_ms: null, user_locked: false, ...extra });
   const s0 = now - 3 * 3600e3;
   const st = (e, d, a, r, cal, cash) => ({ elims: e, deaths: d, assists: a, revives: r, combat: cal ? 3120 : null, support: cal ? 900 : null, objective: cal ? 1500 : null, team_cash: cash, calibrated: cal, ocr_elims: e, ocr_deaths: d, scoreboard_reads: cal ? 2 : 0 });
@@ -2720,7 +2752,7 @@ var MockBackend = (() => {
     { id: "2026-11-26_09-30-00", started_ms: s0 - 2 * 3600e3, ended_ms: s0 - 2 * 3600e3 + 31 * 60e3, mode: "Ranked", tournament: true, result: "victory", matches: 3, totals: st(14, 6, 5, 3, true, 41000), footage_deleted: false, footage_bytes: 9.1e8, ranked: rk(1, 120), map: "Kyoto 1568" },
     { id: "2026-11-26_08-50-00", started_ms: s0 - 3 * 3600e3, ended_ms: s0 - 3 * 3600e3 + 18 * 60e3, mode: "Ranked", tournament: true, result: "out", matches: 2, totals: st(6, 7, 1, 0, true, 9000), footage_deleted: false, footage_bytes: 5.2e8, ranked: rk(3, null), map: "Seoul" },
     { id: "2026-11-25_20-00-00", started_ms: now - 30 * 3600e3, ended_ms: now - 30 * 3600e3 + 14 * 60e3, mode: "Quick Cash", tournament: false, result: "victory", matches: 1, totals: st(9, 3, 4, 2, true, 7000), footage_deleted: true, footage_bytes: 0 }];
-  let settings = { player_name: "", quality: "low", record_audio: true, record_mic: false, mic_device: "", mic_device_name: "", mic_volume: 100, voice_highlights: true, captions: false, recordings_dir: "C:\\Users\\you\\Videos\\Finals Replay", storage_cap_gb: 40, game_process: "Discovery*.exe", diagnostics: true, diagnostics_cap_gb: 3, chunk_seconds: 120, close_to_tray: true, start_with_windows: true, check_updates: true, setup_done: !new URLSearchParams(location.search).has("setup") };
+  let settings = { player_name: "", quality: "low", record_audio: true, record_mic: false, mic_device: "", mic_device_name: "", mic_volume: 100, voice_highlights: true, captions: false, captions_friends: false, share_data: false, language: null, recordings_dir: "C:\\Users\\you\\Videos\\Finals Replay", storage_cap_gb: 40, game_process: "Discovery*.exe", diagnostics: true, diagnostics_cap_gb: 3, chunk_seconds: 120, close_to_tray: true, start_with_windows: true, check_updates: true, setup_done: !new URLSearchParams(location.search).has("setup") };
   const status = { game_running: true, capturing: true, recording: true, phase: "in_match", errors: [], footage_gb: 3.4, cap_gb: 40, frames_encoded: 1000, perf: { engine: "hardware", frames: 3600, cb_avg_us: 210, cb_max_us: 1900, wait_avg_us: 0, wait_max_us: 0, queue_avg: 0.4, queue_max: 3, duplicated: 0, dropped: 0 }, engine_fallback: false, ocr_ms: 22, ocr_ok: true, player_name_missing: true, diagnostics: true, last_frame_age_ms: 30, profile_warning: null,
     live: { id: "live", started_ms: now - 9 * 60e3, mode: "World Tour", tournament: true, matches: [{ label: "Round 1", ended: true, stats: st(3, 1, 1, 0, true, 12000) }, { label: "Round 2", ended: false, stats: st(1, 0, 0, 1, false, null) }], totals: st(4, 1, 1, 1, true, 12000), recent: [[now - 60e3, "elim", "VICTIM99"], [now - 200e3, "death", "BADGUY"]] } };
   if (new URLSearchParams(location.search).has("idle")) Object.assign(status, { live: null, recording: false, phase: "idle", game_running: new URLSearchParams(location.search).get("check") === "game" });
@@ -2744,7 +2776,7 @@ var MockBackend = (() => {
   });
   // Dev hook: ?nomoments = none found
   if (!new URLSearchParams(location.search).has("nomoments")) {
-    const mo = (kind, count, at, span, score, i, more = {}) => ({ kind, count, wipes: kind === "team_wipe" ? 1 : 0, span_ms: span, who: null, also: [], from_ms: at - span - 8000, to_ms: at + 4000, big_ms: ["laugh", "shout", "revives"].includes(kind) ? null : at, score, path: `/devtest/recordings/chunks/c${i}.webm`, still_ms: 1000 * i, ...more });
+    const mo = (kind, count, at, span, score, i, more = {}) => ({ kind, count, wipes: kind === "team_wipe" ? 1 : 0, span_ms: span, who: null, also: [], from_ms: at - span - 8000, to_ms: at + 4000, big_ms: ["laugh", "shout", "revives"].includes(kind) ? null : at, elims_ms: ["laugh", "shout", "revives"].includes(kind) ? [] : count > 1 ? [at - span, at] : [at], score, path: `/devtest/recordings/chunks/c${i}.webm`, still_ms: 1000 * i, ...more });
     summaries[0].moments = [mo("team_wipe", 3, s0 + 5e5, 13e3, 120, 1, { also: ["elims", "winner", "shout"], weapons: ["AKM", "AKM", "AKM"] }), mo("elims", 2, s0 + 9e5, 6e3, 40, 2, { weapons: ["AKM", null] }), mo("payback", 1, s0 + 2e5, 19e3, 30, 3, { who: "BADGUY" }), mo("laugh", 1, s0 + 11e5, 4e3, 31, 1), mo("shout", 1, s0 + 7e5, 2e3, 26, 2)];
     summaries[1].moments = [mo("elims", 4, s0 - 0.5 * 3600e3, 21e3, 90, 2, { weapons: ["Sword", "Sword", "Throwing Knives", "Sword"] }), mo("winner", 1, s0 - 0.4 * 3600e3, 0, 50, 3), mo("revives", 2, s0 - 0.45 * 3600e3, 7e3, 35, 1)];
     summaries[6].moments = [mo("elims", 3, now - 29.9 * 3600e3, 11e3, 70, 1)];
@@ -2795,10 +2827,100 @@ var MockBackend = (() => {
         case "old_footage": { const l = summaries.filter((x) => !x.kept && !x.footage_deleted && x.ended_ms < Date.now() - args.days * 864e5); return { matches: l.length, bytes: l.reduce((n, x) => n + x.footage_bytes, 0) }; }
         case "start_overhead_test": status.overhead_test = "Measuring: recording only (no OCR) (9:12 left)"; status.overhead_measuring = true; return null;
         case "stop_overhead_test": status.overhead_test = null; status.overhead_measuring = false; return null;
+        case "last_overhead_report": return null;
+        case "set_session_feeling": {
+          const x = summaries.find((s) => s.id === args.id); if (x) x.feeling = args.feeling;
+          if (window.__mockView?.session?.id === args.id) window.__mockView.session.feeling = args.feeling;
+          return args.feeling;
+        }
+        case "community_preview": {
+          const pub = summaries.filter((x) => !x.private && x.ended_ms != null);
+          const tiers = ["Bronze", "Silver", "Gold", "Platinum", "Diamond"];
+          const bName = { L: "Light", M: "Medium", H: "Heavy" };
+          const mkBucket = () => new Map();
+          const addB = (mp, key, s) => {
+            if (!key) return;
+            const cur = mp.get(key) || { key, matches: 0, decided: 0, wins: 0, elims: 0, deaths: 0, feeling_sum: 0, feeling_n: 0 };
+            cur.matches++;
+            if (s.result === "victory" || s.result === "out" || s.result === "defeat") cur.decided++;
+            if (s.result === "victory") cur.wins++;
+            cur.elims += s.totals.elims || 0;
+            cur.deaths += s.totals.deaths || 0;
+            if (s.feeling >= 1 && s.feeling <= 5) { cur.feeling_sum += s.feeling; cur.feeling_n++; }
+            mp.set(key, cur);
+          };
+          const sortB = (mp) => [...mp.values()].sort((a, b) => b.matches - a.matches || a.key.localeCompare(b.key));
+          const maps = mkBucket(), modes = mkBucket(), builds = mkBucket(), weapons = mkBucket(), ranks = mkBucket();
+          const feeling_counts = [0, 0, 0, 0, 0];
+          let total_wins = 0, total_decided = 0, total_elims = 0, total_deaths = 0, total_assists = 0, total_revives = 0, fSum = 0, fN = 0;
+          pub.forEach((s, idx) => {
+            if (s.feeling == null) s.feeling = [4, 5, 3, 2, 4, 5, 4, 3][idx % 8];
+            if (s.result === "victory" || s.result === "out" || s.result === "defeat") total_decided++;
+            if (s.result === "victory") total_wins++;
+            total_elims += s.totals.elims || 0;
+            total_deaths += s.totals.deaths || 0;
+            total_assists += s.totals.assists || 0;
+            total_revives += s.totals.revives || 0;
+            if (s.feeling >= 1 && s.feeling <= 5) { fSum += s.feeling; fN++; feeling_counts[s.feeling - 1]++; }
+            addB(maps, s.map, s);
+            addB(modes, s.mode, s);
+            addB(builds, bName[s.company?.build], s);
+            Object.keys(s.company?.weapons || {}).forEach((w) => addB(weapons, w, s));
+            const rs = s.ranked?.rs_after ?? s.ranked?.rs_before;
+            if (rs != null) addB(ranks, tiers[Math.min(4, Math.max(0, Math.floor(rs / 10000)))], s);
+          });
+          const s0 = pub[0];
+          const sample = s0 ? {
+            schema: 1,
+            app_version: "0.26.0-dev",
+            match_hash: "9f86d081884c7d659a2feaa0c55ad015",
+            date: new Date(s0.started_ms).toISOString().slice(0, 10),
+            mode: s0.mode,
+            map: s0.map,
+            tournament: !!s0.tournament,
+            result: s0.result,
+            rounds: s0.matches,
+            duration_s: Math.max(0, Math.round((s0.ended_ms - s0.started_ms) / 1000)),
+            rank_tier: "Platinum",
+            build: bName[s0.company?.build] || null,
+            weapons: Object.keys(s0.company?.weapons || {}),
+            elims: s0.totals.elims,
+            deaths: s0.totals.deaths,
+            assists: s0.totals.assists,
+            revives: s0.totals.revives,
+            combat: s0.totals.combat,
+            support: s0.totals.support,
+            objective: s0.totals.objective,
+            feeling: s0.feeling || null,
+          } : null;
+          return {
+            endpoint_ready: false,
+            count: pub.length,
+            sample,
+            rollup: {
+              total_matches: pub.length,
+              total_wins,
+              total_decided,
+              total_elims,
+              total_deaths,
+              total_assists,
+              total_revives,
+              rated_matches: fN,
+              avg_feeling: fN ? fSum / fN : null,
+              feeling_counts,
+              maps: sortB(maps),
+              modes: sortB(modes),
+              builds: sortB(builds),
+              weapons: sortB(weapons),
+              ranks: sortB(ranks),
+            },
+          };
+        }
+        case "export_open_data": return `C:\\Users\\you\\Videos\\Finals Replay\\vshub-open-data.${args.format === "csv" ? "csv" : "json"}`;
         case "records": return !new URLSearchParams(location.search).has("viewer"); // Dev hook: ?viewer = Finals Replay records
         case "recorder_running": return !new URLSearchParams(location.search).has("off"); // Dev hook: ?viewer&off = it isn't running
         case "take_open_game": return null;
-        case "app_version": return "0.24.2-dev";
+        case "app_version": return "0.26.0-dev";
         case "mic_test_start": mockMic = { volume: args.volume, t0: performance.now() }; return null;
         case "mic_test_stop": mockMic = null; return null;
         case "mic_test_volume": if (mockMic) mockMic.volume = args.volume; return null;
@@ -2881,16 +3003,17 @@ var MockBackend = (() => {
           window.__stopYt = () => { clearInterval(t); emit({ error: "cancelled" }); };
           return null;
         }
-        // Dev hooks: ?cap = captions are downloaded already, &mixed = without the voice by itself, &quiet = nobody talks
-        case "captions_status": return { ready: mockCap, bytes: 190085487, languages: ["en", "pt", "es", "fr", "ja"] };
-        case "get_captions_model": for (let p = 0; p <= 1; p += 0.1) { await new Promise((ok) => setTimeout(ok, 200)); if (window.__stopCap) { window.__stopCap = false; throw "cancelled"; } (mockListeners["captions-model"] || []).forEach((cb) => cb({ payload: p })); } mockCap = true; return null;
+        // Dev hooks: ?cap = captions are downloaded already, &mixed = without the voice by itself, &quiet = nobody talks, &friends = friends talk too
+        case "captions_status": return { ready: mockCap, bytes: 190085487, languages: ["en", "pt", "es", "fr", "ja"], friends_ready: mockFriends, friends_bytes: 42570157 };
+        case "get_captions_model": for (let p = 0; p <= 1; p += 0.1) { await new Promise((ok) => setTimeout(ok, 200)); if (window.__stopCap) { window.__stopCap = false; throw "cancelled"; } (mockListeners["captions-model"] || []).forEach((cb) => cb({ payload: p })); } if (args?.friends) mockFriends = true; else mockCap = true; return null;
         case "stop_captions_model": window.__stopCap = true; return null;
         case "remove_captions_model": mockCap = false; return null;
         case "hear_clip": {
           (window.__heard ||= []).push(args); await new Promise((ok) => setTimeout(ok, 700));
           const q = new URLSearchParams(location.search), say = ["Two on the roof, two on the roof!", "Eu vou por trás, segura aí", "Nice, got him.", "One more, he's one shot"];
-          return { lines: q.has("quiet") ? [] : say.map((text, i) => ({ from: args.fromMs + 3200 + i * 2600, to: args.fromMs + 5400 + i * 2600, text })), language: "en", alone: !q.has("mixed") };
+          return { lines: q.has("quiet") ? [] : say.map((text, i) => ({ from: args.clip.from_ms + 3200 + i * (q.has("friends") ? 1500 : 2600), to: args.clip.from_ms + 5400 + i * (q.has("friends") ? 1500 : 2600), text, ...(q.has("mixed") ? {} : { who: q.has("friends") ? [0, 1, 2, 1][i] : 0 }) })), language: "en", alone: !q.has("mixed") };
         }
+        case "same_voices": return args.clips.map((c, n) => c.lines.map((_, i) => (n % 2 ? [1, 0, 1] : [0, 1, 0])[i % 3])); // Friends swap places every other clip
         case "list_music": return mockSongs;
         case "add_music": { const name = decodeURIComponent(options.headers.name); if (!/\.(mp3|m4a|aac|wav|flac|ogg)$/i.test(name)) throw "That kind of file can't be used. Pick an MP3, M4A, AAC, WAV, FLAC or OGG file."; const s = { path: URL.createObjectURL(new Blob([args])), name: name.replace(/\.\w+$/, "") }; mockSongs.push(s); return s; }
         case "open_music_folder": return null;

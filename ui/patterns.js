@@ -87,11 +87,11 @@ function mainWeapon(s) {
   return w.length && w[0][1] >= 2 && w[0][1] > (w[1]?.[1] || 0) ? w[0][0] : null;
 }
 const THINGS = {
-  maps: { of: (s) => [s.map && mapLook(s.map).title], say: (n) => `on ${n}`, many: "maps" },
-  weapons: { of: (s) => [mainWeapon(s)], say: (n) => `when ${n} is your main weapon`, many: "weapons" },
-  builds: { of: (s) => [BUILDS[s.company?.build]], say: (n) => `as ${n}`, many: "builds" },
-  teammates: { of: (s) => s.company?.mates || [], say: (n) => `with ${n}`, many: "teammates" },
-  session: { of: (s, spot) => spot.get(s.id) || [], say: (n) => n },
+  maps: { of: (s) => [s.map && mapLook(s.map).title], say: (n) => tr("on {name}", { name: n }), many: "maps" },
+  weapons: { of: (s) => [mainWeapon(s)], say: (n) => tr("when {name} is your main weapon", { name: n }), many: "weapons" },
+  builds: { of: (s) => [BUILDS[s.company?.build]], say: (n) => tr("as {name}", { name: tr(n) }), many: "builds" },
+  teammates: { of: (s) => s.company?.mates || [], say: (n) => tr("with {name}", { name: n }), many: "teammates" },
+  session: { of: (s, spot) => spot.get(s.id) || [], say: (n) => tr(n) },
 };
 // Where in a session each match was, and whether it came right after a loss.
 function spotsOf(all) {
@@ -136,15 +136,20 @@ const oneEach = (l) => l.filter((f, i) => l.findIndex((x) => x.k === f.k && x.n 
 let ptOpened = null; // the map, weapon... whose matches are shown
 const ptThing = (f) => { ptOpened = f; return behind(f.g, ptTitle(f)); };
 const ptShow = (f, v) => (f.by === "win" ? pct(v) : v.toFixed(2));
-const ptTitle = (f) => `${f.by === "win" ? `You win ${f.z > 0 ? "more" : "less"}` : `Your K/D is ${f.z > 0 ? "better" : "worse"}`} ${THINGS[f.k].say(f.n)}`;
+const ptTitle = (f) => {
+  const where = THINGS[f.k].say(f.n);
+  return f.by === "win"
+    ? tr(f.z > 0 ? "You win more {where}" : "You win less {where}", { where })
+    : tr(f.z > 0 ? "Your K/D is better {where}" : "Your K/D is worse {where}", { where });
+};
 const ptBar = (name, v, of, text, good) => `<div class="pt-bar"><span title="${esc(name)}">${esc(name)}</span><span class="rec-bar"><i class="${good ? "" : "low"}" style="width:${Math.min(100, (v / of) * 100)}%"></i></span><b>${text}</b></div>`;
-const ptOpen = (key, label) => `<button class="btn small" data-pt="${esc(key)}" aria-expanded="${statPick.open === key}">${label}</button>`;
+const ptOpen = (key, label) => `<button class="btn small" data-pt="${esc(key)}" aria-expanded="${statPick.open === key}">${esc(label)}</button>`;
 
 function patternsPage(list, all) {
   const known = list.filter((s) => won(s) != null).length;
-  if (known < PT_START) return `<h1>Your patterns</h1><div class="empty">Patterns take at least ${PT_START} recorded matches with a known result, and there ${known === 1 ? "is 1" : `are ${known}`} here. ${statPick.days || statPick.mode ? "Pick a longer period or every mode, or play some more." : "Play some more and look again."}</div>`;
-  const h = habitsOf(list), t = thingsOf(list, all), first = h.sure[0], top = first ? HABITS[first.k][first.z < 0 ? "less" : "more"] : t.sure[0] ? ptTitle(t.sure[0]) : "Your patterns";
-  return `<h1>${esc(top)}</h1><p class="sub lead">From ${plural(list.length, "match", "matches")} recorded by VSHUB Clips.${anyVideo(state.sessions) ? " Matches from videos aren't in here: people keep the ones they won, so they can't show what wins." : ""}</p>
+  if (known < PT_START) return `<h1>${esc(tr("Your patterns"))}</h1><div class="empty">${esc(tr("Patterns take at least {min} recorded matches with a known result, and there are {n} here.", { min: PT_START, n: known }))} ${esc(tr(statPick.days || statPick.mode ? "Pick a longer period or every mode, or play some more." : "Play some more and look again."))}</div>`;
+  const h = habitsOf(list), t = thingsOf(list, all), first = h.sure[0], top = first ? tr(HABITS[first.k][first.z < 0 ? "less" : "more"]) : t.sure[0] ? ptTitle(t.sure[0]) : tr("Your patterns");
+  return `<h1>${esc(top)}</h1><p class="sub lead">${esc(tr("From {n} recorded by VSHUB Clips.", { n: plural(list.length, "match", "matches") }))}${anyVideo(state.sessions) ? " " + esc(tr("Matches from videos aren't in here: people keep the ones they won, so they can't show what wins.")) : ""}</p>
     ${habitPart(h, top)}${thingPart(t, top)}${troublePart(list)}`;
 }
 // `top` is already the page's title: not again over its own bars.
@@ -152,31 +157,32 @@ const ptHead = (title, top) => (title === top ? "" : `<h2>${esc(title)}</h2>`);
 function habitPart(h, top) {
   const cards = h.sure.map((f) => {
     const c = HABITS[f.k], { at, few, many } = f.split, bad = f.z < 0 ? many : few;
-    const fewer = at === 1 ? `No ${c.one}s` : at === 2 ? `At most 1 ${c.one}` : `At most ${at - 1} ${c.one}s`, more = `${plural(at, c.one)} or more`;
-    const bar = (name, s) => ptBar(name, s.p, 1, `${pct(s.p)}<small>${s.won} of ${s.n} won</small>`, s !== bad);
-    return `<div class="panel pt">${ptHead(c[f.z < 0 ? "less" : "more"], top)}${bar(fewer, few)}${bar(more, many)}
-      <p>${c.do || TIPS[f.k]?.do || ""}</p>${ptOpen(`habit:${f.k}`, bad === many ? `Matches with ${esc(more.toLowerCase())}` : `Matches with ${esc(fewer.toLowerCase())}`)}
+    const fewer = at === 1 ? tr("None") : tr("Under {n}", { n: at }), more = tr("{n} or more", { n: plural(at, c.one) });
+    const bar = (name, s) => ptBar(name, s.p, 1, `${pct(s.p)}<small>${esc(tr("{w} of {d} won", { w: s.won, d: s.n }))}</small>`, s !== bad);
+    const title = tr(c[f.z < 0 ? "less" : "more"]);
+    return `<div class="panel pt">${ptHead(title, top)}${bar(fewer, few)}${bar(more, many)}
+      <p>${esc(tr(c.do || TIPS[f.k]?.do || ""))}</p>${ptOpen(`habit:${f.k}`, tr("The matches behind it"))}
       ${statPick.open === `habit:${f.k}` ? ptBehind(bad.g, f.k) : ""}</div>`;
   });
   const rows = h.all.filter((f) => f.p != null);
-  if (!rows.length) return `<h2 class="sect">What your wins have in common</h2><div class="empty">This takes ${PT_LEAST} wins and ${PT_LEAST} losses in the same modes.</div>`;
+  if (!rows.length) return `<h2 class="sect">${esc(tr("What your wins have in common"))}</h2><div class="empty">${esc(tr("This takes {n} wins and {n} losses in the same modes.", { n: PT_LEAST }))}</div>`;
   const clear = (f) => h.sure.includes(f);
-  return `<h2 class="sect">What your wins have in common</h2>${cards.join("") || `<p class="sub lead">Nothing you do is clearly different in the matches you win.</p>`}
-    <div class="panel recs pt-avg"><div class="rec rec-h"><span>In a match, on average</span><span>When you win</span><span>When you lose</span><span></span></div>
-    ${rows.map((f) => `<div class="rec"><b>${HABITS[f.k].name}</b><span>${f.win.toFixed(1)}</span><span>${f.lose.toFixed(1)}</span><span class="${clear(f) ? "" : "sub"}">${clear(f) ? "Clear difference" : "Could be luck"}</span></div>`).join("")}</div>`;
+  return `<h2 class="sect">${esc(tr("What your wins have in common"))}</h2>${cards.join("") || `<p class="sub lead">${esc(tr("Nothing you do is clearly different in the matches you win."))}</p>`}
+    <div class="panel recs pt-avg"><div class="rec rec-h"><span>${esc(tr("In a match, on average"))}</span><span>${esc(tr("When you win"))}</span><span>${esc(tr("When you lose"))}</span><span></span></div>
+    ${rows.map((f) => `<div class="rec"><b>${esc(tr(HABITS[f.k].name))}</b><span>${f.win.toFixed(1)}</span><span>${f.lose.toFixed(1)}</span><span class="${clear(f) ? "" : "sub"}">${esc(tr(clear(f) ? "Clear difference" : "Could be luck"))}</span></div>`).join("")}</div>`;
 }
 function thingPart(t, top) {
   const of = (f) => Math.max(f.v, f.usual, f.by === "win" ? 1 : 0), card = (f) => `<div class="panel pt">${ptHead(ptTitle(f), top)}
-      ${ptBar(f.k === "session" ? "These matches" : f.n, f.v, of(f), `${ptShow(f, f.v)}<small>${f.by === "win" ? `${f.g.filter(won).length} of ${f.g.length} won` : plural(f.g.length, "match", "matches")}</small>`, f.z > 0)}
-      ${ptBar("Your others, same modes", f.usual, of(f), `${ptShow(f, f.usual)}<small></small>`, f.z < 0)}
-      ${ptOpen(`thing:${f.k}:${f.by}:${f.n}`, "The matches behind it")}${statPick.open === `thing:${f.k}:${f.by}:${f.n}` ? ptThing(f) : ""}</div>`;
+      ${ptBar(f.k === "session" ? tr("These matches") : f.k === "builds" ? tr(f.n) : f.n, f.v, of(f), `${ptShow(f, f.v)}<small>${esc(f.by === "win" ? tr("{w} of {d} won", { w: f.g.filter(won).length, d: f.g.length }) : plural(f.g.length, "match", "matches"))}</small>`, f.z > 0)}
+      ${ptBar(tr("Your others, same modes"), f.usual, of(f), `${ptShow(f, f.usual)}<small></small>`, f.z < 0)}
+      ${ptOpen(`thing:${f.k}:${f.by}:${f.n}`, tr("The matches behind it"))}${statPick.open === `thing:${f.k}:${f.by}:${f.n}` ? ptThing(f) : ""}</div>`;
   const kinds = Object.entries(THINGS).filter(([k, x]) => x.many && t.all.some((f) => f.k === k)).map(([k, x]) => [new Set(t.all.filter((f) => f.k === k).map((f) => f.n)).size, x.many]);
-  const looked = listed([...kinds.map(([n, many]) => `${n} ${n === 1 ? many.slice(0, -1) : many}`), ...(t.all.some((f) => f.k === "session") ? ["when in a session you play"] : [])]);
-  const head = `<h2 class="sect">Maps, weapons, builds and teammates</h2>`;
-  if (!t.all.length) return `${head}<div class="empty">Nothing to compare yet. Each map, weapon, build or teammate needs ${PT_LEAST} matches, and as many without it.</div>`;
-  if (t.sure.length) return `${head}${t.sure.slice(0, 2 * PT_SHOWN).map(card).join("")}<p class="note">Compared, with ${PT_LEAST} matches or more each: ${looked}.</p>`;
-  return `${head}<div class="panel recs pt-near"><p>Nothing here clearly helps or hurts you yet. Compared so far, with ${PT_LEAST} matches or more each: ${looked}. These come closest, but could still be luck:</p>
-    ${t.near.slice(0, PT_SHOWN).map((f) => { const key = `thing:${f.k}:${f.by}:${f.n}`; return `<button class="rec" data-pt="${esc(key)}" aria-expanded="${statPick.open === key}"><b>${esc(f.k === "session" ? f.n[0].toUpperCase() + f.n.slice(1) : f.n)}</b><span>${f.by === "win" ? `${f.g.filter(won).length} of ${f.g.length} won, usually ${pct(f.usual)}` : `${ptShow(f, f.v)} K/D in ${plural(f.g.length, "match", "matches")}, usually ${ptShow(f, f.usual)}`}</span></button>${statPick.open === key ? ptThing(f) : ""}`; }).join("")}</div>`;
+  const looked = listed([...kinds.map(([n, many]) => `${n} ${tr(n === 1 ? many.slice(0, -1) : many)}`), ...(t.all.some((f) => f.k === "session") ? [tr("when in a session you play")] : [])]);
+  const head = `<h2 class="sect">${esc(tr("Maps, weapons, builds and teammates"))}</h2>`;
+  if (!t.all.length) return `${head}<div class="empty">${esc(tr("Nothing to compare yet. Each map, weapon, build or teammate needs {n} matches, and as many without it.", { n: PT_LEAST }))}</div>`;
+  if (t.sure.length) return `${head}${t.sure.slice(0, 2 * PT_SHOWN).map(card).join("")}<p class="note">${esc(tr("Compared, with {n} matches or more each: {list}.", { n: PT_LEAST, list: looked }))}</p>`;
+  return `${head}<div class="panel recs pt-near"><p>${esc(tr("Nothing here clearly helps or hurts you yet. Compared so far, with {n} matches or more each: {list}. These come closest, but could still be luck:", { n: PT_LEAST, list: looked }))}</p>
+    ${t.near.slice(0, PT_SHOWN).map((f) => { const key = `thing:${f.k}:${f.by}:${f.n}`; const lbl = f.k === "session" ? tr(f.n) : f.k === "builds" ? tr(f.n) : f.n; return `<button class="rec" data-pt="${esc(key)}" aria-expanded="${statPick.open === key}"><b>${esc(lbl)}</b><span>${esc(f.by === "win" ? tr("{w} of {d} won, usually {usual}", { w: f.g.filter(won).length, d: f.g.length, usual: pct(f.usual) }) : tr("{v} K/D in {n}, usually {usual}", { v: ptShow(f, f.v), n: plural(f.g.length, "match", "matches"), usual: ptShow(f, f.usual) }))}</span></button>${statPick.open === key ? ptThing(f) : ""}`; }).join("")}</div>`;
 }
 // What went wrong in the most matches.
 const PT_WRONG = { wiped: "Team wiped", lost_fight: "Fights that cost two of you", late: "Down in the last minute of a loss", same_player: "Same player, three times or more", again: "Down again right away" };
@@ -187,17 +193,17 @@ function wrongRows(list) {
 function troublePart(list) {
   const rows = wrongRows(list);
   if (!rows.length) return "";
-  return `<h2 class="sect">What keeps going wrong</h2><div class="panel recs pt-wrong"><div class="rec rec-h"><span>What</span><span>Share of your matches</span><span></span><span>Times</span><span>Matches</span></div>
-    ${rows.map((r) => `<button class="rec" data-pt="wrong:${r.k}" aria-expanded="${statPick.open === `wrong:${r.k}`}"><b title="${PT_WRONG[r.k]}">${PT_WRONG[r.k]}</b><span class="rec-bar"><i class="low" style="width:${(r.g.length / r.of) * 100}%"></i></span><b>${pct(r.g.length / r.of)}</b><span>${r.times}</span><span>${r.g.length}</span></button>${statPick.open === `wrong:${r.k}` ? ptBehind(r.g, r.k) : ""}`).join("")}
-    <p class="note">${rows.some((r) => r.k === "late") ? "The last minute counts only matches you lost. " : ""}Click one for the moments.</p></div>`;
+  return `<h2 class="sect">${esc(tr("What keeps going wrong"))}</h2><div class="panel recs pt-wrong"><div class="rec rec-h"><span>${esc(tr("What"))}</span><span>${esc(tr("Share of your matches"))}</span><span></span><span>${esc(tr("Times"))}</span><span>${esc(tr("Matches"))}</span></div>
+    ${rows.map((r) => `<button class="rec" data-pt="wrong:${r.k}" aria-expanded="${statPick.open === `wrong:${r.k}`}"><b title="${esc(tr(PT_WRONG[r.k]))}">${esc(tr(PT_WRONG[r.k]))}</b><span class="rec-bar"><i class="low" style="width:${(r.g.length / r.of) * 100}%"></i></span><b>${pct(r.g.length / r.of)}</b><span>${r.times}</span><span>${r.g.length}</span></button>${statPick.open === `wrong:${r.k}` ? ptBehind(r.g, r.k) : ""}`).join("")}
+    <p class="note">${rows.some((r) => r.k === "late") ? esc(tr("The last minute counts only matches you lost.")) + " " : ""}${esc(tr("Click one for the moments."))}</p></div>`;
 }
 // The matches behind it, the ones with the most of it first. With its video, a
 // match opens at the worst moment.
 function ptBehind(list, kind) {
   const h = HABITS[kind], n = (s) => (h ? h.of(s) : troubleOf(s, kind)?.times || 0), less = h?.more ? -1 : 1;
   const g = [...list].sort((a, b) => less * (n(b) - n(a)) || b.started_ms - a.started_ms).slice(0, PT_ROWS);
-  return `<div class="behind">${g.map((s) => { const at = s.footage_deleted ? null : troubleOf(s, kind)?.worst.from_ms; return `<button class="bh" data-watch="${esc(s.id)}" ${at == null ? "" : `data-at="${at}"`}><b>${esc(mapLook(s.map, s.id)?.title || "Unknown map")}</b><span>${esc(statMode(s) || "Unknown mode")}</span>${resultBadge(s)}<span>${h ? plural(n(s), h.one) : n(s) === 1 ? "Once" : `${n(s)} times`}${at == null ? "" : ", watch the worst"}</span><span>${when(s.started_ms).day}, ${hhmm(s.started_ms)}</span></button>`; }).join("")}
-    ${list.length > PT_ROWS ? `<p class="note">${PT_ROWS} of ${list.length}, the ${less > 0 ? "most" : "fewest"} first.</p>` : ""}</div>`;
+  return `<div class="behind">${g.map((s) => { const at = s.footage_deleted ? null : troubleOf(s, kind)?.worst.from_ms; return `<button class="bh" data-watch="${esc(s.id)}" ${at == null ? "" : `data-at="${at}"`}><b>${esc(mapLook(s.map, s.id)?.title || tr("Unknown map"))}</b><span>${esc(tr(statMode(s) || "Unknown mode"))}</span>${resultBadge(s)}<span>${esc(h ? plural(n(s), h.one) : n(s) === 1 ? tr("Once") : tr("{n} times", { n: n(s) }))}${at == null ? "" : `, ${esc(tr("watch the worst"))}`}</span><span>${when(s.started_ms).day}, ${hhmm(s.started_ms)}</span></button>`; }).join("")}
+    ${list.length > PT_ROWS ? `<p class="note">${esc(tr("{shown} of {total}, the most first.", { shown: PT_ROWS, total: list.length }))}</p>` : ""}</div>`;
 }
 function wirePatterns(draw) {
   const el = $("#stats");

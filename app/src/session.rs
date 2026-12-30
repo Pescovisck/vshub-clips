@@ -211,6 +211,9 @@ pub struct Session {
     /// Every elim here is a row of its own in the kill feed (`ownrows`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub settled: bool,
+    /// Optional quick rating of how the match felt (1 = rough .. 5 = great).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feeling: Option<u8>,
 }
 
 /// Bump whenever recompute logic changes in a way saved games should get.
@@ -277,6 +280,7 @@ impl Session {
             reactions: Vec::new(),
             skipped: Vec::new(),
             settled: false,
+            feeling: None,
         }
     }
 

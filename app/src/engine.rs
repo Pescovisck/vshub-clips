@@ -470,7 +470,8 @@ impl Engine {
             self.shared.want_record.store(want, Ordering::Relaxed);
             let hears = want && self.manager.session.is_some();
             self.ears.listen(hears && self.settings.listens());
-            self.ears.keep((hears && self.settings.keeps_voice()).then(|| self.store.root.clone()));
+            let keep = |on: bool| (hears && on).then(|| self.store.root.clone());
+            self.ears.keep(crate::ears::Keep { own: keep(self.settings.keeps_voice()), friends: keep(self.settings.keeps_friends()) });
             self.take_reactions();
             self.overhead_tick(now);
 
@@ -1021,7 +1022,17 @@ impl Engine {
                 self.diag_enabled.store(self.settings.diagnostics, Ordering::Relaxed);
             }
             Now::Done => {
-                let report = t.report();
+                let ctx = crate::overhead::ReportContext {
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    quality: format!("{:?}", self.settings.quality),
+                    codec: if self.settings.av1 { "AV1" } else { "H.264" }.into(),
+                    engine: format!("{:?}", self.settings.capture_engine),
+                    audio: self.settings.record_audio,
+                    mic: self.settings.record_mic,
+                    voice_highlights: self.settings.listens(),
+                    discord_captions: self.settings.keeps_friends(),
+                };
+                let report = t.report_with(Some(&ctx));
                 self.end_overhead();
                 let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
                 let path = self.store.root.join(format!("overhead_test_{stamp}.txt"));

@@ -16,7 +16,8 @@ use finals_core::crew::Level;
 use finals_core::leaderboard::{Leaderboard, Point};
 use finals_core::music::Track;
 use finals_core::netread::{self, NetReader};
-use finals_core::ownvoice;
+use finals_core::ownvoice::{self, Whose};
+use finals_core::who;
 use finals_core::scene::{Rect, Scene};
 use finals_core::session::{EventKind, EventStatus, Session};
 use finals_core::settings::{Settings, config_dir};
@@ -365,9 +366,9 @@ enum How {
     Copy,
     /// Drawn again. Each part has its scene, by index; the pictures (image
     /// files) are shared. The parts in `joins` come in with a transition, and
-    /// `accents` has what happens at the big moment of each, `captions` the lines
-    /// that show in it.
-    Draw { scenes: Vec<Scene>, which: Vec<usize>, joins: Vec<usize>, accents: Vec<Accent>, captions: Vec<Vec<Caption>>, files: Vec<Vec<u8>>, music: Option<Track> },
+    /// `accents` has what happens at the big moments of each, `captions` the lines
+    /// that show in it, and `fade_out_ms` fades out the end.
+    Draw { scenes: Vec<Scene>, which: Vec<usize>, joins: Vec<usize>, accents: Vec<Accent>, captions: Vec<Vec<Caption>>, files: Vec<Vec<u8>>, music: Option<Track>, fade_out_ms: i64 },
 }
 
 /// The interface's pictures: image files in base64.
@@ -413,14 +414,14 @@ fn run_export(app: AppHandle, state: &AppState, id: String, clip: bool, how: How
         let cancel = &|| stop.load(Ordering::Relaxed);
         let res = match &how {
             How::Copy => finals_core::export::save(&parts, &out, progress, cancel),
-            How::Draw { scenes, which, joins, accents, captions, files, music } => files
+            How::Draw { scenes, which, joins, accents, captions, files, music, fade_out_ms } => files
                 .iter()
                 .map(|f| finals_core::render::picture(f))
                 .collect::<anyhow::Result<Vec<_>>>()
                 .and_then(|pictures| {
                     // One scene is for every part.
                     let shots: Vec<_> = parts.iter().enumerate().map(|(i, p)| (p.clone(), &scenes[which.get(i).copied().unwrap_or(0)])).collect();
-                    finals_core::render::render(&shots, joins, accents, captions, &pictures, music.as_ref(), &out, progress, cancel)
+                    finals_core::render::render(&shots, joins, accents, captions, &pictures, music.as_ref(), *fade_out_ms, &out, progress, cancel)
                 }),
         };
         *busy.lock() = None;
@@ -489,17 +490,12 @@ fn clip_of(store: &Store, s: &Session, from_ms: i64, to_ms: i64, title: &str) ->
     Ok((parts, new_file(store, finals_core::clips::FOLDER, &finals_core::export::clip_name(s, title, from_ms))?))
 }
 
-/// What a video does at the big moment of its clips, as the interface asks.
-#[derive(serde::Deserialize, Default, Clone, Copy)]
-struct Big {
-    slow: bool,
-    zoom: bool,
-}
-
-impl Big {
-    /// `at_ms`: when it is in the clip's file. None: this clip has none.
-    fn at(self, at_ms: Option<i64>) -> Accent {
-        at_ms.map_or_else(Accent::default, |t| Accent { at: t * finals_core::clip::TICKS_PER_MS, slow: self.slow, zoom: self.zoom })
+fn planned_accent(hits: &[finals_core::accent::PlannedHit], map: impl Fn(i64) -> Option<i64>) -> Accent {
+    Accent {
+        hits: hits
+            .iter()
+            .filter_map(|h| Some(finals_core::accent::Hit { at: map(h.at_ms)? * finals_core::clip::TICKS_PER_MS, slow: h.slow, zoom: h.zoom, stay: h.stay }))
+            .collect(),
     }
 }
 
@@ -513,16 +509,26 @@ struct CaptionAsk {
     place: Rect,
 }
 
-/// The captions on the clock of a file: `clock` tells where a moment is in it.
-fn captions_in(all: &[CaptionAsk], clock: impl Fn(i64) -> Option<i64>) -> Vec<Caption> {
+/// The captions on the clock of a file: `clock` tells where a moment is in it,
+/// clamped to `[from_ms, to_ms]` so cut-out idle stretches don't carry captions.
+fn captions_in_range(all: &[CaptionAsk], from_ms: i64, to_ms: i64, clock: impl Fn(i64) -> Option<i64>) -> Vec<Caption> {
     let tick = |ms: i64| clock(ms).map(|t| t * finals_core::clip::TICKS_PER_MS);
-    all.iter().filter_map(|c| Some(Caption { from: tick(c.from_ms)?, to: tick(c.to_ms)?, index: c.index, place: c.place })).collect()
+    all.iter()
+        .filter_map(|c| {
+            let f = c.from_ms.max(from_ms);
+            let t = c.to_ms.min(to_ms);
+            if t <= f {
+                return None;
+            }
+            Some(Caption { from: tick(f)?, to: tick(t)?, index: c.index, place: c.place })
+        })
+        .collect()
 }
 
 /// Saves an edited clip: the footage between two moments of a game (`id`), or
 /// of a saved clip (`path`, counted from its start), drawn as `scene` says.
-/// `pictures` are image files in base64, `big_ms` is the clip's big moment,
-/// `captions` are on the same clock.
+/// `pictures` are image files in base64, `elims_ms` are elims on a saved clip's
+/// clock, `captions` are on the same clock.
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 fn render_clip(
@@ -536,31 +542,86 @@ fn render_clip(
     scene: Scene,
     pictures: Vec<String>,
     music: Option<Track>,
-    big_ms: Option<i64>,
-    big: Option<Big>,
+    effects: Option<bool>,
+    elims_ms: Option<Vec<i64>>,
+    plain: Option<bool>,
     captions: Option<Vec<CaptionAsk>>,
 ) -> Result<(), String> {
     long_enough(from_ms, to_ms)?;
     let said = captions.unwrap_or_default();
     let music = music_file(&app, &state, music)?;
-    let big = big.unwrap_or_default();
+    let fx = effects.unwrap_or(false) && !plain.unwrap_or(false);
     let files = picture_files(&pictures)?;
-    let how = |accents, captions| How::Draw { scenes: vec![scene], which: Vec::new(), joins: Vec::new(), accents, captions, files, music };
+    let how = |joins, accents, captions, fade_out_ms| How::Draw { scenes: vec![scene], which: Vec::new(), joins, accents, captions, files, music, fade_out_ms };
+    let splice = |elims: Vec<i64>| {
+        if fx {
+            finals_core::accent::splice_clip(&finals_core::accent::ClipInput { from_ms, to_ms, elims_ms: elims })
+        } else {
+            vec![finals_core::accent::SpliceSegment { from_ms, to_ms, elims_ms: Vec::new() }]
+        }
+    };
+    let plan_segs = |segs: &[finals_core::accent::SpliceSegment]| {
+        if fx {
+            let inputs: Vec<_> = segs.iter().map(|s| finals_core::accent::ClipInput { from_ms: s.from_ms, to_ms: s.to_ms, elims_ms: s.elims_ms.clone() }).collect();
+            finals_core::accent::plan(&inputs)
+        } else {
+            finals_core::accent::Plan::default()
+        }
+    };
     match (id, path) {
         (Some(id), _) => {
+            let store = state.store()?;
             let s = state.store_of(&id)?.load_session(&id).map_err(|e| e.to_string())?;
-            let footage = state.store()?.footage(&s);
-            let parts = finals_core::export::clip_parts(&footage, from_ms, to_ms);
-            let accents = parts.iter().map(|p| big.at(big_ms.and_then(|t| finals_core::export::in_part(&footage, p, t)))).collect();
-            let captions = parts.iter().map(|p| captions_in(&said, |t| finals_core::export::in_part(&footage, p, t))).collect();
-            start_export(app, &state, id, true, how(accents, captions), |store, s| clip_of(store, s, from_ms, to_ms, &title))
+            if is_live(&s, live_id(&state).as_deref()) {
+                return Err("This game is still recording.".into());
+            }
+            let footage = store.footage(&s);
+            let elims = if fx {
+                finals_core::highlights::own_elims(&s).into_iter().map(|e| e.t_ms).filter(|&t| t > from_ms && t < to_ms).collect()
+            } else {
+                Vec::new()
+            };
+            let segs = splice(elims);
+            let plan = plan_segs(&segs);
+            let (mut parts, mut joins, mut accents, mut captions) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            for (si, seg) in segs.iter().enumerate() {
+                let seg_to = if si + 1 == segs.len() { plan.last_to_ms.unwrap_or(seg.to_ms) } else { seg.to_ms };
+                let hits = plan.hits.get(si).map(Vec::as_slice).unwrap_or(&[]);
+                let found = finals_core::export::clip_parts(&footage, seg.from_ms, seg_to);
+                if !found.is_empty() {
+                    if fx && !parts.is_empty() {
+                        joins.push(parts.len());
+                    }
+                    accents.extend(found.iter().map(|p| planned_accent(hits, |t| finals_core::export::in_part(&footage, p, t))));
+                    captions.extend(found.iter().map(|p| captions_in_range(&said, seg.from_ms, seg_to, |t| finals_core::export::in_part(&footage, p, t))));
+                    parts.extend(found);
+                }
+            }
+            if parts.is_empty() {
+                return Err("There's no footage in that part of the game.".into());
+            }
+            let out = new_file(&store, finals_core::clips::FOLDER, &finals_core::export::clip_name(&s, &title, from_ms))?;
+            run_export(app, &state, id, true, how(joins, accents, captions, plan.fade_out_ms), parts, out)
         }
         (None, Some(path)) => {
             let store = state.store()?;
             let file = finals_core::clips::checked(&store.root, path.as_ref()).map_err(|e| e.to_string())?;
+            let elims = if fx { elims_ms.unwrap_or_default() } else { Vec::new() };
+            let segs = splice(elims);
+            let plan = plan_segs(&segs);
+            let (mut parts, mut joins, mut accents, mut captions) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            for (si, seg) in segs.iter().enumerate() {
+                let seg_to = if si + 1 == segs.len() { plan.last_to_ms.unwrap_or(seg.to_ms) } else { seg.to_ms };
+                let hits = plan.hits.get(si).map(Vec::as_slice).unwrap_or(&[]);
+                if fx && !parts.is_empty() {
+                    joins.push(parts.len());
+                }
+                accents.push(planned_accent(hits, Some));
+                captions.push(captions_in_range(&said, seg.from_ms, seg_to, Some));
+                parts.push(Part { path: file.clone(), from_ms: seg.from_ms, to_ms: Some(seg_to) });
+            }
             let out = new_file(&store, finals_core::clips::FOLDER, &finals_core::clips::edited_name(&file, &title))?;
-            let parts = vec![Part { path: file, from_ms, to_ms: Some(to_ms) }];
-            run_export(app, &state, path, true, how(vec![big.at(big_ms)], vec![captions_in(&said, Some)]), parts, out)
+            run_export(app, &state, path, true, how(joins, accents, captions, plan.fade_out_ms), parts, out)
         }
         _ => Err("There's nothing to save.".into()),
     }
@@ -575,15 +636,18 @@ struct ReelItem {
     to_ms: i64,
     /// Which of the scenes it's drawn with.
     scene: usize,
-    /// Its big moment, on the same clock.
-    big_ms: Option<i64>,
+    /// Its elims on a saved clip's clock.
+    #[serde(default)]
+    elims_ms: Vec<i64>,
+    #[serde(default)]
+    plain: bool,
     #[serde(default)]
     captions: Vec<CaptionAsk>,
 }
 
 /// Saves pieces of games and clips, one after the other, as one video. With
-/// `transitions`, one becomes the next instead of just ending. `big` is what
-/// happens at the big moment of each.
+/// `effects`, transitions, slow motion, zoom, and a finale fade-to-black are
+/// mixed across the reel.
 #[tauri::command(async)]
 #[allow(clippy::too_many_arguments)]
 fn render_reel(
@@ -593,50 +657,97 @@ fn render_reel(
     title: String,
     scenes: Vec<Scene>,
     pictures: Vec<String>,
-    transitions: bool,
+    effects: bool,
     music: Option<Track>,
-    big: Option<Big>,
 ) -> Result<(), String> {
     let music = music_file(&app, &state, music)?;
     let files = picture_files(&pictures)?;
     let store = state.store()?;
-    let big = big.unwrap_or_default();
-    let (mut parts, mut which, mut joins, mut accents, mut captions) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let live = live_id(&state);
+
+    enum Resolved {
+        Session(Vec<(PathBuf, (i64, i64))>),
+        Clip(PathBuf),
+    }
+
+    let mut resolved = Vec::with_capacity(items.len());
+    let mut item_segs = Vec::with_capacity(items.len());
+    let mut seg_inputs = Vec::new();
     for i in &items {
         long_enough(i.from_ms, i.to_ms)?;
-        if transitions && !parts.is_empty() {
-            joins.push(parts.len());
-        }
-        match (&i.id, &i.path) {
-            (Some(id), _) => {
-                let s = state.store_of(id)?.load_session(id).map_err(|_| "One of the matches in the reel is gone. Take it out and try again.")?;
-                if is_live(&s, live_id(&state).as_deref()) {
-                    return Err("One of the matches in the reel is still recording.".into());
-                }
-                let footage = store.footage(&s);
-                let found = finals_core::export::clip_parts(&footage, i.from_ms, i.to_ms);
-                if found.is_empty() {
-                    return Err("The footage of one of the clips is gone. Take it out and try again.".into());
-                }
-                accents.extend(found.iter().map(|p| big.at(i.big_ms.and_then(|t| finals_core::export::in_part(&footage, p, t)))));
-                captions.extend(found.iter().map(|p| captions_in(&i.captions, |t| finals_core::export::in_part(&footage, p, t))));
-                parts.extend(found);
-            }
-            (None, Some(path)) => {
-                let path = finals_core::clips::checked(&store.root, path.as_ref()).map_err(|_| "One of your clips in the reel is gone. Take it out and try again.")?;
-                accents.push(big.at(i.big_ms));
-                captions.push(captions_in(&i.captions, Some));
-                parts.push(Part { path, from_ms: i.from_ms, to_ms: Some(i.to_ms) });
-            }
-            _ => return Err("There's nothing to save.".into()),
-        }
         if i.scene >= scenes.len() {
             return Err("There's nothing to save.".into());
         }
-        // A piece can run over several files.
+        let (src, elims_ms) = match (&i.id, &i.path) {
+            (Some(id), _) => {
+                let s = state.store_of(id)?.load_session(id).map_err(|_| "One of the matches in the reel is gone. Take it out and try again.")?;
+                if is_live(&s, live.as_deref()) {
+                    return Err("One of the matches in the reel is still recording.".into());
+                }
+                let footage = store.footage(&s);
+                let elims_ms = if effects && !i.plain {
+                    finals_core::highlights::own_elims(&s).into_iter().map(|e| e.t_ms).filter(|&t| t > i.from_ms && t < i.to_ms).collect()
+                } else {
+                    Vec::new()
+                };
+                (Resolved::Session(footage), elims_ms)
+            }
+            (None, Some(path)) => {
+                let path = finals_core::clips::checked(&store.root, path.as_ref()).map_err(|_| "One of your clips in the reel is gone. Take it out and try again.")?;
+                let elims_ms = if effects && !i.plain { i.elims_ms.clone() } else { Vec::new() };
+                (Resolved::Clip(path), elims_ms)
+            }
+            _ => return Err("There's nothing to save.".into()),
+        };
+        let segs = if effects && !i.plain {
+            finals_core::accent::splice_clip(&finals_core::accent::ClipInput { from_ms: i.from_ms, to_ms: i.to_ms, elims_ms })
+        } else {
+            vec![finals_core::accent::SpliceSegment { from_ms: i.from_ms, to_ms: i.to_ms, elims_ms: Vec::new() }]
+        };
+        seg_inputs.extend(segs.iter().map(|s| finals_core::accent::ClipInput { from_ms: s.from_ms, to_ms: s.to_ms, elims_ms: s.elims_ms.clone() }));
+        item_segs.push(segs);
+        resolved.push(src);
+    }
+
+    let total_segs = seg_inputs.len();
+    let plan = if effects { finals_core::accent::plan(&seg_inputs) } else { finals_core::accent::Plan::default() };
+    let (mut parts, mut which, mut joins, mut accents, mut captions) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut seg_idx = 0usize;
+    for ((i, src), segs) in items.iter().zip(resolved).zip(item_segs) {
+        let before_parts = parts.len();
+        for seg in segs {
+            let seg_to = if seg_idx + 1 == total_segs { plan.last_to_ms.unwrap_or(seg.to_ms) } else { seg.to_ms };
+            let hits = plan.hits.get(seg_idx).map(Vec::as_slice).unwrap_or(&[]);
+            seg_idx += 1;
+            match &src {
+                Resolved::Session(footage) => {
+                    let found = finals_core::export::clip_parts(footage, seg.from_ms, seg_to);
+                    if !found.is_empty() {
+                        if effects && !parts.is_empty() {
+                            joins.push(parts.len());
+                        }
+                        accents.extend(found.iter().map(|p| planned_accent(hits, |t| finals_core::export::in_part(footage, p, t))));
+                        captions.extend(found.iter().map(|p| captions_in_range(&i.captions, seg.from_ms, seg_to, |t| finals_core::export::in_part(footage, p, t))));
+                        parts.extend(found);
+                    }
+                }
+                Resolved::Clip(path) => {
+                    if effects && !parts.is_empty() {
+                        joins.push(parts.len());
+                    }
+                    accents.push(planned_accent(hits, Some));
+                    captions.push(captions_in_range(&i.captions, seg.from_ms, seg_to, Some));
+                    parts.push(Part { path: path.clone(), from_ms: seg.from_ms, to_ms: Some(seg_to) });
+                }
+            }
+        }
+        if parts.len() == before_parts {
+            return Err("The footage of one of the clips is gone. Take it out and try again.".into());
+        }
+        // A piece can run over several files or spliced segments.
         which.resize(parts.len(), i.scene);
     }
-    let how = How::Draw { scenes, which, joins, accents, captions, files, music };
+    let how = How::Draw { scenes, which, joins, accents, captions, files, music, fade_out_ms: plan.fade_out_ms };
     let now = chrono::Local::now().format(finals_core::clips::TIME_FORMAT).to_string();
     let out = new_file(&store, finals_core::clips::FOLDER, &finals_core::export::titled(&title, None, Some(&now)))?;
     run_export(app, &state, "reel".into(), true, how, parts, out)
@@ -661,17 +772,27 @@ struct CaptionsStatus {
     /// How big the download is.
     bytes: u64,
     languages: &'static [&'static str],
+    /// What tells friends' voices apart.
+    friends_ready: bool,
+    friends_bytes: u64,
+}
+
+/// ONNX Runtime, shared with what reads videos on the graphics card.
+fn runtime_dir() -> PathBuf {
+    config_dir().join(netread::FOLDER)
 }
 
 #[tauri::command(async)]
 fn captions_status() -> CaptionsStatus {
-    CaptionsStatus { ready: speech::ready(&captions_dir()), bytes: speech::SIZE, languages: &speech::LANGUAGES }
+    let dir = captions_dir();
+    let runtime = if netread::fetched(&runtime_dir()) { 0 } else { netread::DOWNLOAD };
+    CaptionsStatus { ready: speech::ready(&dir), bytes: speech::SIZE, languages: &speech::LANGUAGES, friends_ready: who::ready(&dir) && runtime == 0, friends_bytes: who::SIZE + runtime }
 }
 
-/// Downloads what hears the words. How far it is arrives as "captions-model"
-/// events, 0 to 1.
+/// Downloads what hears the words, or (`friends`) what tells friends' voices
+/// apart. How far it is arrives as "captions-model" events, 0 to 1.
 #[tauri::command(async)]
-fn get_captions_model(app: AppHandle) -> Result<(), String> {
+fn get_captions_model(app: AppHandle, friends: Option<bool>) -> Result<(), String> {
     let Some(_one) = FETCHING.try_lock() else { return Err("It's being downloaded already.".into()) };
     STOP_MODEL.store(false, Ordering::Relaxed);
     let mut last = -1.0f32;
@@ -681,7 +802,13 @@ fn get_captions_model(app: AppHandle) -> Result<(), String> {
             let _ = app.emit("captions-model", p);
         }
     };
-    speech::fetch(&captions_dir(), progress, &|| STOP_MODEL.load(Ordering::Relaxed)).map_err(|e| {
+    let (dir, stop) = (captions_dir(), || STOP_MODEL.load(Ordering::Relaxed));
+    let res = if friends == Some(true) {
+        who::fetch(&dir, progress, &stop).and_then(|()| netread::fetch(&runtime_dir()))
+    } else {
+        speech::fetch(&dir, progress, &stop)
+    };
+    res.map_err(|e| {
         log::warn!("captions model: {e:#}");
         e.to_string()
     })
@@ -699,6 +826,7 @@ fn remove_captions_model() {
     STOP_WORDS.store(true, Ordering::Relaxed);
     let (_a, _b) = (FETCHING.lock(), HEARING.lock());
     speech::remove(&captions_dir());
+    who::remove(&captions_dir());
 }
 
 #[derive(Serialize)]
@@ -706,87 +834,163 @@ struct Heard {
     /// On the clip's clock.
     lines: Vec<Line>,
     language: Option<String>,
-    /// From the player's microphone alone. Otherwise from all the sound of the
+    /// From voices kept by themselves. Otherwise from all the sound of the
     /// clip, with whoever else talks in it.
     alone: bool,
 }
 
-/// The words in a stretch of a game (`id`) or of a saved clip (`path`), as lines.
-/// A clip saved from a match says which (`from_id`), and how far the match's
-/// clock is ahead of its own (`ahead_ms`).
+/// A stretch of a game (`id`) or of a saved clip (`path`). A clip saved from a
+/// match says which (`from_id`), and how far the match's clock is ahead of its
+/// own (`ahead_ms`).
+#[derive(serde::Deserialize)]
+struct Stretch {
+    id: Option<String>,
+    path: Option<String>,
+    from_ms: i64,
+    to_ms: i64,
+    from_id: Option<String>,
+    ahead_ms: Option<i64>,
+}
+
+impl Stretch {
+    /// What was kept of a voice then, by itself. None when it wasn't.
+    fn voice(&self, store: &Store, whose: Whose) -> Option<Vec<f32>> {
+        let (id, ahead) = match (&self.id, &self.from_id) {
+            (Some(id), _) => (id, 0),
+            (None, Some(id)) => (id, self.ahead_ms.unwrap_or(0)),
+            _ => return None,
+        };
+        if import::is_old(id) {
+            return None;
+        }
+        let s = store.load_session(id).ok()?;
+        ownvoice::read(&store.root, whose, (self.from_ms + ahead, self.to_ms + ahead), (s.started_ms, s.ended_ms.unwrap_or(i64::MAX)))
+    }
+
+    /// All of its sound.
+    fn sound(&self, state: &AppState, store: &Store) -> Result<Vec<f32>, String> {
+        let (from_ms, to_ms) = (self.from_ms, self.to_ms);
+        let parts: Vec<(i64, Part)> = match (&self.id, &self.path) {
+            (Some(id), _) => {
+                let store = state.store_of(id)?;
+                let footage = store.footage(&store.load_session(id).map_err(|e| e.to_string())?);
+                finals_core::export::clip_parts(&footage, from_ms, to_ms)
+                    .into_iter()
+                    .filter_map(|p| Some((footage.iter().find(|(f, _)| *f == p.path)?.1.0 + p.from_ms, p)))
+                    .collect()
+            }
+            (None, Some(path)) => {
+                let path = finals_core::clips::checked(&store.root, path.as_ref()).map_err(|e| e.to_string())?;
+                vec![(from_ms, Part { path, from_ms, to_ms: Some(to_ms) })]
+            }
+            _ => Vec::new(),
+        };
+        if parts.is_empty() {
+            return Err("The footage of this clip is gone.".into());
+        }
+        let mut all = vec![0f32; (to_ms - from_ms) as usize * voice::RATE / 1000];
+        for (at, p) in parts {
+            let heard = finals_core::render::heard(&p, &|| STOP_WORDS.load(Ordering::Relaxed)).map_err(|e| format!("{e:#}"))?;
+            let at = ((at - from_ms).max(0) as usize * voice::RATE / 1000).min(all.len());
+            let n = heard.len().min(all.len() - at);
+            all[at..at + n].copy_from_slice(&heard[..n]);
+        }
+        Ok(all)
+    }
+}
+
+/// The part of `sound` between two moments, in ms.
+fn between(sound: &[f32], from: i64, to: i64) -> &[f32] {
+    let at = |ms: i64| (ms.max(0) as usize * voice::RATE / 1000).min(sound.len());
+    &sound[at(from)..at(to).max(at(from))]
+}
+
+/// The voices model, when it's here and works.
+fn open_voices() -> Option<who::Voices> {
+    let dir = captions_dir();
+    if !who::ready(&dir) || !netread::fetched(&runtime_dir()) {
+        return None;
+    }
+    who::Voices::open(&dir, &runtime_dir()).inspect_err(|e| log::warn!("captions: {e:#}")).ok()
+}
+
+/// The words in a stretch, as lines.
 #[tauri::command(async)]
-#[allow(clippy::too_many_arguments)]
-fn hear_clip(state: State<'_, AppState>, id: Option<String>, path: Option<String>, from_ms: i64, to_ms: i64, from_id: Option<String>, ahead_ms: Option<i64>, language: Option<String>) -> Result<Heard, String> {
+fn hear_clip(state: State<'_, AppState>, clip: Stretch, language: Option<String>) -> Result<Heard, String> {
     let _one = HEARING.lock();
     STOP_WORDS.store(false, Ordering::Relaxed);
     let dir = captions_dir();
     let Some(model) = speech::ready(&dir).then(|| speech::file(&dir)) else { return Err("Captions aren't downloaded yet.".into()) };
-    if to_ms <= from_ms || to_ms - from_ms > 15 * 60_000 {
+    if clip.to_ms <= clip.from_ms || clip.to_ms - clip.from_ms > 15 * 60_000 {
         return Err("That clip is too long for captions.".into());
     }
     let store = state.store()?;
-    // The voice by itself, when it was kept in that match.
-    let own = match (&id, &from_id) {
-        (Some(id), _) if !import::is_old(id) => Some((id, 0)),
-        (None, Some(id)) if !import::is_old(id) => Some((id, ahead_ms.unwrap_or(0))),
-        _ => None,
-    };
-    let own = own.and_then(|(id, ahead)| {
-        let s = store.load_session(id).ok()?;
-        ownvoice::read(&store.root, (from_ms + ahead, to_ms + ahead), (s.started_ms, s.ended_ms.unwrap_or(i64::MAX)))
-    });
-    let alone = own.is_some();
-    let sound = match own {
-        Some(s) => s,
-        None => {
-            let parts: Vec<(i64, Part)> = match (&id, &path) {
-                (Some(id), _) => {
-                    let store = state.store_of(id)?;
-                    let footage = store.footage(&store.load_session(id).map_err(|e| e.to_string())?);
-                    finals_core::export::clip_parts(&footage, from_ms, to_ms)
-                        .into_iter()
-                        .filter_map(|p| Some((footage.iter().find(|(f, _)| *f == p.path)?.1.0 + p.from_ms, p)))
-                        .collect()
-                }
-                (None, Some(path)) => {
-                    let path = finals_core::clips::checked(&store.root, path.as_ref()).map_err(|e| e.to_string())?;
-                    vec![(from_ms, Part { path, from_ms, to_ms: Some(to_ms) })]
-                }
-                _ => Vec::new(),
-            };
-            if parts.is_empty() {
-                return Err("The footage of this clip is gone.".into());
-            }
-            let mut all = vec![0f32; (to_ms - from_ms) as usize * voice::RATE / 1000];
-            for (at, p) in parts {
-                let heard = finals_core::render::heard(&p, &|| STOP_WORDS.load(Ordering::Relaxed)).map_err(|e| format!("{e:#}"))?;
-                let at = ((at - from_ms).max(0) as usize * voice::RATE / 1000).min(all.len());
-                let n = heard.len().min(all.len() - at);
-                all[at..at + n].copy_from_slice(&heard[..n]);
-            }
-            all
-        }
-    };
+    // The voices by themselves, when they were kept in that match. Each is heard
+    // apart, so people can talk at once.
+    let mut sounds: Vec<(Option<Whose>, Vec<f32>)> = [Whose::Own, Whose::Friends].into_iter().filter_map(|w| Some((Some(w), clip.voice(&store, w)?))).collect();
+    let alone = !sounds.is_empty();
+    if !alone {
+        sounds.push((None, clip.sound(&state, &store)?));
+    }
     // THE FINALS keeps most of the processor when it's open.
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let playing = state.engine.status.lock().as_ref().is_some_and(|s| s.game_running);
     let threads = if playing { 2 } else { (cores / 2).clamp(2, 8) };
     let started = std::time::Instant::now();
     let ears = voice::Model::load();
-    let talk = voice::talk(&sound, |s| ears.hear(s));
-    let language = language.filter(|l| speech::LANGUAGES.contains(&l.as_str()));
-    let said = speech::hear(&model, &sound, &talk, language.as_deref(), threads, &STOP_WORDS).map_err(|e| {
-        log::warn!("captions: {e:#}");
-        format!("{e:#}")
-    })?;
-    // How it went, never what was said.
-    log::info!("captions: {} words in {:.1} s of sound, {:.1} s ({})", said.words.len(), sound.len() as f32 / voice::RATE as f32, started.elapsed().as_secs_f32(), if alone { "own voice" } else { "all sound" });
-    let mut lines = finals_core::captions::lines(&said.words);
-    for l in &mut lines {
-        l.from += from_ms;
-        l.to += from_ms;
+    let mut language = language.filter(|l| speech::LANGUAGES.contains(&l.as_str()));
+    let mut heard: Vec<_> = sounds.into_iter().map(|(w, s)| (w, voice::talk(&s, |x| ears.hear(x)), s)).collect();
+    // Most talk first: its language is the surest, and friends share it.
+    heard.sort_by_key(|(_, talk, _)| std::cmp::Reverse(talk.iter().map(|t| t.1 - t.0).sum::<usize>()));
+    let mut lines: Vec<Line> = Vec::new();
+    let mut words = 0;
+    for (whose, talk, sound) in &heard {
+        // Friends are told apart first, then each is heard alone.
+        let people = match (*whose == Some(Whose::Friends) && !talk.is_empty()).then(open_voices).flatten() {
+            Some(mut v) => who::split(sound, talk, |s| v.print(s)).map_err(|e| format!("{e:#}"))?,
+            None => vec![talk.clone()],
+        };
+        for (n, talk) in people.iter().enumerate() {
+            let said = speech::hear(&model, sound, talk, language.as_deref(), threads, &STOP_WORDS).map_err(|e| {
+                log::warn!("captions: {e:#}");
+                format!("{e:#}")
+            })?;
+            words += said.words.len();
+            language = language.or(said.language);
+            let who = whose.map(|w| if w == Whose::Own { 0 } else { n as u32 + 1 });
+            lines.extend(finals_core::captions::lines(&said.words).into_iter().map(|l| Line { from: l.from + clip.from_ms, to: l.to + clip.from_ms, who, ..l }));
+        }
     }
-    Ok(Heard { lines, language: said.language, alone })
+    lines.sort_by_key(|l| l.from);
+    // How it went, never what was said.
+    log::info!("captions: {words} words in {:.1} s, {:.1} s ({} voices kept)", (clip.to_ms - clip.from_ms) as f32 / 1000.0, started.elapsed().as_secs_f32(), if alone { heard.len() } else { 0 });
+    Ok(Heard { lines, language, alone })
+}
+
+/// Lines friends said in a clip, on its clock.
+#[derive(serde::Deserialize)]
+struct FriendsLines {
+    clip: Stretch,
+    lines: Vec<(i64, i64)>,
+}
+
+/// Which friends' lines, over several clips, are the same person's. Numbered as
+/// they come; None where it can't be told.
+#[tauri::command(async)]
+fn same_voices(state: State<'_, AppState>, clips: Vec<FriendsLines>) -> Result<Vec<Vec<Option<usize>>>, String> {
+    let _one = HEARING.lock();
+    let store = state.store()?;
+    let mut voices = open_voices();
+    let mut prints = Vec::new();
+    for c in &clips {
+        let sound = c.clip.voice(&store, Whose::Friends).unwrap_or_default();
+        for (from, to) in &c.lines {
+            let part = between(&sound, from - c.clip.from_ms, to - c.clip.from_ms);
+            prints.push(voices.as_mut().and_then(|v| v.print(part).inspect_err(|e| log::warn!("captions: {e:#}")).ok()).flatten());
+        }
+    }
+    let mut all = who::group(&prints).into_iter();
+    Ok(clips.iter().map(|c| all.by_ref().take(c.lines.len()).collect()).collect())
 }
 
 #[derive(Clone, Serialize)]
@@ -1349,6 +1553,81 @@ fn start_overhead_test(state: State<AppState>) {
 #[tauri::command]
 fn stop_overhead_test(state: State<AppState>) {
     let _ = state.engine.tx.send(Command::StopOverheadTest);
+}
+
+/// Path to the newest `overhead_test_*.txt` report in the recordings folder.
+#[tauri::command]
+fn last_overhead_report(state: State<AppState>) -> Result<Option<String>, String> {
+    let root = state.store()?.root;
+    let newest = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("overhead_test_") && n.ends_with(".txt"))
+        })
+        .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+    Ok(newest.map(|p| p.to_string_lossy().into_owned()))
+}
+
+/// Save or clear a match's quick feeling rating (1 = rough .. 5 = great).
+#[tauri::command]
+fn set_session_feeling(state: State<AppState>, id: String, feeling: Option<u8>) -> Result<Option<u8>, String> {
+    if feeling.is_some_and(|f| !(1..=5).contains(&f)) {
+        return Err("Feeling must be between 1 and 5.".into());
+    }
+    let store = state.store_of(&id)?;
+    let mut s = store.load_session(&id).map_err(|e| e.to_string())?;
+    s.feeling = feeling;
+    store.save_session(&s).map_err(|e| e.to_string())?;
+    Ok(s.feeling)
+}
+
+#[derive(Serialize)]
+struct CommunityPreview {
+    endpoint_ready: bool,
+    count: usize,
+    sample: Option<finals_core::community::SharedMatch>,
+    rollup: finals_core::community::CommunityRollup,
+}
+
+fn shared_rows(state: &AppState) -> Result<Vec<finals_core::community::SharedMatch>, String> {
+    let store = state.store()?;
+    let videos = state.old.matches(&store.spans()).unwrap_or_default();
+    let all = store.summaries_with(videos);
+    Ok(all.iter().filter_map(|s| finals_core::community::from_summary(s, env!("CARGO_PKG_VERSION"))).collect())
+}
+
+#[tauri::command]
+fn community_preview(state: State<AppState>) -> Result<CommunityPreview, String> {
+    let rows = shared_rows(&state)?;
+    let rollup = finals_core::community::summarize(&rows);
+    Ok(CommunityPreview {
+        endpoint_ready: finals_core::community::endpoint().is_some(),
+        count: rows.len(),
+        sample: rows.into_iter().next(),
+        rollup,
+    })
+}
+
+/// Writes anonymized match summaries as JSON or CSV in the recordings folder.
+#[tauri::command]
+fn export_open_data(state: State<AppState>, format: String) -> Result<String, String> {
+    let rows = shared_rows(&state)?;
+    let root = state.store()?.root;
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let (ext, body) = match format.to_ascii_lowercase().as_str() {
+        "csv" => ("csv", finals_core::community::to_csv(&rows)),
+        _ => ("json", serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())?),
+    };
+    let out = finals_core::export::unique_path(&root, &format!("vshub-open-data-{day}.{ext}"));
+    std::fs::write(&out, body).map_err(|e| e.to_string())?;
+    Ok(out.to_string_lossy().into_owned())
 }
 
 /// The clips saved so far, newest first.
@@ -2199,9 +2478,11 @@ fn main() {
             }
 
             // Tray
-            let open = MenuItem::with_id(app, "open", "Open VSHUB Clips", true, None::<&str>)?;
-            let finish = MenuItem::with_id(app, "finish", "End current game now", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let lang = app.state::<AppState>().settings.lock().language.clone();
+            let (open_lbl, finish_lbl, quit_lbl) = tray_labels(lang.as_deref());
+            let open = MenuItem::with_id(app, "open", open_lbl, true, None::<&str>)?;
+            let finish = MenuItem::with_id(app, "finish", finish_lbl, true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", quit_lbl, true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &finish, &quit])?;
             let mut tray = TrayIconBuilder::with_id("main").tooltip("VSHUB Clips").menu(&menu).show_menu_on_left_click(false);
             if let Some(icon) = tray_logo() {
@@ -2271,6 +2552,7 @@ fn main() {
             stop_captions_model,
             remove_captions_model,
             hear_clip,
+            same_voices,
             cancel_export,
             copy_clip,
             copy_card,
@@ -2325,6 +2607,10 @@ fn main() {
             add_live_bookmark,
             start_overhead_test,
             stop_overhead_test,
+            last_overhead_report,
+            set_session_feeling,
+            community_preview,
+            export_open_data,
             open_path,
             open_config_dir,
             open_hub,
@@ -2351,6 +2637,17 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running VSHUB Clips");
+}
+
+fn tray_labels(lang: Option<&str>) -> (&'static str, &'static str, &'static str) {
+    let code = lang.unwrap_or("").to_ascii_lowercase();
+    if code.starts_with("es") {
+        ("Abrir VSHUB Clips", "Finalizar partida actual", "Salir")
+    } else if code.starts_with("pt") {
+        ("Abrir o VSHUB Clips", "Encerrar partida atual", "Sair")
+    } else {
+        ("Open VSHUB Clips", "End current game now", "Quit")
+    }
 }
 
 #[cfg(test)]

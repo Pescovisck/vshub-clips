@@ -84,7 +84,18 @@ fn glob(p: &str, s: &str) -> bool {
     true
 }
 
+/// The process with this name that started the others with it.
+pub fn find_root(exe_pattern: &str) -> Option<u32> {
+    let all = processes(exe_pattern);
+    all.iter().find(|(_, parent)| !all.iter().any(|(pid, _)| pid == parent)).map(|p| p.0)
+}
+
 pub fn find_processes(exe_pattern: &str) -> Vec<u32> {
+    processes(exe_pattern).into_iter().map(|p| p.0).collect()
+}
+
+/// Each one's id and its parent's.
+fn processes(exe_pattern: &str) -> Vec<(u32, u32)> {
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return Vec::new() };
         let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
@@ -94,7 +105,7 @@ pub fn find_processes(exe_pattern: &str) -> Vec<u32> {
                 let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
                 let name = String::from_utf16_lossy(&e.szExeFile[..len]);
                 if name_matches(exe_pattern, &name) {
-                    found.push(e.th32ProcessID);
+                    found.push((e.th32ProcessID, e.th32ParentProcessID));
                 }
                 if Process32NextW(snap, &mut e).is_err() {
                     break;

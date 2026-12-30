@@ -538,7 +538,7 @@ fn cmd_old(args: &[String]) -> Result<()> {
         let part = finals_core::export::Part { path: m.path.clone(), from_ms: m.moment.from_ms - v.at_ms, to_ms: Some(m.moment.to_ms - v.at_ms) };
         let scene: finals_core::scene::Scene = serde_json::from_str(r#"{"width":1920,"height":1080,"background":[13,13,13],"layers":[{"kind":"video","crop":{"x":0,"y":0,"w":1,"h":1},"place":{"x":0,"y":0,"w":1,"h":1}}]}"#)?;
         let out = finals_core::export::unique_path(&root, "best.mp4");
-        finals_core::render::render(&[(part, &scene)], &[], &[], &[], &[], None, &out, &mut |_| (), &|| false)?;
+        finals_core::render::render(&[(part, &scene)], &[], &[], &[], &[], None, 0, &out, &mut |_| (), &|| false)?;
         println!("best moment, from {}: {}", v.name, out.display());
     }
     Ok(())
@@ -1157,7 +1157,7 @@ fn draw(edit: &str, out: &str, clips: &[String], transitions: bool, accents: &[f
     let tick = finals_core::clip::TICKS_PER_MS;
     let captions: Vec<Vec<_>> = e.captions.iter().map(|c| c.iter().map(|c| finals_core::captions::Caption { from: c.from_ms * tick, to: c.to_ms * tick, index: c.index, place: c.place }).collect()).collect();
     let t = Instant::now();
-    finals_core::render::render(&shots, &joins, accents, &captions, &pictures, music, out.as_ref(), &mut |_| {}, &|| false)?;
+    finals_core::render::render(&shots, &joins, accents, &captions, &pictures, music, 0, out.as_ref(), &mut |_| {}, &|| false)?;
     println!("made in {:.1} s: {:?}", t.elapsed().as_secs_f32(), finals_core::health::check_file(out.as_ref()));
     Ok(())
 }
@@ -1404,9 +1404,10 @@ fn main() -> Result<()> {
         // words <model folder> <file> [from ms] [to ms] [--language=<code>] [--json]: the
         // captions of a video or a sound file. The model is downloaded if it isn't there.
         Some("words") => {
-            use finals_core::{captions, speech, voice};
+            use finals_core::{captions, speech, voice, who};
             static GO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             let language = args.iter().find_map(|a| a.strip_prefix("--language=")).map(str::to_string);
+            let friends = args.iter().find_map(|a| a.strip_prefix("--friends=")).map(str::to_string);
             let json = args.iter().any(|a| a == "--json");
             let args: Vec<String> = args.iter().filter(|a| !a.starts_with("--")).cloned().collect();
             let [_, _, dir, file, range @ ..] = args.as_slice() else { anyhow::bail!("usage: words <model folder> <file> [from ms] [to ms] [--language=<code>] [--json]") };
@@ -1422,16 +1423,44 @@ fn main() -> Result<()> {
             let ears = voice::Model::load();
             let talk = voice::talk(&sound, |s| ears.hear(s));
             let threads = std::thread::available_parallelism().map_or(4, |n| n.get() / 2).clamp(2, 8);
-            let said = speech::hear(&speech::file(dir), &sound, &talk, language.as_deref(), threads, &GO)?;
+            // --friends=<folder with ONNX Runtime>: tells voices apart first.
+            let people = match friends {
+                Some(runtime) => {
+                    who::fetch(dir, &mut |_| {}, &|| false)?;
+                    finals_core::netread::fetch(Path::new(&runtime))?;
+                    let mut v = who::Voices::open(dir, Path::new(&runtime))?;
+                    who::split(&sound, &talk, |s| v.print(s))?
+                }
+                None => vec![talk],
+            };
+            let (mut said, mut lines) = (speech::Said::default(), Vec::new());
+            for (n, talk) in people.iter().enumerate() {
+                let one = speech::hear(&speech::file(dir), &sound, talk, language.as_deref().or(said.language.as_deref()), threads, &GO)?;
+                lines.extend(captions::lines(&one.words).into_iter().map(|l| captions::Line { who: Some(n as u32 + 1), ..l }));
+                said.words.extend(one.words);
+                said.language = said.language.or(one.language);
+            }
+            lines.sort_by_key(|l| l.from);
             let took = t.elapsed().as_secs_f32();
-            let mut lines = captions::lines(&said.words);
             lines.iter_mut().for_each(|l| (l.from, l.to) = (l.from + from, l.to + from));
             if json {
                 println!("{}", serde_json::json!({ "language": said.language, "lines": lines, "words": said.words.iter().map(|w| (w.from + from, w.to + from, &w.text)).collect::<Vec<_>>() }));
             } else {
                 println!("{file}: {:?}, {} words in {took:.1} s", said.language, said.words.len());
-                lines.iter().for_each(|l| println!("  {:7.2} to {:7.2}  {}", l.from as f32 / 1000.0, l.to as f32 / 1000.0, l.text));
+                lines.iter().for_each(|l| println!("  {:7.2} to {:7.2}  {}: {}", l.from as f32 / 1000.0, l.to as f32 / 1000.0, l.who.unwrap_or(0), l.text));
             }
+            Ok(())
+        }
+        // discord <program.exe, ...> <secs> <out.raw>: what a program plays, by
+        // itself, as Discord's sound is kept.
+        Some("discord") => {
+            let [_, _, names, secs, out] = args.as_slice() else { anyhow::bail!("usage: discord <program.exe, ...> <secs> <out.raw>") };
+            let all = finals_core::discord::sample(names, secs.parse()?)?;
+            let frames: Vec<[i16; 2]> = all.iter().flat_map(|p| p.1.clone()).collect();
+            let loudest = frames.iter().flatten().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+            let late = all.windows(2).map(|w| (w[1].0 - w[0].0) / 10_000 - w[0].1.len() as i64 / 48).filter(|d| d.abs() > 5).count();
+            println!("{} packets, {:.2} s of sound, loudest {loudest}, {late} jumps in time", all.len(), frames.len() as f32 / 48_000.0);
+            std::fs::write(out, frames.iter().flatten().flat_map(|s| s.to_le_bytes()).collect::<Vec<u8>>())?;
             Ok(())
         }
         // moments <root>: the best moments of every saved game.
@@ -1481,7 +1510,7 @@ fn main() -> Result<()> {
             // --at=<ms>,<ms>...: the big moment of each clip, counted in its file, with --slow, --zoom or both.
             let on = |name: &str| args.iter().any(|a| a == name);
             let at = args.iter().find_map(|a| a.strip_prefix("--at=")).unwrap_or_default();
-            let accents = at.split(',').filter(|a| !a.is_empty()).map(|a| Ok(finals_core::accent::Accent { at: a.parse::<i64>()? * finals_core::clip::TICKS_PER_MS, slow: on("--slow"), zoom: on("--zoom") })).collect::<Result<Vec<_>>>()?;
+            let accents = at.split(',').filter(|a| !a.is_empty()).map(|a| Ok(finals_core::accent::Accent::one(a.parse::<i64>()? * finals_core::clip::TICKS_PER_MS, on("--slow"), on("--zoom")))).collect::<Result<Vec<_>>>()?;
             let args: Vec<String> = args.iter().filter(|a| !a.starts_with("--")).cloned().collect();
             let [_, _, edit, out, clips @ ..] = args.as_slice() else { anyhow::bail!("usage: reel <edit.json> <out.mp4> [--cuts] [--music=<file>,<from ms>,<balance>] <video.mp4> <from ms> <to ms> ...") };
             draw(edit, out, clips, !cuts, &accents, music.as_ref())

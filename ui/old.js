@@ -11,7 +11,7 @@ const SOLO_SCORE = 5;
 const oldMatches = (view) => (view?.videos || []).flatMap((v) => v.found.filter((f) => f.twin !== "recorded").map((f) => ({ ...f, ended_ms: f.started_ms, old: true, file: v.name, group: v.group })));
 async function loadOld() { try { state.old = await invoke("old_recordings"); importBar(state.old.now); } catch (e) { state.old = null; toast(esc(e)); } }
 
-const sourcePicker = () => `<div class="ed-seg hl-from" role="group" aria-label="Where the moments are from">${[["", "Your matches"], ["old", "From your videos"]].map(([k, t]) => `<button data-from="${k}" aria-pressed="${(state.hlFrom || "") === k}">${t}</button>`).join("")}</div>`;
+const sourcePicker = () => `<div class="ed-seg hl-from" role="group" aria-label="${esc(tr("Where the moments are from"))}">${[["", "Your matches"], ["old", "From your videos"]].map(([k, t]) => `<button data-from="${k}" aria-pressed="${(state.hlFrom || "") === k}">${esc(tr(t))}</button>`).join("")}</div>`;
 function wireSource(el) {
   $$("[data-from]", el).forEach((b) => (b.onclick = async () => {
     if ((state.hlFrom || "") === b.dataset.from) return;
@@ -161,9 +161,9 @@ function weaponReel(list, weapon) {
 }
 
 function paintOld(el, all) {
-  const o = state.old, none = !o || !o.folders.length, head = (more = "") => `<div class="clips-h"><div><h1>Highlights</h1><p>Click the ones you want in your reel, pick a layout and create the video.</p></div>${more}${none ? "" : importLink()}</div>${sourcePicker()}`;
+  const o = state.old, none = !o || !o.folders.length, head = (more = "") => `<div class="clips-h"><div><h1>${esc(tr("Highlights"))}</h1><p>${esc(tr("Click the ones you want in your reel, pick a layout and create the video."))}</p></div>${more}${none ? "" : importLink()}</div>${sourcePicker()}`;
   if (none) {
-    el.innerHTML = `${head()}<section class="old-e"><h2>Use videos you already have</h2><p>Import a folder of THE FINALS videos. The app finds your elims, team wipes and wins in them, and which weapon each one was with. Full matches join your matches and stats too.</p>${importLink("primary")}</section>`;
+    el.innerHTML = `${head()}<section class="old-e"><h2>${esc(tr("Use videos you already have"))}</h2><p>${esc(tr("Import a folder of THE FINALS videos. The app finds your elims, team wipes and wins in them, and which weapon each one was with. Full matches join your matches and stats too."))}</p>${importLink("primary")}</section>`;
     wireSource(el); return;
   }
   const every = oldMatches(o), time = new Map();
@@ -173,11 +173,11 @@ function paintOld(el, all) {
   const arm = state.oldArm, list = arm ? withWeapon(every, arm) : every.map((s) => ({ ...s, moments: s.moments.filter((m) => m.score > SOLO_SCORE) }));
   const groups = [...Map.groupBy(list.filter((s) => s.moments.length), (s) => s.group)].sort((a, b) => a[0].localeCompare(b[0]));
   const shown = groups.slice(0, all ? groups.length : 4);
-  el.innerHTML = head(arms.length ? `<select id="old-arm" aria-label="Weapon"><option value="">Every weapon</option>${arms.map(([w, ms]) => `<option value="${esc(w)}" ${w === arm ? "selected" : ""}>${esc(w)}, ${clock(ms)}</option>`).join("")}</select>` : "")
+  el.innerHTML = head(arms.length ? `<select id="old-arm" aria-label="${esc(tr("Weapon"))}"><option value="">${esc(tr("Every weapon"))}</option>${arms.map(([w, ms]) => `<option value="${esc(w)}" ${w === arm ? "selected" : ""}>${esc(w)}, ${clock(ms)}</option>`).join("")}</select>` : "")
     + `<div id="old-status"></div>`
-    + (arm ? `<div class="old-w"><button class="btn primary" id="old-reel">${ico("sparkles")}Make a video with ${esc(arm)}</button><span class="sub">Puts the best ${clock(Math.min(WEAPON_VIDEO_MS, time.get(arm)))} in your reel, up to ten minutes. Pick the wide layout for a normal YouTube video.</span></div>` : "")
-    + shown.map(([g, l], i) => `<section class="night" data-g="${i}"><div class="night-h"><h2>${esc(g)}</h2><span class="sub">${plural(momentsOf(l).length, "moment")}</span>${bestOf(l).length > 1 ? `<button class="btn small" data-best="${i}">${ico("sparkles")}Pick the best ${bestOf(l).length}</button>` : ""}</div><div class="clip-grid"></div></section>`).join("")
-    + (groups.length > shown.length ? `<div class="row more"><button class="btn" id="mo-more">${ico("chevron-down")}Show ${plural(groups.length - shown.length, "more folder")}</button></div>` : "");
+    + (arm ? `<div class="old-w"><button class="btn primary" id="old-reel">${ico("sparkles")}${esc(tr("Make a video with {weapon}", { weapon: arm }))}</button><span class="sub">${esc(tr("Puts the best {t} in your reel, up to ten minutes. Pick the wide layout for a normal YouTube video.", { t: clock(Math.min(WEAPON_VIDEO_MS, time.get(arm))) }))}</span></div>` : "")
+    + shown.map(([g, l], i) => `<section class="night" data-g="${i}"><div class="night-h"><h2>${esc(g)}</h2><span class="sub">${esc(plural(momentsOf(l).length, "moment"))}</span>${bestOf(l).length > 1 ? `<button class="btn small" data-best="${i}">${ico("sparkles")}${esc(tr("Pick the best {n}", { n: bestOf(l).length }))}</button>` : ""}</div><div class="clip-grid"></div></section>`).join("")
+    + (groups.length > shown.length ? `<div class="row more"><button class="btn" id="mo-more">${ico("chevron-down")}${esc(tr("Show {n}", { n: plural(groups.length - shown.length, "more folder") }))}</button></div>` : "");
   wireSource(el); wireOldStatus();
   shown.forEach(([g, l], i) => {
     momentGrid($(`[data-g="${i}"] .clip-grid`, el), momentsOf(l).sort((a, b) => b.score - a.score));

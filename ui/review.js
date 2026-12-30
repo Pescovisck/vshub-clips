@@ -4,7 +4,7 @@
 
 const TIMES = { 3: "three", 4: "four", 5: "five", 6: "six" };
 const timesOf = (n) => `${TIMES[n] || n} times`;
-const listed = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
+const listed = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} ${tr("and")} ${names[names.length - 1]}`);
 
 function costName(c) {
   switch (c.kind) {

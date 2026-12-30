@@ -1,8 +1,10 @@
-//! The player's voice by itself, next to the recordings, for captions. In a
+//! The player's voice by itself, next to the recordings, for captions, and if
+//! the player wants that what friends say on Discord, in a folder of its own. In a
 //! recording it's one with the game, whose commentators talk all the time, and
 //! with everyone on voice chat.
 //!
-//! <recordings_dir>/voice/<epoch ms>.voice   a minute each, from that time on.
+//! <recordings_dir>/voice/<epoch ms>.voice     a minute each, from that time on.
+//! <recordings_dir>/friends/<epoch ms>.voice   the same, of Discord.
 //!
 //! In it, one after the other: when a piece starts (epoch ms, 8 bytes), how many
 //! samples it has (4 bytes), and those (16-bit, 16 kHz, one channel). Silence
@@ -15,7 +17,24 @@ use std::path::{Path, PathBuf};
 
 use crate::voice::{RATE, Thinner};
 
-pub const FOLDER: &str = "voice";
+/// Whose voices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whose {
+    Own,
+    Friends,
+}
+
+const BOTH: [Whose; 2] = [Whose::Own, Whose::Friends];
+
+impl Whose {
+    fn folder(self, root: &Path) -> PathBuf {
+        root.join(match self {
+            Self::Own => "voice",
+            Self::Friends => "friends",
+        })
+    }
+}
+
 const SLOT_MS: i64 = 60_000;
 /// Written this much at a time.
 const PIECE: usize = RATE;
@@ -26,18 +45,19 @@ const GAP_MS: i64 = 40;
 /// Files newer than this may belong to a match that isn't saved yet.
 const FRESH_MS: i64 = 3_600_000;
 
-fn slot(root: &Path, ms: i64) -> PathBuf {
-    root.join(FOLDER).join(format!("{}.voice", ms.div_euclid(SLOT_MS) * SLOT_MS))
+fn slot(root: &Path, whose: Whose, ms: i64) -> PathBuf {
+    whose.folder(root).join(format!("{}.voice", ms.div_euclid(SLOT_MS) * SLOT_MS))
 }
 
 /// Every file there is, with when it starts.
-fn slots(root: &Path) -> Vec<(i64, PathBuf)> {
-    let all = fs::read_dir(root.join(FOLDER)).into_iter().flatten().flatten().map(|e| e.path());
+fn slots(root: &Path, whose: Whose) -> Vec<(i64, PathBuf)> {
+    let all = fs::read_dir(whose.folder(root)).into_iter().flatten().flatten().map(|e| e.path());
     all.filter(|p| p.extension().is_some_and(|e| e == "voice")).filter_map(|p| Some((p.file_stem()?.to_str()?.parse().ok()?, p))).collect()
 }
 
-/// Writes the microphone down as it comes in.
+/// Writes voices down as they come in.
 pub struct Keeper {
+    whose: Whose,
     thinner: Thinner,
     held: Vec<f32>,
     /// When `held` starts, and when the next packet should.
@@ -46,14 +66,12 @@ pub struct Keeper {
     failed: bool,
 }
 
-impl Default for Keeper {
-    fn default() -> Self {
-        Self { thinner: Thinner::new(), held: Vec::new(), held_ms: 0, next_ms: None, failed: false }
-    }
-}
-
 impl Keeper {
-    /// Microphone frames, at the recording's rate, from `ms` on.
+    pub fn new(whose: Whose) -> Self {
+        Self { whose, thinner: Thinner::new(), held: Vec::new(), held_ms: 0, next_ms: None, failed: false }
+    }
+
+    /// Frames, at the recording's rate, from `ms` on.
     pub fn put(&mut self, root: &Path, ms: i64, frames: &[[i16; 2]]) {
         if self.next_ms.is_none_or(|n| (ms - n as i64).abs() > GAP_MS) {
             self.finish(root);
@@ -98,8 +116,8 @@ impl Keeper {
             b.extend((sound.len() as u32).to_le_bytes());
             b.extend(sound.iter().flat_map(|x| ((x * 32_767.0).round().clamp(-32_768.0, 32_767.0) as i16).to_le_bytes()));
         }
-        let path = slot(root, self.held_ms);
-        let res = fs::create_dir_all(root.join(FOLDER)).and_then(|()| fs::OpenOptions::new().create(true).append(true).open(&path)).and_then(|mut f| f.write_all(&b));
+        let path = slot(root, self.whose, self.held_ms);
+        let res = fs::create_dir_all(self.whose.folder(root)).and_then(|()| fs::OpenOptions::new().create(true).append(true).open(&path)).and_then(|mut f| f.write_all(&b));
         match res {
             Ok(()) => self.failed = false,
             // Once, not every second.
@@ -114,8 +132,8 @@ impl Keeper {
 
 /// The voice between two moments, at `RATE`, with silence where nothing was
 /// said. None when it wasn't kept then: no file starts within `around`.
-pub fn read(root: &Path, (from, to): (i64, i64), around: (i64, i64)) -> Option<Vec<f32>> {
-    let all = slots(root);
+pub fn read(root: &Path, whose: Whose, (from, to): (i64, i64), around: (i64, i64)) -> Option<Vec<f32>> {
+    let all = slots(root, whose);
     all.iter().find(|(at, _)| *at + SLOT_MS > around.0 && *at < around.1)?;
     let mut out = vec![0f32; ((to - from).max(0) as usize) * RATE / 1000];
     // A piece can start at the end of the file before.
@@ -142,12 +160,12 @@ pub fn read(root: &Path, (from, to): (i64, i64), around: (i64, i64)) -> Option<V
 
 /// Bytes used.
 pub fn bytes(root: &Path) -> u64 {
-    slots(root).iter().filter_map(|(_, p)| fs::metadata(p).ok()).map(|m| m.len()).sum()
+    BOTH.iter().flat_map(|w| slots(root, *w)).filter_map(|(_, p)| fs::metadata(p).ok()).map(|m| m.len()).sum()
 }
 
 /// Deletes what lies in one of `spans` as a whole: footage that just went.
 pub fn clear(root: &Path, spans: &[(i64, i64)]) {
-    for (at, p) in slots(root) {
+    for (at, p) in BOTH.iter().flat_map(|w| slots(root, *w)) {
         if covered((at, at + SLOT_MS), spans) {
             let _ = fs::remove_file(p);
         }
@@ -156,7 +174,7 @@ pub fn clear(root: &Path, spans: &[(i64, i64)]) {
 
 /// Deletes what no footage goes with, `spans` being all of that.
 pub fn prune(root: &Path, spans: &[(i64, i64)], now: i64) {
-    for (at, p) in slots(root) {
+    for (at, p) in BOTH.iter().flat_map(|w| slots(root, *w)) {
         if now - at > FRESH_MS && !spans.iter().any(|(a, b)| *a < at + SLOT_MS + 1_000 && *b > at) {
             let _ = fs::remove_file(p);
         }
@@ -200,39 +218,39 @@ mod tests {
     fn what_was_said_is_found_where_it_was_said() {
         let root = dir("said");
         let t0 = 1_700_000_020_000; // 20 s before a new file
-        let mut k = Keeper::default();
+        let mut k = Keeper::new(Whose::Own);
         talk(&mut k, &root, t0, 15_000, 0.0);
         talk(&mut k, &root, t0 + 15_000, 10_000, 0.3);
         talk(&mut k, &root, t0 + 25_000, 5_000, 0.0);
         k.finish(&root);
-        assert_eq!(slots(&root).len(), 2);
+        assert_eq!(slots(&root, Whose::Own).len(), 2);
         // Silence takes no room.
         assert!(bytes(&root) < 12 * 2 * RATE as u64, "{}", bytes(&root));
-        let v = read(&root, (t0 + 10_000, t0 + 30_000), (t0, t0 + 30_000)).unwrap();
+        let v = read(&root, Whose::Own, (t0 + 10_000, t0 + 30_000), (t0, t0 + 30_000)).unwrap();
         assert_eq!(v.len(), 20 * RATE);
         let loud = |s: usize| v[s * RATE + RATE / 4..(s + 1) * RATE - RATE / 4].iter().fold(0f32, |m, x| m.max(x.abs()));
         assert!([0, 3, 16, 19].iter().all(|s| loud(*s) < 0.01) && (6..14).all(|s| loud(s) > 0.25));
         // Nothing was said here, but it would have been heard; and here not.
-        assert!(read(&root, (t0, t0 + 5_000), (t0, t0 + 30_000)).unwrap().iter().all(|x| *x == 0.0));
-        assert!(read(&root, (t0 - 900_000, t0 - 800_000), (t0 - 900_000, t0 - 800_000)).is_none());
+        assert!(read(&root, Whose::Own, (t0, t0 + 5_000), (t0, t0 + 30_000)).unwrap().iter().all(|x| *x == 0.0));
+        assert!(read(&root, Whose::Own, (t0 - 900_000, t0 - 800_000), (t0 - 900_000, t0 - 800_000)).is_none());
         // A match without a word was still listened to.
         talk(&mut k, &root, t0 + 3_600_000, 3_000, 0.0);
         k.finish(&root);
         let at = (t0 + 3_600_000, t0 + 3_603_000);
-        assert!(read(&root, at, at).unwrap().iter().all(|x| *x == 0.0));
+        assert!(read(&root, Whose::Own, at, at).unwrap().iter().all(|x| *x == 0.0));
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn half_a_piece_at_the_end_is_left_out() {
         let root = dir("half");
-        let mut k = Keeper::default();
+        let mut k = Keeper::new(Whose::Own);
         talk(&mut k, &root, 60_000, 3_000, 0.3);
         k.finish(&root);
-        let p = slot(&root, 60_000);
+        let p = slot(&root, Whose::Own, 60_000);
         let b = fs::read(&p).unwrap();
         fs::write(&p, &b[..b.len() - 100]).unwrap();
-        let v = read(&root, (60_000, 64_000), (60_000, 64_000)).unwrap();
+        let v = read(&root, Whose::Own, (60_000, 64_000), (60_000, 64_000)).unwrap();
         assert!(v[RATE / 2].abs() + v[RATE / 2 + 5].abs() > 0.01);
         assert!(v[RATE * 7 / 2..].iter().all(|x| *x == 0.0));
         let _ = fs::remove_dir_all(&root);
@@ -241,7 +259,7 @@ mod tests {
     #[test]
     fn a_break_and_a_clock_that_drifts() {
         let root = dir("drift");
-        let mut k = Keeper::default();
+        let mut k = Keeper::new(Whose::Own);
         talk(&mut k, &root, 0, 2_000, 0.3);
         talk(&mut k, &root, 5_000, 1_000, 0.3);
         // Every packet comes a little later than its length says.
@@ -250,7 +268,7 @@ mod tests {
             k.put(&root, 20_000 + i * 10 + i / 50, &vec![[if i >= 1_500 { 9_000 } else { 0 }; 2]; n]);
         }
         k.finish(&root);
-        let v = read(&root, (0, 45_000), (0, 45_000)).unwrap();
+        let v = read(&root, Whose::Own, (0, 45_000), (0, 45_000)).unwrap();
         let first = |from: usize| v[from..].iter().position(|x| x.abs() > 0.1).unwrap() + from;
         assert!(v[RATE * 3..RATE * 49 / 10].iter().all(|x| *x == 0.0));
         assert!(first(RATE * 3).abs_diff(RATE * 5) < RATE / 20);
@@ -262,13 +280,13 @@ mod tests {
     #[test]
     fn it_goes_with_its_footage() {
         let root = dir("goes");
-        fs::create_dir_all(root.join(FOLDER)).unwrap();
+        fs::create_dir_all(Whose::Own.folder(&root)).unwrap();
         let minutes = [0, 1, 2, 3, 10];
-        let left = |root: &Path| { let mut v: Vec<i64> = slots(root).iter().map(|s| s.0 / SLOT_MS).collect(); v.sort(); v };
+        let left = |root: &Path| { let mut v: Vec<i64> = slots(root, Whose::Own).iter().map(|s| s.0 / SLOT_MS).collect(); v.sort(); v };
         for m in minutes {
-            fs::write(slot(&root, m * SLOT_MS), b"x").unwrap();
+            fs::write(slot(&root, Whose::Own, m * SLOT_MS), b"x").unwrap();
         }
-        fs::write(root.join(FOLDER).join("notes.txt"), b"mine").unwrap();
+        fs::write(Whose::Own.folder(&root).join("notes.txt"), b"mine").unwrap();
         // Two files of footage, up to the middle of the third minute.
         clear(&root, &[(90_000, 170_000), (0, 90_000)]);
         assert_eq!(left(&root), [2, 3, 10]);
@@ -277,7 +295,7 @@ mod tests {
         assert_eq!(left(&root), [2, 3, 10]);
         prune(&root, &[(185_000, 300_000)], 5 * SLOT_MS + FRESH_MS);
         assert_eq!(left(&root), [3, 10]);
-        assert!(root.join(FOLDER).join("notes.txt").exists());
+        assert!(Whose::Own.folder(&root).join("notes.txt").exists());
         let _ = fs::remove_dir_all(&root);
     }
 }
