@@ -166,6 +166,19 @@ pub enum Now {
     Done,
 }
 
+/// Settings active when an overhead test completed, written into the report.
+#[derive(Debug, Clone, Default)]
+pub struct ReportContext {
+    pub version: String,
+    pub quality: String,
+    pub codec: String,
+    pub engine: String,
+    pub audio: bool,
+    pub mic: bool,
+    pub voice_highlights: bool,
+    pub discord_captions: bool,
+}
+
 impl OverheadTest {
     pub fn new() -> Self {
         Self { ran_ms: 0, last_tick: None, menu_from: None, settled_at: 0, samples: Vec::new() }
@@ -218,8 +231,12 @@ impl OverheadTest {
     }
 
     /// Per stage: readings, median FPS, the slow end (10th percentile) and
-    /// median frame/CPU/GPU times, with the FPS each stage cost.
+    /// median frame/CPU/GPU times, with the FPS and frame-time cost vs Minimal.
     pub fn report(&self) -> String {
+        self.report_with(None)
+    }
+
+    pub fn report_with(&self, ctx: Option<&ReportContext>) -> String {
         fn pct(v: &mut Vec<f32>, p: f32) -> Option<f32> {
             if v.is_empty() {
                 return None;
@@ -228,16 +245,36 @@ impl OverheadTest {
             Some(v[((v.len() - 1) as f32 * p).round() as usize])
         }
         let f = |v: Option<f32>| v.map(|x| format!("{x:6.1}")).unwrap_or_else(|| "     -".into());
-        let mut out = String::from("VSHUB Clips overhead test, measured in the game's menus\n\nstage                         reads  FPS med  FPS p10  frame ms  CPU-game ms  GPU ms   cost\n");
-        let mut prev: Option<f32> = None;
+        let mut out = String::from("VSHUB Clips overhead test, measured in the game's menus\n");
+        if let Some(c) = ctx {
+            let yn = |b: bool| if b { "on" } else { "off" };
+            out += &format!(
+                "Version: {} | Quality: {} | Codec: {} | Engine: {}\nAudio: {} | Mic: {} | Voice highlights: {} | Discord captions: {} | Weapon reading: on\n",
+                c.version,
+                c.quality,
+                c.codec,
+                c.engine,
+                yn(c.audio),
+                yn(c.mic),
+                yn(c.voice_highlights),
+                yn(c.discord_captions)
+            );
+        }
+        out += "\nstage                         reads  FPS med  FPS p10  frame ms  CPU-game ms  GPU ms   cost\n";
+        let mut prev_fps: Option<f32> = None;
+        let mut prev_ms: Option<f32> = None;
         for s in [Stage::Minimal, Stage::Copies, Stage::Record, Stage::Ocr, Stage::Full] {
             let pick = |g: &dyn Fn(&Reading) -> Option<f32>| self.samples.iter().filter(|(st, _)| *st == s).filter_map(|(_, r)| g(r)).collect::<Vec<f32>>();
             let mut fps = pick(&|r| Some(r.fps));
             let n = fps.len();
             let med = pct(&mut fps, 0.5);
             let low = pct(&mut fps, 0.1);
-            let cost = match (prev, med) {
-                (Some(p), Some(m)) => format!("{:+6.1} FPS", m - p),
+            let ft = pct(&mut pick(&|r| r.frame_ms), 0.5);
+            let cost = match (prev_fps, med) {
+                (Some(p), Some(m)) => match (prev_ms, ft) {
+                    (Some(pm), Some(cm)) => format!("{:+6.1} FPS ({:+.1} ms)", m - p, cm - pm),
+                    _ => format!("{:+6.1} FPS", m - p),
+                },
                 _ => String::new(),
             };
             out += &format!(
@@ -246,13 +283,14 @@ impl OverheadTest {
                 n,
                 f(med),
                 f(low),
-                f(pct(&mut pick(&|r| r.frame_ms), 0.5)),
+                f(ft),
                 f(pct(&mut pick(&|r| r.cpu_ms), 0.5)),
                 f(pct(&mut pick(&|r| r.gpu_ms), 0.5)),
                 cost
             );
             if s == Stage::Minimal {
-                prev = med;
+                prev_fps = med;
+                prev_ms = ft;
             }
         }
         if self.samples.is_empty() {
@@ -341,5 +379,26 @@ mod tests {
         assert_eq!(t.samples.len(), 2);
         let rep = t.report();
         assert!(rep.contains("-10.0 FPS"), "{rep}");
+    }
+
+    #[test]
+    fn report_includes_context_and_frame_time_delta() {
+        let mut t = OverheadTest::new();
+        t.samples.push((Stage::Minimal, Reading { fps: 100.0, frame_ms: Some(10.0), cpu_ms: Some(6.0), gpu_ms: Some(4.0) }));
+        t.samples.push((Stage::Full, Reading { fps: 90.0, frame_ms: Some(11.1), cpu_ms: Some(7.0), gpu_ms: Some(4.2) }));
+        let ctx = ReportContext {
+            version: "0.26.0".into(),
+            quality: "High".into(),
+            codec: "AV1".into(),
+            engine: "Hardware".into(),
+            audio: true,
+            mic: true,
+            voice_highlights: true,
+            discord_captions: false,
+        };
+        let rep = t.report_with(Some(&ctx));
+        assert!(rep.contains("Version: 0.26.0 | Quality: High | Codec: AV1 | Engine: Hardware"), "{rep}");
+        assert!(rep.contains("Voice highlights: on | Discord captions: off | Weapon reading: on"), "{rep}");
+        assert!(rep.contains("-10.0 FPS (+1.1 ms)"), "{rep}");
     }
 }

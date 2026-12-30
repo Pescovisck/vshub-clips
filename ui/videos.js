@@ -23,7 +23,7 @@ const clipMatch = (c) => (c.dated ? (state.sessions || []).find((s) => c.at_ms >
 function videoAbout(r) {
   const some = (list) => [...new Set(list.filter(Boolean))];
   return { made: r.items.length > 1 ? "reel" : "clip", maps: some(r.items.map((i) => i.map)), weapons: some(r.items.flatMap((i) => i.weapons || [])),
-    from: structuredClone({ items: r.items, title: r.title, layout: r.layout, transitions: r.transitions, slow: !!r.slow, zoom: !!r.zoom, captions: !!r.captions, music: r.music }) };
+    from: structuredClone({ items: r.items, title: r.title, layout: r.layout, effects: reelEffects(r), captions: !!r.captions, music: r.music }) };
 }
 // A new file, even if there was one by that name before.
 function videoMade(path, about) { const all = videoNotes(), n = clipName(path); delete all[n]; if (about) all[n] = about; keepVideos(); }
@@ -60,7 +60,7 @@ function videoFacts(c) {
 // #/videos/<file name> opens that one.
 async function renderVideos(name) {
   setPage(`<div class="page wide" id="videos-page">
-    <div class="clips-h"><div><h1>Videos</h1><p id="clips-sum"></p></div><button class="btn" id="open-clips">${ico("folder-open")}Open folder</button></div>
+    <div class="clips-h"><div><h1>${esc(tr("Videos"))}</h1><p id="clips-sum"></p></div><button class="btn" id="open-clips">${ico("folder-open")}${esc(tr("Open folder"))}</button></div>
     <div class="vd-f" id="vd-f"></div><div id="clip-grid" class="clip-grid"></div>${clipBox}</div>`);
   wireClipBox();
   $("#open-clips").onclick = async () => {
@@ -72,12 +72,12 @@ async function renderVideos(name) {
   if (!name || !$("#videos-page")) return;
   history.replaceState(null, "", "#/videos"); // so the same link works again
   const c = state.clips?.find((x) => clipName(x.path) === name);
-  if (c) playClip(c); else toast("That video is gone.");
+  if (c) playClip(c); else toast(esc(tr("That video is gone.")));
 }
 // Reads the folder again and redraws the list. A clip that is playing goes on.
 async function loadClips() {
   if (!$("#videos-page")) return;
-  try { state.clips = ((await invoke("list_clips")) || []).sort((a, b) => b.made_ms - a.made_ms); } catch (e) { toast(`Couldn't read your videos: ${esc(e)}`); return; }
+  try { state.clips = ((await invoke("list_clips")) || []).sort((a, b) => b.made_ms - a.made_ms); } catch (e) { toast(`${esc(tr("Couldn't read your videos:"))} ${esc(e)}`); return; }
   paintVideos();
 }
 function paintVideos() {
@@ -98,8 +98,8 @@ function paintVideos() {
   $("#clips-sum").textContent = all.length ? `${fewer ? `${shown.length} of ` : ""}${plural(all.length, "video")}, ${gb(shown.reduce((n, { c }) => n + c.bytes, 0))}.` : "";
 
   const bar = $("#vd-f"), had = bar.contains(document.activeElement) ? document.activeElement.dataset : null;
-  bar.innerHTML = (shapes.length > 1 ? `<div class="ed-seg" role="group" aria-label="Shape">${[["", "All"], ...shapes].map(([k, n]) => `<button data-shape="${k}" aria-pressed="${(now.shape || "") === k}">${k ? ico(SHAPE_ICONS[k]) : ""}${n}</button>`).join("")}</div>` : "")
-    + filters.map((x) => `<select data-by="${x.key}" aria-label="${x.label}"><option value="">${x.any}</option>${x.list.map(([k, n]) => `<option value="${esc(k)}" ${k === now[x.key] ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>`).join("");
+  bar.innerHTML = (shapes.length > 1 ? `<div class="ed-seg" role="group" aria-label="${esc(tr("Shape"))}">${[["", "All"], ...shapes].map(([k, n]) => `<button data-shape="${k}" aria-pressed="${(now.shape || "") === k}">${k ? ico(SHAPE_ICONS[k]) : ""}${esc(tr(n))}</button>`).join("")}</div>` : "")
+    + filters.map((x) => `<select data-by="${x.key}" aria-label="${esc(tr(x.label))}"><option value="">${esc(tr(x.any))}</option>${x.list.map(([k, n]) => `<option value="${esc(k)}" ${k === now[x.key] ? "selected" : ""}>${esc(x.key === "kind" || x.key === "posted" ? tr(n) : n)}</option>`).join("")}</select>`).join("");
   $$("[data-shape]", bar).forEach((b) => (b.onclick = () => { now.shape = b.dataset.shape; paintVideos(); }));
   $$("[data-by]", bar).forEach((s) => (s.onchange = () => { now[s.dataset.by] = s.value; paintVideos(); }));
   if (had) $$("button, select", bar).find((x) => (had.by ? x.dataset.by === had.by : x.dataset.shape === had.shape))?.focus();
@@ -107,10 +107,10 @@ function paintVideos() {
   grid.classList.toggle("tall", now.shape === "tall");
   grid.innerHTML = shown.map(({ c, f }) => {
     const w = when(c.made_ms), item = clipItem(c), where = f.maps.length > 1 ? plural(f.maps.length, "map") : f.maps.length ? mapLook(f.maps[0]).title : "";
-    return `<button class="ccard vd ${f.shape}" data-path="${esc(c.path)}"><span class="cc-v">${item ? stillTag(c.path, Math.min(2000, c.length_ms / 2), c.made_ms) : ""}<i>${item ? clock(itemMs(item)) : "Can't be read"}</i>${ytGoing() && state.ytNow.path === c.path ? `<span class="vd-p">${ico("upload")}Uploading</span>` : f.posted ? `<span class="vd-p">${ico("check")}${ytOf(c.path) ? "On YouTube" : "Posted"}</span>` : ""}</span>
-      <span class="cc-b"><b>${esc(c.title)}</b><small>${esc([f.kind === "reel" ? "Reel" : "Clip", where, f.weapons.length > 2 ? plural(f.weapons.length, "weapon") : f.weapons.join(" and ")].filter(Boolean).join(", "))}</small><small>${w.day} ${w.time}</small></span></button>`;
-  }).join("") || (all.length ? `<section class="soon">${ico("search", "big")}<p>None of your videos fit these filters.</p><div class="row"><button class="btn" id="vd-all">Show all</button></div></section>`
-    : `<section class="soon">${ico("clapperboard", "big")}<p>The clips and reels you make show up here. Pick your best moments in Highlights, or open a match and press C to cut a clip.</p><div class="row"><a class="btn primary" href="#/highlights">${ico("sparkles")}Open Highlights</a></div></section>`);
+    return `<button class="ccard vd ${f.shape}" data-path="${esc(c.path)}"><span class="cc-v">${item ? stillTag(c.path, Math.min(2000, c.length_ms / 2), c.made_ms) : ""}<i>${item ? clock(itemMs(item)) : esc(tr("Can't be read"))}</i>${ytGoing() && state.ytNow.path === c.path ? `<span class="vd-p">${ico("upload")}${esc(tr("Uploading"))}</span>` : f.posted ? `<span class="vd-p">${ico("check")}${esc(tr(ytOf(c.path) ? "On YouTube" : "Posted"))}</span>` : ""}</span>
+      <span class="cc-b"><b>${esc(c.title)}</b><small>${esc([tr(f.kind === "reel" ? "Reel" : "Clip"), where, f.weapons.length > 2 ? plural(f.weapons.length, "weapon") : f.weapons.join(", ")].filter(Boolean).join(", "))}</small><small>${w.day} ${w.time}</small></span></button>`;
+  }).join("") || (all.length ? `<section class="soon">${ico("search", "big")}<p>${esc(tr("None of your videos fit these filters."))}</p><div class="row"><button class="btn" id="vd-all">${esc(tr("Show all"))}</button></div></section>`
+    : `<section class="soon">${ico("clapperboard", "big")}<p>${esc(tr("The clips and reels you make show up here. Pick your best moments in Highlights, or open a match and press C to cut a clip."))}</p><div class="row"><a class="btn primary" href="#/highlights">${ico("sparkles")}${esc(tr("Open Highlights"))}</a></div></section>`);
   $$(".vd", grid).forEach((b, i) => (b.onclick = () => playClip(shown[i].c)));
   if ($("#vd-all")) $("#vd-all").onclick = () => { state.videoFilter = {}; paintVideos(); };
   loadStills(grid);
@@ -120,7 +120,7 @@ function paintVideos() {
 // A saved clip as a part of a reel; null if its file can't be read.
 function clipItem(c) {
   if (c.length_ms == null) return null;
-  return withCut({ key: c.path, mode: clipMatch(c)?.mode, path: c.path, from: 0, to: c.length_ms, name: c.title, map: c.map, weapons: videoFacts(c).weapons, why: [c.map && mapLook(c.map).title, "Your clip"].filter(Boolean).join(", "), still: c.path, stillMs: Math.min(2000, c.length_ms / 2) });
+  return withCut({ key: c.path, mode: clipMatch(c)?.mode, path: c.path, from: 0, to: c.length_ms, name: c.title, map: c.map, weapons: videoFacts(c).weapons, why: [c.map && mapLook(c.map).title, tr("Your clip")].filter(Boolean).join(", "), still: c.path, stillMs: Math.min(2000, c.length_ms / 2) });
 }
 // The reel it was made from, without the clips whose footage is gone.
 function reelBehind(c) {
@@ -129,7 +129,9 @@ function reelBehind(c) {
   return items.length ? { ...structuredClone(from), items, lost: from.items.length - items.length } : null;
 }
 function reopenReel({ items, lost, ...how }) {
-  setReel(structuredClone(items), lost ? `Your reel is back, without ${plural(lost, "clip")} whose footage is gone.` : "Your reel is back the way you made it.", how);
+  how.effects = reelEffects(how);
+  delete how.transitions; delete how.slow; delete how.zoom;
+  setReel(structuredClone(items), lost ? tr("Your reel is back, without {n} whose footage is gone.", { n: plural(lost, "clip") }) : tr("Your reel is back the way you made it."), how);
   location.hash = "#/highlights";
 }
 
@@ -137,6 +139,7 @@ function reopenReel({ items, lost, ...how }) {
 const clipBox = `<dialog id="clip-now" class="clip-now" aria-label="Clip playing"></dialog>`;
 function wireClipBox() {
   const box = $("#clip-now");
+  box.setAttribute("aria-label", tr("Clip playing"));
   box.addEventListener("close", () => { if (!box.open) closeClip(); });
   box.onclick = (e) => { if (e.target === box) closeClip(); };
 }
@@ -154,16 +157,16 @@ async function playClip(c, at = 0, play = true) {
   const w = when(c.made_ms), m = clipMatch(c), f = videoFacts(c), reel = reelBehind(c), part = item && !item.id && itemMs(item) < c.length_ms - 1 ? `#t=${item.from / 1000},${item.to / 1000}` : "";
   const where = f.maps.length > 1 ? plural(f.maps.length, "map") : f.maps.length ? mapLook(f.maps[0]).title : "";
   box.innerHTML = `${long.length ? `<div class="cn-v"></div>` : `<video controls playsinline src="${esc(fileSrc(c.path) + part)}"></video>`}
-    <div class="cn-b"><form id="cn-form"><input id="cn-title" type="text" maxlength="60" value="${esc(c.title)}" aria-label="Video title"><button class="btn primary" id="cn-save" hidden>${ico("check")}Rename</button></form>
-      <p>${where ? esc(where) + ". " : ""}Made ${w.day.toLowerCase() === "today" || w.day.toLowerCase() === "yesterday" ? w.day.toLowerCase() : w.day} ${w.time}. ${item ? clock(itemMs(item)) + ", " : ""}${gb(c.bytes)}.</p>
-      ${item ? `<div class="row"><span class="cn-yt" id="cn-yt"></span>${COPY_BOX}<button class="btn" id="cn-edit" title="${reel ? "Opens the reel it was made from" : "Change where it starts and ends"}">${ico("pencil")}${reel ? "Edit again" : "Edit"}</button><button class="btn" id="cn-reel" data-key="${esc(c.path)}"></button></div>${COPY_SAID}
-      <label class="switch"><input type="checkbox" id="cn-posted" ${f.posted ? "checked" : ""}><span>Posted</span></label>` : ""}
-      <div class="row cn-more"><button class="btn" id="cn-show">${ico("folder-open")}Show in folder</button>${m && f.kind === "clip" ? `<a class="btn" href="#/game/${encodeURIComponent(m.id)}">${ico("swords")}Open the match</a>` : ""}<button class="btn" id="cn-del">${ico("trash-2")}Delete</button><button class="btn" id="cn-close">${ico("x")}Close</button></div></div>`;
+    <div class="cn-b"><form id="cn-form"><input id="cn-title" type="text" maxlength="60" value="${esc(c.title)}" aria-label="${esc(tr("Video title"))}"><button class="btn primary" id="cn-save" hidden>${ico("check")}${esc(tr("Rename"))}</button></form>
+      <p>${where ? esc(where) + ". " : ""}${w.day}, ${w.time}. ${item ? clock(itemMs(item)) + ", " : ""}${gb(c.bytes)}.</p>
+      ${item ? `<div class="row"><span class="cn-yt" id="cn-yt"></span>${COPY_BOX}<button class="btn" id="cn-edit" title="${esc(tr(reel ? "Opens the reel it was made from" : "Change where it starts and ends"))}">${ico("pencil")}${esc(tr(reel ? "Edit again" : "Edit"))}</button><button class="btn" id="cn-reel" data-key="${esc(c.path)}"></button></div>${COPY_SAID}
+      <label class="switch"><input type="checkbox" id="cn-posted" ${f.posted ? "checked" : ""}><span>${esc(tr("Posted"))}</span></label>` : ""}
+      <div class="row cn-more"><button class="btn" id="cn-show">${ico("folder-open")}${esc(tr("Show in folder"))}</button>${m && f.kind === "clip" ? `<a class="btn" href="#/game/${encodeURIComponent(m.id)}">${ico("swords")}${esc(tr("Open the match"))}</a>` : ""}<button class="btn" id="cn-del">${ico("trash-2")}${esc(tr("Delete"))}</button><button class="btn" id="cn-close">${ico("x")}${esc(tr("Close"))}</button></div></div>`;
   const seek = long.length ? clipPlayer($(".cn-v", box), long, item.from, item.to) : null, v = $("video", box);
   viewerSound(v);
   if (seek) seek(item.from, play);
   else { if (at) v.currentTime = at; if (play) v.play().catch(() => {}); }
-  v.onerror = () => { if (v.getAttribute("src") && !$(".cn-bad", box)) v.insertAdjacentHTML("afterend", `<p class="cn-bad">This video can't be played. The file may be damaged or gone.</p>`); };
+  v.onerror = () => { if (v.getAttribute("src") && !$(".cn-bad", box)) v.insertAdjacentHTML("afterend", `<p class="cn-bad">${esc(tr("This video can't be played. The file may be damaged or gone."))}</p>`); };
   const title = $("#cn-title"), save = $("#cn-save");
   title.oninput = () => (save.hidden = !title.value.trim() || title.value.trim() === c.title);
   title.onkeydown = (e) => { if (e.key === "Escape" && !save.hidden) { e.preventDefault(); title.value = c.title; save.hidden = true; title.blur(); } };
@@ -190,15 +193,15 @@ async function playClip(c, at = 0, play = true) {
       if (reel) { closeClip(); reopenReel(reel); return; }
       editClip(item, () => {
         if (!cutsNow()[c.path]) return;
-        toast(`Saved. Put it in your reel to make a video of it. <button class="btn small primary" id="vd-make">${ico("list-plus")}Add to reel</button>`, 12000);
+        toast(`${esc(tr("Saved. Put it in your reel to make a video of it."))} <button class="btn small primary" id="vd-make">${ico("list-plus")}${esc(tr("Add to reel"))}</button>`, 12000);
         $("#vd-make").onclick = () => { $("#toast").hidden = true; const i = clipItem(c); if (!inReel(i)) setReel([...getReel().items, i]); location.hash = "#/highlights"; };
       });
     };
   }
   $("#cn-del").onclick = async () => {
-    if (!confirm(`Delete "${c.title}"? It goes to the Recycle Bin.`)) return;
+    if (!confirm(tr('Delete "{title}"? It goes to the Recycle Bin.', { title: c.title }))) return;
     closeClip();
-    try { await invoke("delete_clip", { path: c.path }); clipMoved(c.path); toast("Video moved to the Recycle Bin."); } catch (err) { toast(esc(err)); }
+    try { await invoke("delete_clip", { path: c.path }); clipMoved(c.path); toast(esc(tr("Video moved to the Recycle Bin."))); } catch (err) { toast(esc(err)); }
     loadClips();
   };
   markPicks(); box.showModal(); v.focus();

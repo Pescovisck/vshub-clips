@@ -155,6 +155,12 @@ pub struct Settings {
     /// Look for a newer release on GitHub now and then.
     #[serde(default = "yes")]
     pub check_updates: bool,
+    /// Opt-in sharing of anonymized match summaries for community views (#22).
+    #[serde(default)]
+    pub share_data: bool,
+    /// Interface language preference (`None` = English, or `en`, `es`, `pt-BR`).
+    #[serde(default)]
+    pub language: Option<String>,
 }
 
 fn yes() -> bool {
@@ -246,6 +252,8 @@ impl Default for Settings {
             reel_of_night: false,
             import_level: Default::default(),
             check_updates: true,
+            share_data: false,
+            language: None,
         }
     }
 }

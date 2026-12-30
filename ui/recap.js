@@ -66,10 +66,10 @@ function tipOf(now, usual) {
 }
 const TIPS = {
   wiped: { name: "Getting wiped less", what: (n) => plural(n, "team wipe"), do: "When two of you are down, get out and let them come back before you fight again." },
-  lost_fight: { name: "Fights that cost two of you", what: (n) => `${plural(n, "fight")} where you and a teammate went down for fewer elims`, do: "Go in together. When the first one falls, back off or get them up before you go on." },
-  late: { only: (s) => won(s) === false, over: "you lost", name: "Staying up in the last minute", what: (n) => `${plural(n, "death")} in the last minute`, do: "Late in a match, staying alive with your team is worth more than one more elim." },
-  same_player: { name: "Players who keep getting you", what: (n) => `${plural(n, "player")} who got you three times or more in one match`, do: "When a name keeps coming back, take that fight with a teammate or from another side." },
-  again: { name: "Going down again right away", what: (n) => `Down again soon after coming back ${n} times, with no elim in between`, do: "After you come back, wait for your team before you go in again." },
+  lost_fight: { name: "Fights that cost two of you", what: (n) => tr("{n} where you and a teammate went down for fewer elims", { n: plural(n, "fight") }), do: "Go in together. When the first one falls, back off or get them up before you go on." },
+  late: { only: (s) => won(s) === false, over: "you lost", name: "Staying up in the last minute", what: (n) => tr("{n} in the last minute", { n: plural(n, "death") }), do: "Late in a match, staying alive with your team is worth more than one more elim." },
+  same_player: { name: "Players who keep getting you", what: (n) => tr("{n} who got you three times or more in one match", { n: plural(n, "player") }), do: "When a name keeps coming back, take that fight with a teammate or from another side." },
+  again: { name: "Going down again right away", what: (n) => tr("Down again soon after coming back {n} times, with no elim in between", { n }), do: "After you come back, wait for your team before you go in again." },
 };
 
 // ------------------------------------------------------------- on the page
@@ -77,25 +77,29 @@ function recapPart(r, fresh) {
   const tile = (k) => {
     const m = METRICS[k], v = m.of(r.t), was = m.of(r.was), win = k === "win";
     const d = v == null || was == null ? null : win ? Math.round(v * 100) - Math.round(was * 100) : +(+m.show(v) - +m.show(was)).toFixed(2);
-    const than = d == null ? "" : !d ? "Same as usual" : `<b style="color:${rsInk(d)}">${d > 0 ? "Up" : "Down"} ${Math.abs(d)}${win ? " points" : ""}</b> on your usual ${m.show(was)}`;
-    return `<div class="stile"><span>${m.name}</span><b>${v == null ? "–" : m.show(v)}</b>${than ? `<small>${than}</small>` : ""}</div>`;
+    const amt = win ? tr("{n} points", { n: Math.abs(d) }) : String(Math.abs(d));
+    const than = d == null ? "" : !d ? esc(tr("Same as usual")) : `<b style="color:${rsInk(d)}">${esc(tr(d > 0 ? "Up" : "Down"))} ${esc(amt)}</b> ${esc(tr("on your usual {v}", { v: m.show(was) }))}`;
+    return `<div class="stile"><span>${esc(tr(m.name))}</span><b>${v == null ? "–" : m.show(v)}</b>${than ? `<small>${than}</small>` : ""}</div>`;
   };
   const too = [...new Set(r.left.filter((s) => !s.video && statMode(s)).map(statMode))];
   // Not all of them: that's said first, since the numbers are of these only.
-  const head = r.left.length ? `${r.now.length} of ${fresh ? "tonight's" : "the session's"} ${r.of} matches` : fresh ? "Tonight" : "This session";
-  const part = too.length ? ` ${esc(listed(too))} ${too.length > 1 ? "aren't" : "isn't"} compared yet: that takes ${FEW} earlier matches.` : "";
-  return `<section class="recap"><h2 class="sect">${head} against your usual</h2>
-    <p class="sub lead">Your usual is from your last ${listed(r.modes.map(({ m, n }) => `${n} ${esc(m)}`))} matches before ${fresh ? "tonight" : "it"}.${part}</p>
+  const head = r.left.length
+    ? tr("{now} of the session's {total} matches against your usual", { now: r.now.length, total: r.of })
+    : tr("This session against your usual");
+  const modeList = listed(r.modes.map(({ m, n }) => `${n} ${tr(m)}`));
+  const part = too.length ? " " + tr(too.length > 1 ? "{modes} aren't compared yet: that takes {n} earlier matches." : "{modes} isn't compared yet: that takes {n} earlier matches.", { modes: listed(too.map((m) => tr(m))), n: FEW }) : "";
+  return `<section class="recap"><h2 class="sect">${esc(head)}</h2>
+    <p class="sub lead">${esc(tr(fresh ? "Your usual is from your last {modes} matches before this session." : "Your usual is from your last {modes} matches before it.", { modes: modeList }))}${esc(part)}</p>
     <div class="stiles">${Object.keys(METRICS).map(tile).join("")}</div>
     ${r.tip ? tipPart(r.tip) : ""}</section>`;
 }
 function tipPart({ kind, n, of, was, shown }) {
   const t = TIPS[kind], s = shown.s, about = Math.round(was);
   return `<div class="rc-tip"><span class="cc-v">${stillTag(...shown.still)}</span><div class="rc-t">
-      <small>One thing to work on</small><h2>${t.name}</h2>
-      <p>${t.what(n)}, over ${plural(of, "match", "matches")}${t.over ? ` ${t.over}` : ""}. Usually it's ${about ? `about ${about}` : "hardly any"}.</p><p>${t.do}</p>
-      <button class="btn" id="rc-watch">${ico("play")}Watch the worst one</button>
-      <small>${esc(mapLook(s.map, s.id)?.title || "Unknown map")}, ${hhmm(shown.worst.at[0])}</small></div></div>`;
+      <small>${esc(tr("One thing to work on"))}</small><h2>${esc(tr(t.name))}</h2>
+      <p>${esc(t.what(n))}, ${esc(tr(t.over ? "over {n} you lost." : "over {n}.", { n: plural(of, "match", "matches") }))} ${esc(about ? tr("Usually it's about {n}.", { n: about }) : tr("Usually it's hardly any."))}</p><p>${esc(tr(t.do))}</p>
+      <button class="btn" id="rc-watch">${ico("play")}${esc(tr("Watch the worst one"))}</button>
+      <small>${esc(mapLook(s.map, s.id)?.title || tr("Unknown map"))}, ${hhmm(shown.worst.at[0])}</small></div></div>`;
 }
 function wireRecap(el, r) {
   const b = $("#rc-watch", el); if (!b) return;

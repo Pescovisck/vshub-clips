@@ -23,7 +23,7 @@ const capColor = (l) => CAP_COLORS[l.who > 0 ? 1 + (l.who - 1) % (CAP_COLORS.len
 const capWho = (n) => n > 0 ? `Friend ${n}` : "You";
 // The most friends there are in the reel.
 const capFriends = () => Math.max(0, ...getReel().items.flatMap((i) => capLines(i).map((l) => l.who || 0)));
-const LANG_NAMES = new Intl.DisplayNames(["en"], { type: "language" });
+const langNames = () => new Intl.DisplayNames([i18n.locale()], { type: "language" });
 
 // What was heard of a clip, if it's all of the clip.
 function capOf(i) {
@@ -130,7 +130,7 @@ async function capKeepFriends(on) {
 const capStop = () => invoke("stop_captions_model").catch(() => {});
 
 // ------------------------------------------------------------- in the reel
-const capPart = () => `<div class="rl-f rl-cap" id="rl-cap"><label class="switch"><input type="checkbox" id="cap-on"><span>Captions from your voice</span></label><p id="cap-n" role="status"></p><div class="row" id="cap-do"></div><div id="cap-fr" hidden><label class="switch"><input type="checkbox" id="cap-friends"><span>Friends on Discord too</span></label><p>New matches also keep what Discord plays, by itself on this PC, until the match's video goes. Tell your friends they're recorded. <span id="cap-fr-n"></span></p></div></div>`;
+const capPart = () => `<div class="rl-f rl-cap" id="rl-cap"><label class="switch"><input type="checkbox" id="cap-on"><span>${esc(tr("Captions"))}</span></label><p id="cap-n" role="status"></p><div class="row" id="cap-do"></div></div>`;
 async function capWire() {
   const on = $("#cap-on"), r = getReel(); if (!on) return;
   on.checked = !!r.captions;
@@ -139,13 +139,6 @@ async function capWire() {
     if (!on.checked) { capPaint(); return; }
     await capStatus(); if (cap.status?.ready) await capKeepVoice(true).catch(() => {});
     capPaint(); capWork();
-  };
-  $("#cap-friends").onchange = async (e) => {
-    const sw = e.target;
-    if (!sw.checked) await capKeepFriends(false).catch(() => {});
-    else if ((await capStatus())?.friends_ready) await capKeepFriends(true).catch(() => {});
-    else await capGet(true);
-    capPaint();
   };
   listenCap();
   if (r.captions) { await capStatus(); capPaint(); capWork(); }
@@ -166,22 +159,20 @@ function capPaint() {
     if ($("#cap-again")) $("#cap-again").onclick = () => { cap.bad = {}; capWork(); };
   };
   box.hidden = !items.length;
-  const fr = $("#cap-fr"), sw = $("#cap-friends"); fr.hidden = !(r.captions && items.length && cap.status?.ready);
-  if (cap.loading == null) sw.checked = !!state.settings?.captions_friends; sw.disabled = cap.loading != null;
-  $("#cap-fr-n").textContent = cap.status?.friends_ready ? "" : `It needs a download of ${Math.round((cap.status?.friends_bytes || 43e6) / 1e6)} MB, once.`;
   if (!r.captions || !items.length) return say("");
-  if (cap.loading != null) return say(`Downloading, ${Math.round(cap.loading * 100)}%. You can go on in the meantime.`, `<button class="btn small" id="cap-stop">${ico("square", "solid")}Stop</button>`);
+  if (cap.loading != null) return say(esc(tr("Downloading, {pct}%. You can go on in the meantime.", { pct: Math.round(cap.loading * 100) })), `<button class="btn small" id="cap-stop">${ico("square", "solid")}${esc(tr("Stop"))}</button>`);
   if (!cap.status) return say("");
-  if (!cap.status.ready) return say(`This needs a download of ${capMb()} MB, once. The words are written on your PC, and from then on your voice is also kept there by itself, until the match's video goes.`, `<button class="btn small primary" id="cap-get">${ico("download")}Download</button>`);
+  if (!cap.status.ready) return say(`This needs a download of ${capMb()} MB, once. The words are written on your PC, and from then on your voice is also kept there by itself, until the match's video goes.`, `<button class="btn small primary" id="cap-get">${ico("download")}${esc(tr("Download"))}</button>`);
   if (cap.now) return say(`Listening to ${esc(items.find((i) => i.key === cap.on)?.name || "your clips")}, ${plural(items.filter((i) => !capOf(i)).length, "clip")} to go.`);
   const bad = items.find((i) => cap.bad[i.key]);
-  if (bad) return say(`${esc(bad.name)}: ${esc(cap.bad[bad.key])}`, `<button class="btn small" id="cap-again">${ico("rotate-ccw")}Try again</button>`);
+  if (bad) return say(`${esc(bad.name)}: ${esc(cap.bad[bad.key])}`, `<button class="btn small" id="cap-again">${ico("rotate-ccw")}${esc(tr("Try again"))}</button>`);
   const lines = items.map((i) => capLines(i).length), n = lines.reduce((a, b) => a + b, 0), s = state.settings;
   const off = s && !(s.record_audio !== false && s.record_mic) ? ` Your microphone isn't recorded. <a href="#/settings">Turn it on in Settings</a> to get your voice in new matches.` : "";
+  const friendsNote = s && !s.captions_friends ? ` <a href="#/settings">${esc(tr("Add friends on Discord in Settings."))}</a>` : "";
   const mixed = items.some((i) => capHeard()[i.key]?.alone === false);
-  const check = `<button class="btn small" id="cap-check">${ico("pencil")}Check the words</button>`;
-  if (!n) return say(`Nobody was heard talking in these clips.${off}`, check);
-  say(`${plural(n, "line")} in ${plural(lines.filter(Boolean).length, "clip")}.${mixed ? " Some come from all the sound of a clip, so they can be from the game or from other players." : ""}${off}`, check);
+  const check = `<button class="btn small" id="cap-check">${ico("pencil")}${esc(tr("Check the words"))}</button>`;
+  if (!n) return say(`${esc(tr("Nobody was heard talking in these clips."))}${off}${friendsNote}`, check);
+  say(`${plural(n, "line")} in ${plural(lines.filter(Boolean).length, "clip")}.${mixed ? " Some come from all the sound of a clip, so they can be from the game or from other players." : ""}${off}${friendsNote}`, check);
 }
 
 // ------------------------------------------------------------- checking the words
@@ -191,14 +182,14 @@ async function capCheck(n) {
   const chunks = i.path ? [{ path: i.path, start_ms: 0, end_ms: (i.base || i).to, exists: true }] : await footageOf(i.id, i.from, i.to);
   if (!chunks.length) { toast("The video of this clip is gone."); return; }
   closeClip();
-  const langs = (cap.status?.languages || []).map((l) => [l, LANG_NAMES.of(l)]).sort((a, b) => a[1].localeCompare(b[1]));
+  const langs = (cap.status?.languages || []).map((l) => [l, langNames().of(l)]).sort((a, b) => a[1].localeCompare(b[1]));
   box.innerHTML = `<div class="cn-v"></div>
-    <div class="cn-b cap-b"><h2>Check the words</h2>
-      <div class="cap-n">${items.length > 1 ? `<button class="btn small" id="cap-prev" aria-label="Previous clip" ${n ? "" : "disabled"}>${ico("chevron-left")}</button>` : ""}<span><b>${esc(i.name)}</b>${items.length > 1 ? `<small>Clip ${n + 1} of ${items.length}</small>` : ""}</span>${items.length > 1 ? `<button class="btn small" id="cap-next" aria-label="Next clip" ${n < items.length - 1 ? "" : "disabled"}>${ico("chevron-right")}</button>` : ""}</div>
+    <div class="cn-b cap-b"><h2>${esc(tr("Check the words"))}</h2>
+      <div class="cap-n">${items.length > 1 ? `<button class="btn small" id="cap-prev" aria-label="${esc(tr("Previous clip"))}" ${n ? "" : "disabled"}>${ico("chevron-left")}</button>` : ""}<span><b>${esc(i.name)}</b>${items.length > 1 ? `<small>Clip ${n + 1} of ${items.length}</small>` : ""}</span>${items.length > 1 ? `<button class="btn small" id="cap-next" aria-label="${esc(tr("Next clip"))}" ${n < items.length - 1 ? "" : "disabled"}>${ico("chevron-right")}</button>` : ""}</div>
       <p id="cap-said" role="status"></p><div class="cap-list" id="cap-list"></div>
-      <div class="row"><button class="btn small" id="cap-add">${ico("plus")}Add a line here</button><button class="btn small" id="cap-first" hidden>${ico("rotate-ccw")}Undo my changes</button></div>
-      <label class="cap-lang" for="cap-lang">Language<select id="cap-lang"><option value="">Find out by itself</option>${langs.map(([l, name]) => `<option value="${l}" ${l === capLang() ? "selected" : ""}>${esc(name)}</option>`).join("")}</select></label>
-      <div class="row"><button class="btn primary" id="cn-close">${ico("check")}Done</button></div></div>`;
+      <div class="row"><button class="btn small" id="cap-add">${ico("plus")}${esc(tr("Add a line here"))}</button><button class="btn small" id="cap-first" hidden>${ico("rotate-ccw")}${esc(tr("Undo my changes"))}</button></div>
+      <label class="cap-lang" for="cap-lang">${esc(tr("Language"))}<select id="cap-lang"><option value="">${esc(tr("Find out by itself"))}</option>${langs.map(([l, name]) => `<option value="${l}" ${l === capLang() ? "selected" : ""}>${esc(name)}</option>`).join("")}</select></label>
+      <div class="row"><button class="btn primary" id="cn-close">${ico("check")}${esc(tr("Done"))}</button></div></div>`;
   const host = $(".cn-v", box), seek = clipPlayer(host, chunks, i.from, i.to), v = $("video", host), now = () => i.from + +$("#cn-at").value;
   const over = document.createElement("div"); over.className = "cap-over"; host.prepend(over);
   const heard = () => capHeard()[i.key];
@@ -207,7 +198,7 @@ async function capCheck(n) {
   const mine = (l) => { l.own = true; capKeep(); $("#cap-first").hidden = false; show(); };
   function list() {
     const h = heard(), lines = capLines(i), busy = !capOf(i) && !cap.bad[i.key];
-    $("#cap-said").textContent = busy ? "Listening…" : cap.bad[i.key] || (!lines.length ? "Nobody was heard talking in this clip." : h?.alone === false ? "Your voice wasn't kept by itself here, so take out what others or the game say." : "");
+    $("#cap-said").textContent = busy ? tr("Listening…") : cap.bad[i.key] || (!lines.length ? tr("Nobody was heard talking in this clip.") : h?.alone === false ? "Your voice wasn't kept by itself here, so take out what others or the game say." : "");
     $("#cap-first").hidden = !h?.lines.some((l) => l.own); $("#cap-add").disabled = !h;
     const el = $("#cap-list"), friends = capFriends();
     // Who says it, once there's more than you.

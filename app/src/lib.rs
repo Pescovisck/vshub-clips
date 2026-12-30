@@ -51,6 +51,7 @@ pub mod clip;
 pub mod clipboard;
 pub mod clips;
 pub mod clock;
+pub mod community;
 pub mod company;
 pub mod confirm;
 pub mod costs;

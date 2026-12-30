@@ -179,6 +179,9 @@ pub struct SessionSummary {
     /// It was read from a video that's not this app's recording.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub video: Option<crate::import::FromVideo>,
+    /// Optional quick rating of how the match felt (1 = rough .. 5 = great).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feeling: Option<u8>,
 }
 
 /// A moment, with the footage file and the time in it that show its peak.
@@ -433,6 +436,7 @@ impl Store {
             kept: false,
             ranked: s.ranked.clone(),
             video: None,
+            feeling: s.feeling,
         }
     }
 

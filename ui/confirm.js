@@ -181,12 +181,12 @@ function drawAnswers(r, el) {
 async function wireTaught() {
   const el = $("#taught-n"), b = $("#taught-x"); if (!el) return;
   const [names, icons] = await invoke("taught_count") || [0, 0];
-  el.textContent = names + icons ? `${plural(names, "misread name")} and ${plural(icons, "weapon icon")}. Kept on this PC only.` : "Nothing yet. Confirm names and weapons on a match's page.";
+  el.textContent = names + icons ? tr("{names} and {icons}. Kept on this PC only.", { names: plural(names, "misread name"), icons: plural(icons, "weapon icon") }) : tr("Nothing yet. Confirm names and weapons on a match's page.");
   b.hidden = !(names + icons);
   let sure = false;
-  b.textContent = "Forget all";
+  b.textContent = tr("Forget all");
   b.onclick = async () => {
-    if (!sure) { sure = true; b.textContent = "Forget all of it?"; setTimeout(() => { sure = false; b.textContent = "Forget all"; }, 4000); return; }
+    if (!sure) { sure = true; b.textContent = tr("Forget all of it?"); setTimeout(() => { sure = false; b.textContent = tr("Forget all"); }, 4000); return; }
     try { await invoke("forget_taught"); } catch (e) { toast(esc(e)); return; }
     wireTaught();
   };

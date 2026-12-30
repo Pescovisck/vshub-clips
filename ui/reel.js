@@ -8,16 +8,16 @@
 const MOMENT_ALSO = { team_wipe: "a team wipe", winner: "the win", payback: "a payback", revives: "revives", elims: "", laugh: "a laugh", shout: "a shout" };
 function momentName(m) {
   switch (m.kind) {
-    case "team_wipe": return ["Double team wipe", "Triple team wipe"][m.wipes - 2] || "Team wipe";
-    case "elims": return ["Double elim", "Triple elim"][m.count - 2] || `${m.count} elims in a row`;
-    case "winner": return "Match winner";
-    case "payback": return "Payback";
-    case "revives": return m.count === 2 ? "Double revive" : `${m.count} revives`;
-    case "laugh": return "You laughed";
-    case "shout": return "You got loud";
-    case "elim": return "One elim";
-    case "clip": return "Clip";
-    default: return "Your bookmark";
+    case "team_wipe": return tr(["Double team wipe", "Triple team wipe"][m.wipes - 2] || "Team wipe");
+    case "elims": return m.count === 2 ? tr("Double elim") : m.count === 3 ? tr("Triple elim") : tr("{n} elims in a row", { n: m.count });
+    case "winner": return tr("Match winner");
+    case "payback": return tr("Payback");
+    case "revives": return m.count === 2 ? tr("Double revive") : tr("{n} revives", { n: m.count });
+    case "laugh": return tr("You laughed");
+    case "shout": return tr("You got loud");
+    case "elim": return tr("One elim");
+    case "clip": return tr("Clip");
+    default: return tr("Your bookmark");
   }
 }
 function momentWhy(m) {
@@ -303,25 +303,64 @@ async function editClip(item, after) {
 // ------------------------------------------------------------- the reel
 // items: { key, id | path, mode, from, to, name, why, still, stillMs, base }
 const REEL_KEY = "vs.reel", REEL_MOST = 8, REEL_MS = 150000;
+const reelEffects = (r) => (r.effects != null ? !!r.effects : r.transitions !== false || !!r.slow || !!r.zoom);
 function getReel() {
-  if (!state.reel) { state.reel = { title: "", layout: null, transitions: true, slow: false, zoom: false, captions: false, music: null, items: [] }; try { Object.assign(state.reel, JSON.parse(localStorage.getItem(REEL_KEY) || "{}")); } catch {} state.reel.items = state.reel.items.filter((i) => !i.off); }
+  if (!state.reel) {
+    state.reel = { title: "", layout: null, effects: true, captions: false, music: null, items: [] };
+    try { Object.assign(state.reel, JSON.parse(localStorage.getItem(REEL_KEY) || "{}")); } catch {}
+    state.reel.effects = reelEffects(state.reel);
+    delete state.reel.transitions; delete state.reel.slow; delete state.reel.zoom;
+    state.reel.items = state.reel.items.filter((i) => !i.off);
+  }
   return state.reel;
 }
 const keepReel = () => { try { localStorage.setItem(REEL_KEY, JSON.stringify(state.reel)); } catch {} };
-// The big moment of a clip: the last elim in it, on the clock of its start and
-// end. Clips from before this was kept, and saved ones, are looked up in their match.
-const SLOW_MORE = 2175; // how much longer slow motion makes a clip: MORE_MS in accent.rs
-function bigOf(i) {
-  if (i.big != null && !i.path && i.big > i.from && i.big < i.to) return i.big;
+// Every elim in a clip, sorted and inside (from, to), on the clock of its start
+// and end. Clips from before this was kept, and saved ones, are looked up in their match.
+const FINALE_TAIL = 900, FINALE_SLOW = 2925;
+function elimsOf(i) {
   const f = i.path && clipFrom()[clipName(i.path)], id = i.path ? f?.id : i.id, by = f ? f.to - (i.base || i).to : 0;
-  const all = (state.sessions?.find((s) => s.id === id)?.moments || []).filter((m) => m.big_ms != null).map((m) => m.big_ms - by).filter((t) => t > i.from && t < i.to);
-  return all.length ? Math.max(...all) : null;
+  const raw = [];
+  if (!i.path && Array.isArray(i.elims)) raw.push(...i.elims);
+  if (!i.path && i.big != null) raw.push(i.big);
+  const ms = state.sessions?.find((s) => s.id === id)?.moments || [];
+  for (const m of ms) for (const t of m.elims_ms || (m.big_ms != null ? [m.big_ms] : [])) raw.push(t - by);
+  return [...new Set(raw.filter((t) => t > i.from && t < i.to))].sort((a, b) => a - b);
 }
-// The same, if the reel does something there and it isn't turned off for this clip.
-const bigNow = (r, i) => ((r.slow || r.zoom) && !i.plain ? bigOf(i) : null);
-const reelMs = (r) => r.items.reduce((n, i) => n + i.to - i.from + (r.slow && bigNow(r, i) != null ? SLOW_MORE : 0), 0);
+const SPLICE_POST = 1500, SPLICE_PRE = 2200, SPLICE_MIN_CUT = 2500, SPLICE_MIN_SEG = 2000;
+function spliceSegments(from, to, elims) {
+  const es = elims.filter((t) => t > from && t < to);
+  if (es.length < 2 || to - from < SPLICE_MIN_SEG * 2 + SPLICE_MIN_CUT) return [{ from, to, elims: es }];
+  const out = [];
+  let start = from, cur = [es[0]];
+  for (let i = 1; i < es.length; i++) {
+    const prev = cur[cur.length - 1], next = es[i];
+    const cutOut = Math.max(prev + SPLICE_POST, start + SPLICE_MIN_SEG);
+    const cutIn = Math.min(next - SPLICE_PRE, to - SPLICE_MIN_SEG);
+    if (cutIn - cutOut >= SPLICE_MIN_CUT && cutOut < next && cutIn > prev) {
+      out.push({ from: start, to: cutOut, elims: cur });
+      start = cutIn; cur = [next];
+    } else cur.push(next);
+  }
+  out.push({ from: start, to, elims: cur });
+  return out;
+}
+const reelMs = (r) => {
+  const fx = reelEffects(r);
+  return r.items.reduce((n, i, k) => {
+    if (!fx || i.plain) return n + (i.to - i.from);
+    const segs = spliceSegments(i.from, i.to, elimsOf(i));
+    return n + segs.reduce((sum, s, si) => {
+      let len = s.to - s.from;
+      if (k === r.items.length - 1 && si === segs.length - 1 && s.elims.length) {
+        len = Math.max(1000, Math.min(s.to, s.elims[s.elims.length - 1] + FINALE_TAIL) - s.from) + FINALE_SLOW;
+      }
+      return sum + len;
+    }, 0);
+  }, 0);
+};
 const inReel = (item) => getReel().items.some((i) => i.key === item.key);
-const momentItem = (m) => withCut({ key: `${m.s.id}@${m.from_ms}`, id: m.s.id, mode: m.s.mode, from: m.from_ms, to: m.to_ms, big: m.big_ms, name: momentName(m), map: m.s.map, weapons: (m.weapons || []).filter(Boolean), why: [m.s.map && mapLook(m.s.map).title, momentWhy(m)].filter(Boolean).join(", "), still: m.path, stillMs: m.still_ms });
+const momentItem = (m) => withCut({ key: `${m.s.id}@${m.from_ms}`, id: m.s.id, mode: m.s.mode, from: m.from_ms, to: m.to_ms, big: m.big_ms, elims: m.elims_ms || (m.big_ms != null ? [m.big_ms] : []), name: momentName(m), map: m.s.map, weapons: (m.weapons || []).filter(Boolean), why: [m.s.map && mapLook(m.s.map).title, momentWhy(m)].filter(Boolean).join(", "), still: m.path, stillMs: m.still_ms });
 // Changes what's in the reel, wherever it shows. With a note, the change can be undone.
 function setReel(items, note, also = {}) {
   const r = getReel(), was = { items: r.items, title: r.title }; for (const k in also) was[k] = r[k];
@@ -360,7 +399,7 @@ function openReelOf(list, name) {
   if (!$("#clips-page")) location.hash = "#/highlights";
 }
 
-function reelLabel() { const x = state.exporting; return x?.night ? `Reel of the night ${Math.round(x.p * 100)}%` : x?.reel ? `Creating ${Math.round(x.p * 100)}%` : "Create video"; }
+function reelLabel() { const x = state.exporting; return x?.night ? tr("Reel of the night {pct}%", { pct: Math.round(x.p * 100) }) : x?.reel ? tr("Creating {pct}%", { pct: Math.round(x.p * 100) }) : tr("Create video"); }
 function reelSaving() {
   const b = $("#rl-save"); if (!b) return;
   b.innerHTML = `${ico("clapperboard")}${reelLabel()}`; b.disabled = !!state.exporting || !getReel().items.length;
@@ -369,16 +408,15 @@ function reelSaving() {
 // The reel beside the highlights, one step at a time: the clips, how it looks,
 // then the music. Every step can be opened at any time.
 const REEL_STEPS = ["Clips", "Layout", "Music"];
-const reelPanel = () => `<aside class="rl" aria-label="Your reel"><div class="rl-h"><h2>Your reel</h2><span id="rl-sum"></span></div>
-    <div class="rl-steps" role="group" aria-label="Steps">${REEL_STEPS.map((s, n) => `<button data-step="${n}"><i>${n + 1}</i>${s}</button>`).join("")}</div>
+const reelPanel = () => `<aside class="rl" aria-label="${esc(tr("Your reel"))}"><div class="rl-h"><h2>${esc(tr("Your reel"))}</h2><span id="rl-sum"></span></div>
+    <div class="rl-steps" role="group" aria-label="Steps">${REEL_STEPS.map((s, n) => `<button data-step="${n}"><i>${n + 1}</i>${esc(tr(s))}</button>`).join("")}</div>
     <div class="rl-p" data-part="0"><div class="rl-list" id="rl-list" role="list"></div>
-      <div class="rl-f rl-cl" id="rl-cl"><label class="switch" id="rl-trans"><input type="checkbox"><span>Transitions between clips</span></label><button class="btn small" id="rl-clear">${ico("trash-2")}Clear</button></div>
-      <div class="rl-f rl-big" id="rl-big" role="group" aria-label="On the last elim of each clip"><b>On the last elim</b><label class="switch"><input type="checkbox" data-big="slow"><span>Slow motion</span></label><label class="switch"><input type="checkbox" data-big="zoom"><span>Zoom in</span></label><p id="rl-big-n" role="status"></p></div>${capPart()}</div>
-    <div class="rl-p rl-f" data-part="1"><div class="rl-lays" id="rl-lays" role="group" aria-label="Layout"></div>
-      <a class="btn small" href="#/layouts" id="rl-edit">${ico("layout-template")}Edit layouts</a>
-      <label for="rl-title">Name</label><input type="text" id="rl-title" maxlength="60"><p id="rl-note" hidden>This layout shows it as the title.</p></div>
+      <div class="rl-f rl-cl" id="rl-cl"><label class="switch" id="rl-fx" title="${esc(tr("Transitions, slow motion, zoom and a fade to black on the last elim"))}"><input type="checkbox"><span>${esc(tr("Effects"))}</span></label><button class="btn small" id="rl-clear">${ico("trash-2")}${esc(tr("Clear"))}</button></div>${capPart()}</div>
+    <div class="rl-p rl-f" data-part="1"><div class="rl-lays" id="rl-lays" role="group" aria-label="${esc(tr("Layout"))}"></div>
+      <a class="btn small" href="#/layouts" id="rl-edit">${ico("layout-template")}${esc(tr("Edit layouts"))}</a>
+      <label for="rl-title">${esc(tr("Name"))}</label><input type="text" id="rl-title" maxlength="60"><p id="rl-note" hidden>${esc(tr("This layout shows it as the title."))}</p></div>
     <div class="rl-p" data-part="2">${musicPicker()}</div>
-    <div class="row rl-go"><button class="btn" id="rl-back">${ico("arrow-left")}Back</button><button class="btn primary" id="rl-next"></button><button class="btn primary" id="rl-save"></button><button class="btn" id="rl-stop" hidden>${ico("square", "solid")}Stop</button></div></aside>`;
+    <div class="row rl-go"><button class="btn" id="rl-back">${ico("arrow-left")}${esc(tr("Back"))}</button><button class="btn primary" id="rl-next"></button><button class="btn primary" id="rl-save"></button><button class="btn" id="rl-stop" hidden>${ico("square", "solid")}${esc(tr("Stop"))}</button></div></aside>`;
 // Shows a step. From Back and Next the focus goes to its name, as the button may be gone.
 function reelStep(n, focus) {
   const box = $(".rl"); if (!box) return;
@@ -386,7 +424,7 @@ function reelStep(n, focus) {
   $$("[data-part]", box).forEach((p) => (p.hidden = +p.dataset.part !== n));
   $$("[data-step]", box).forEach((b) => { if (+b.dataset.step === n) b.setAttribute("aria-current", "step"); else b.removeAttribute("aria-current"); });
   $("#rl-back").hidden = !n; $("#rl-save").hidden = n < 2; $("#rl-next").hidden = n === 2;
-  if (n < 2) $("#rl-next").innerHTML = `Next: ${REEL_STEPS[n + 1].toLowerCase()}${ico("arrow-right")}`;
+  if (n < 2) $("#rl-next").innerHTML = `${esc(tr("Next: {step}", { step: tr(REEL_STEPS[n + 1]).toLowerCase() }))}${ico("arrow-right")}`;
   $$("audio", box).forEach((a) => a.pause());
   if (focus) $(`[data-step="${n}"]`, box).focus();
   reelSaving();
@@ -396,12 +434,11 @@ async function wireReel() {
   await edOpened;
   const r = getReel(); if (!$("#rl-list")) return;
   $("#rl-title").oninput = (e) => { r.title = e.target.value; keepReel(); reelThumbs(); };
-  $("#rl-trans input").checked = r.transitions; $("#rl-trans input").onchange = (e) => { r.transitions = e.target.checked; keepReel(); };
-  $$("[data-big]").forEach((b) => { b.checked = !!r[b.dataset.big]; b.onchange = () => { r[b.dataset.big] = b.checked; keepReel(); paintReel(); }; });
+  $("#rl-fx input").checked = !!r.effects; $("#rl-fx input").onchange = (e) => { r.effects = e.target.checked; keepReel(); paintReel(); };
   wireMusic(); capWire();
   $$(".rl [data-step]").forEach((b) => (b.onclick = () => reelStep(+b.dataset.step)));
   $("#rl-back").onclick = () => reelStep(state.reelStep - 1, true); $("#rl-next").onclick = () => reelStep(state.reelStep + 1, true);
-  $("#rl-clear").onclick = () => setReel([], "Reel cleared.");
+  $("#rl-clear").onclick = () => setReel([], tr("Reel cleared."));
   $("#rl-save").onclick = saveReel;
   $("#rl-stop").onclick = () => invoke("cancel_export").catch(() => {});
   const el = $("#rl-lays"), now = reelLayout();
@@ -431,14 +468,13 @@ function paintReel(focus) {
   markPicks();
   const el = $("#rl-list"); if (!el) return;
   const r = getReel(), { items } = r, top = el.scrollTop, more = items.length > (el._n ?? items.length); el._n = items.length;
-  $("#rl-sum").textContent = items.length ? `${plural(items.length, "clip")}, ${clock(reelMs(r))}` : "No clips yet";
-  $("#rl-cl").hidden = !items.length; $("#rl-trans").hidden = items.length < 2;
-  const does = r.slow && r.zoom ? "slow motion and zoom" : r.slow ? "slow motion" : "zoom", bigs = items.map((i) => (r.slow || r.zoom ? bigOf(i) : null)), none = bigs.filter((t) => t == null).length;
-  $("#rl-big").hidden = !items.length;
-  $("#rl-big-n").textContent = !(r.slow || r.zoom) || !none ? "" : none === items.length ? "No elim was found in these clips, so they play as they are." : `${plural(none, "clip")} without an elim ${none === 1 ? "plays as it is" : "play as they are"}.`;
+  $("#rl-sum").textContent = items.length ? `${plural(items.length, "clip")}, ${clock(reelMs(r))}` : tr("No clips yet");
+  $("#rl-cl").hidden = !items.length;
+  const fx = $("#rl-fx input"); if (fx) fx.checked = !!r.effects;
+  const hasElim = items.map((i) => !!r.effects && elimsOf(i).length > 0);
   el.innerHTML = items.map((i, n) => `<div class="rl-row" role="listitem" tabindex="0" data-n="${n}" aria-label="${n + 1}, ${esc(i.name)}. Up and down arrows move it, Enter edits it, Delete takes it out" title="Click to edit, drag to move"><span class="rl-i">${n + 1}</span><span class="cc-v">${stillTag(i.still, i.stillMs)}</span>
-      <div class="rl-n"><b>${esc(i.name)}</b><small title="${esc(i.why)}">${clock(i.to - i.from)}, ${esc(i.why)}</small></div>${bigs[n] == null ? "" : `<button class="rl-b" aria-pressed="${!i.plain}" aria-label="${does} in ${esc(i.name)}" title="${i.plain ? `No ${does} in this clip. Click to turn it on` : `With ${does}. Click to turn it off for this clip`}">${ico("sparkles")}</button>`}<button class="rl-x" aria-label="Take ${esc(i.name)} out of the reel" title="Take out">${ico("x")}</button></div>`).join("")
-    || `<p class="rl-none">Click the clips you want and they line up here. Drag them to change the order, or click one to change where it starts and ends.</p>`;
+      <div class="rl-n"><b>${esc(i.name)}</b><small title="${esc(i.why)}">${clock(i.to - i.from)}, ${esc(i.why)}</small></div>${hasElim[n] ? `<button class="rl-b" aria-pressed="${!i.plain}" aria-label="Effects in ${esc(i.name)}" title="${i.plain ? "No effects in this clip. Click to turn them on" : "With effects. Click to turn them off for this clip"}">${ico("sparkles")}</button>` : ""}<button class="rl-x" aria-label="Take ${esc(i.name)} out of the reel" title="Take out">${ico("x")}</button></div>`).join("")
+    || `<p class="rl-none">${esc(tr("Click the clips you want and they line up here. Drag them to change the order, or click one to change where it starts and ends."))}</p>`;
   const moved = (from, to) => { const list = [...items]; list.splice(to, 0, ...list.splice(from, 1)); setReel(list); paintReel(to); };
   const plain = (n) => { setReel(items.map((i, k) => (k === n ? { ...i, plain: !i.plain } : i))); $(`[data-n="${n}"] .rl-b`, el)?.focus(); };
   const out = (n) => { setReel(items.filter((_, k) => k !== n), `${items[n].name} is out of the reel.`); };
@@ -492,10 +528,10 @@ function dragRow(el, row, n, moved, click) {
 // or are the files in the music folder; "Add a file" copies one there.
 const SONG_KINDS = ".mp3,.m4a,.aac,.wav,.flac,.ogg", SONG_TRY = 15;
 const reelMusic = (r) => { const m = r.music; return m && { path: m.path, from_ms: Math.round(m.from * 1000), balance: m.balance }; };
-const musicPicker = () => `<div class="rl-songs" id="rl-songs" role="group" aria-label="Songs"></div>
-      <div class="rl-f rl-on" id="rl-on" hidden><div class="rl-lh"><b id="rl-now"></b><button class="btn small" id="rl-hear">${ico("play")}Listen</button></div>
-      <div class="rl-mix"><label for="rl-at">Starts at</label><input type="range" id="rl-at" min="0" max="0" step="0.1"><output id="rl-at-t" for="rl-at"></output>
-        <label for="rl-bal">Game</label><input type="range" id="rl-bal" min="0" max="1" step="0.05" aria-label="Balance between game and music"><span>Music</span></div>
+const musicPicker = () => `<div class="rl-songs" id="rl-songs" role="group" aria-label="${esc(tr("Music"))}"></div>
+      <div class="rl-f rl-on" id="rl-on" hidden><div class="rl-lh"><b id="rl-now"></b><button class="btn small" id="rl-hear">${ico("play")}${esc(tr("Listen"))}</button></div>
+      <div class="rl-mix"><label for="rl-at">${esc(tr("Starts at"))}</label><input type="range" id="rl-at" min="0" max="0" step="0.1"><output id="rl-at-t" for="rl-at"></output>
+        <label for="rl-bal">${esc(tr("Game"))}</label><input type="range" id="rl-bal" min="0" max="1" step="0.05" aria-label="Balance between game and music"><span>${esc(tr("Music"))}</span></div>
       <p id="rl-mine" hidden>Pick music you're allowed to post. Other songs can get a video muted or blocked.</p></div>
       <input type="file" id="rl-file" accept="${SONG_KINDS}" hidden><audio id="rl-audio" preload="metadata"></audio><audio id="rl-try" preload="none"></audio>`;
 async function wireMusic() {
@@ -520,8 +556,8 @@ async function wireMusic() {
     const row = (s) => `<div class="sg"><button class="sg-play" data-try="${esc(s.path)}" data-name="${esc(s.name)}">${ico("play", "solid")}</button><button class="sg-pick" data-song="${esc(s.path)}" aria-pressed="${s.path === r.music?.path}">${esc(s.name)}</button></div>`;
     const part = (name, all) => (all.length ? `<h4>${name}</h4>${all.map(row).join("")}` : "");
     const moods = [...new Set(songs.map((s) => s.mood).filter(Boolean))], top = menu.scrollTop;
-    menu.innerHTML = `<div class="sg"><button class="sg-pick" data-song="" aria-pressed="${!r.music}">No music</button></div>${part("Your files", songs.filter((s) => !s.mood))}${moods.map((m) => part(esc(m), songs.filter((s) => s.mood === m))).join("")}
-      <div class="sg-do"><button class="btn small" id="sg-add">${ico("plus")}Add a file</button><button class="btn small" id="sg-dir">${ico("folder-open")}Open my music folder</button></div>`;
+    menu.innerHTML = `<div class="sg"><button class="sg-pick" data-song="" aria-pressed="${!r.music}">${esc(tr("No music"))}</button></div>${part(esc(tr("Your files")), songs.filter((s) => !s.mood))}${moods.map((m) => part(esc(m), songs.filter((s) => s.mood === m))).join("")}
+      <div class="sg-do"><button class="btn small" id="sg-add">${ico("plus")}${esc(tr("Add a file"))}</button><button class="btn small" id="sg-dir">${ico("folder-open")}${esc(tr("Open my music folder"))}</button></div>`;
     menu.scrollTop = top; playing();
     $$("[data-song]", menu).forEach((b) => (b.onclick = () => { if (b.dataset.song !== (r.music?.path || "")) choose(b.dataset.song); }));
     $$("[data-try]", menu).forEach((b) => (b.onclick = () => {
@@ -596,8 +632,8 @@ async function sendReel(r, look, title, [vw, vh]) {
     scenes.push(s.scene); pictures.push(...s.pictures);
   }
   const said = []; for (const i of on) said.push(r.captions ? await capScene(i, frames[huds.indexOf(hudOf(i.mode))], pictures) : []);
-  const big = { slow: !!r.slow, zoom: !!r.zoom }, bigMs = (i) => { const t = bigNow(r, i); return t == null ? null : Math.round(t); };
+  const effects = reelEffects(r), elims = (i) => (effects && !i.plain ? elimsOf(i).map(Math.round) : []);
   // One clip keeps its map and time in the name of the file.
-  if (on.length === 1) { const [i] = on; await invoke("render_clip", { id: i.id || null, path: i.path || null, fromMs: Math.round(i.from), toMs: Math.round(i.to), title, scene: scenes[0], pictures, music: reelMusic(r), bigMs: bigMs(on[0]), big, captions: said[0] }); return; }
-  await invoke("render_reel", { items: on.map((i, n) => ({ id: i.id || null, path: i.path || null, from_ms: Math.round(i.from), to_ms: Math.round(i.to), scene: huds.indexOf(hudOf(i.mode)), big_ms: bigMs(i), captions: said[n] })), title: title || "Reel", scenes, pictures, transitions: r.transitions, music: reelMusic(r), big });
+  if (on.length === 1) { const [i] = on; await invoke("render_clip", { id: i.id || null, path: i.path || null, fromMs: Math.round(i.from), toMs: Math.round(i.to), title, scene: scenes[0], pictures, music: reelMusic(r), effects, elimsMs: elims(i), plain: !!i.plain, captions: said[0] }); return; }
+  await invoke("render_reel", { items: on.map((i, n) => ({ id: i.id || null, path: i.path || null, from_ms: Math.round(i.from), to_ms: Math.round(i.to), scene: huds.indexOf(hudOf(i.mode)), elims_ms: elims(i), plain: !!i.plain, captions: said[n] })), title: title || "Reel", scenes, pictures, effects, music: reelMusic(r) });
 }

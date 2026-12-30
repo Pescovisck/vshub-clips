@@ -5,7 +5,7 @@
 
 const SIGNS = { result: "how it ended", scoreboard: "the scoreboard", clock: "the match clock" };
 const NO_MATCH = { short: "Three minutes or less", no_match: "No full match in it", pieces: "Clips put together" };
-const andList = (l) => (l.length > 1 ? `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}` : l[0] || "");
+const andList = (l) => (l.length > 1 ? `${l.slice(0, -1).join(", ")} ${tr("and")} ${l[l.length - 1]}` : l[0] || "");
 const IM_FIRST = 12;
 const imState = { all: {}, fix: null };
 
@@ -22,22 +22,22 @@ async function setLevel(level) {
 function timeLeft(ms) {
   if (ms == null) return "";
   const m = ms / 60e3, n = m < 10 ? Math.ceil(m) : m < 60 ? Math.round(m / 5) * 5 : Math.round(m / 10) * 10, h = Math.floor(n / 60);
-  return m < 1 ? "less than a minute left" : `about ${[h && `${h} h`, n % 60 && `${n % 60} min`].filter(Boolean).join(" ")} left`;
+  return m < 1 ? tr("less than a minute left") : tr("about {t} left", { t: [h && `${h} h`, n % 60 && `${n % 60} min`].filter(Boolean).join(" ") });
 }
 
-const videoDay = (ms) => new Date(ms).toLocaleDateString(undefined, { dateStyle: "medium" });
+const videoDay = (ms) => new Date(ms).toLocaleDateString(i18n.locale(), { dateStyle: "medium" });
 // A match from a video that says nothing about how you play: cut short, or it isn't known.
 const uncounted = (s) => !!s.video && !s.video.counts;
-const videoTag = (s) => (s.video ? `<span class="v-tag" title="${esc(s.video.name)}">${ico("video")}From a video</span>` : "");
+const videoTag = (s) => (s.video ? `<span class="v-tag" title="${esc(s.video.name)}">${ico("video")}${esc(tr("From a video"))}</span>` : "");
 
 // All, recorded by this app, or from videos: for Matches and Stats.
 const SOURCES = [["", "All matches"], ["app", "Recorded by VSHUB Clips"], ["video", "From your videos"]];
 const fromSource = (k) => (s) => !k || (k === "video") === !!s.video;
 const anyVideo = (list) => (list || []).some((s) => s.video);
-const sourceSelect = (id, on) => `<select id="${id}" aria-label="Where the matches are from">${SOURCES.map(([k, t]) => `<option value="${k}" ${k === on ? "selected" : ""}>${t}</option>`).join("")}</select>`;
+const sourceSelect = (id, on) => `<select id="${id}" aria-label="${esc(tr("Where the matches are from"))}">${SOURCES.map(([k, t]) => `<option value="${k}" ${k === on ? "selected" : ""}>${esc(tr(t))}</option>`).join("")}</select>`;
 
 // The one way in, the same on every page that has it.
-const importLink = (cls = "") => `<a class="btn ${cls}" href="#/import">${ico("folder-open")}Import videos</a>`;
+const importLink = (cls = "") => `<a class="btn ${cls}" href="#/import">${ico("folder-open")}${esc(tr("Import videos"))}</a>`;
 
 // Under the menu on every page while videos are read, and once more when all of
 // them are. The import page itself says it all, so it isn't there.
@@ -94,7 +94,7 @@ const imAsks = ({ f }) => (f.twin ? 0 : !f.summary.video.said.end && !f.summary.
 
 async function renderImport() {
   imState.fix = null; imState.all = {};
-  setPage(`<div class="page wide" id="import"><div class="clips-h"><div><h1>Import your videos</h1><p>Add a folder of THE FINALS videos from any recorder. The app tells full matches from clips and puts each where it belongs.</p></div></div><div id="old-status"></div><div id="im"></div></div>`);
+  setPage(`<div class="page wide" id="import"><div class="clips-h"><div><h1>${esc(tr("Import your videos"))}</h1><p>${esc(tr("Add a folder of THE FINALS videos from any recorder. The app tells full matches from clips and puts each where it belongs."))}</p></div></div><div id="old-status"></div><div id="im"></div></div>`);
   await loadOld();
   paintImport();
 }
@@ -112,11 +112,11 @@ function paintImport() {
   const clips = videos.filter((v) => v.bucket === "clip").sort((a, b) => b.at_ms - a.at_ms), ask = matches.filter(imAsks).length;
   const some = (k, list, row) => `<div class="im-l">${list.slice(0, imState.all[k] ? list.length : IM_FIRST).map(row).join("")}</div>${list.length > IM_FIRST && !imState.all[k] ? `<button class="btn" data-all="${k}">${ico("chevron-down")}Show all ${list.length}</button>` : ""}`;
   const bucket = (k, icon, name, n, where, link, body, none) => `<section class="im-b ${k}" aria-label="${name}"><header>${ico(icon)}<div><h2>${name}</h2><span>${where}</span></div><b data-tick="im-${k}">${n}</b></header>${n ? link : ""}${n ? body : `<p class="im-none">${none}</p>`}</section>`;
-  el.innerHTML = (on ? "" : `<section class="im-start"><h2>Bring what you already recorded</h2><p>Videos from Steam, NVIDIA, OBS, Medal or any other recorder will do, as long as the game's own display is visible. They stay where they are. This app never changes, moves or deletes them.</p><button class="btn primary" id="im-add">${ico("folder-open")}Pick a folder</button></section>`)
-    + (waiting.length ? `<section class="im-w" aria-label="Being sorted"><h2 class="sect">Being sorted</h2><div class="im-pile">${waiting.slice(0, 6).map((v) => `<div class="im-v ${busy.has(v.id) ? "on" : ""}" data-fk="v:${esc(v.id)}" data-v="${esc(v.id)}"><span class="im-s">${stillTag(v.path, Math.min(v.length_ms / 2, 30e3))}<i>${clock(v.length_ms)}</i></span><small title="${esc(v.name)}">${esc(v.name)}</small><span class="im-p"><i></i></span></div>`).join("")}${waiting.length > 6 ? `<div class="im-more">and ${waiting.length - 6} more</div>` : ""}</div></section>` : "")
+  el.innerHTML = (on ? "" : `<section class="im-start"><h2>${esc(tr("Bring what you already recorded"))}</h2><p>${esc(tr("Videos from Steam, NVIDIA, OBS, Medal or any other recorder will do, as long as the game's own display is visible. They stay where they are. This app never changes, moves or deletes them."))}</p><button class="btn primary" id="im-add">${ico("folder-open")}${esc(tr("Pick a folder"))}</button></section>`)
+    + (waiting.length ? `<section class="im-w" aria-label="${esc(tr("Being sorted"))}"><h2 class="sect">${esc(tr("Being sorted"))}</h2><div class="im-pile">${waiting.slice(0, 6).map((v) => `<div class="im-v ${busy.has(v.id) ? "on" : ""}" data-fk="v:${esc(v.id)}" data-v="${esc(v.id)}"><span class="im-s">${stillTag(v.path, Math.min(v.length_ms / 2, 30e3))}<i>${clock(v.length_ms)}</i></span><small title="${esc(v.name)}">${esc(v.name)}</small><span class="im-p"><i></i></span></div>`).join("")}${waiting.length > 6 ? `<div class="im-more">${esc(tr("and {n} more", { n: waiting.length - 6 }))}</div>` : ""}</div></section>` : "")
     + `<div class="im-two">
-      ${bucket("match", "swords", "Full matches", matches.length, "Go to your matches and stats", `<div class="im-h"><a class="btn small" href="#/matches" data-to="video">${ico("swords")}See them in Matches</a>${ask ? `<span class="im-ask">${ico("circle-question-mark")}${ask === 1 ? "One needs" : `${ask} need`} an answer from you</span>` : ""}</div>`, some("match", matches, matchRow), waiting.length ? "Matches show up here as they're found." : "Matches played from start to finish go here.")}
-      ${bucket("clip", "sparkles", "Clips", clips.length, "Go to your highlights", `<div class="im-h"><a class="btn small" href="#/highlights" data-to="old">${ico("sparkles")}See them in Highlights</a></div>`, some("clip", clips, clipRow), waiting.length ? "Clips show up here as they're found." : "Videos cut around a moment go here.")}</div>`;
+      ${bucket("match", "swords", tr("Full matches"), matches.length, tr("Go to your matches and stats"), `<div class="im-h"><a class="btn small" href="#/matches" data-to="video">${ico("swords")}${esc(tr("See them in Matches"))}</a>${ask ? `<span class="im-ask">${ico("circle-question-mark")}${esc(tr(ask === 1 ? "One needs an answer from you" : "{n} need an answer from you", { n: ask }))}</span>` : ""}</div>`, some("match", matches, matchRow), esc(tr(waiting.length ? "Matches show up here as they're found." : "Matches played from start to finish go here.")))}
+      ${bucket("clip", "sparkles", tr("Clips"), clips.length, tr("Go to your highlights"), `<div class="im-h"><a class="btn small" href="#/highlights" data-to="old">${ico("sparkles")}${esc(tr("See them in Highlights"))}</a></div>`, some("clip", clips, clipRow), esc(tr(waiting.length ? "Clips show up here as they're found." : "Videos cut around a moment go here.")))}</div>`;
   if (cap) Motion.flip(cap);
   loadStills(el); importProgress(); wireImport(el);
 }

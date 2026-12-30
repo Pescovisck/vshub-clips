@@ -6,12 +6,27 @@ one for fixes and small changes. Every build has its own number, also the ones
 only made for testing, so some numbers are skipped here: what was new in those
 is under the version that was published after them.
 
-## 0.25.1 (2026-12-27)
+## 0.26.0 (2026-12-30)
 
-- Captions for your friends on Discord too, each in their own color. Turn on Friends on Discord too, under
-  Captions in the reel or in Settings > Audio. New matches then also keep what Discord plays, by itself on your PC,
-  until the match's video goes. It's off unless you turn it on, and needs a download of about 43 MB. Tell your
-  friends that they're recorded.
+- One **Effects** switch in the reel instead of separate switches for transitions, slow motion and zoom. With it on,
+  transitions, slow motion and zoom are mixed across any elim in your clips, and the video ends on its last elim
+  with a fade to black. Turn it off for a single clip with the button on that clip.
+- Highlights now follow a strict 5–15 second window (trimming idle gaps out of slow team wipes, paybacks and long
+  streaks), and reels with **Effects** on automatically splice idle middle gaps between elims with transitions.
+- Captions for your friends on Discord too, each in their own color. Turn on Friends on Discord too in Settings >
+  Audio. New matches then also keep what Discord plays, by itself on your PC, until the match's video goes. It's off
+  unless you turn it on, and needs a download of about 43 MB. Tell your friends that they're recorded.
+- In the reel, captions are now one **Captions** switch with a link to Settings to add friends on Discord.
+- Interface languages: **English**, **Spanish** and **Portuguese (Brazil)** in Settings > App (English by
+  default). Keep THE FINALS in English so the app can read the screen.
+- Renamed the first tab from **Tonight** to **Session** and refined the top bar so navigation icons stay visible
+  (stacking cleanly above smaller labels in narrower windows) without overlapping the game status indicator.
+- **How did this match feel?** rating (1–5) on every match, plus the new **Community** page with opt-in anonymized
+  sharing preview, breakdowns by map, build, weapon and rank (with sample sizes), and one-click JSON/CSV open data
+  downloads.
+- Old recordings: small misreads of an opponent's name in the kill feed no longer create fake double elims.
+- Overhead test reports now record active quality, codec (H.264/AV1), voice/Discord settings and frame-time cost in
+  ms, with an **Open last report** button in Settings > Advanced.
 - When several people talk at once, everyone is heard on their own, and their captions show at the same time.
 - Check the words shows who says each line, and you can change it.
 - Captions are written faster when there's silence in a clip.

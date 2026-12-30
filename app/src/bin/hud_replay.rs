@@ -538,7 +538,7 @@ fn cmd_old(args: &[String]) -> Result<()> {
         let part = finals_core::export::Part { path: m.path.clone(), from_ms: m.moment.from_ms - v.at_ms, to_ms: Some(m.moment.to_ms - v.at_ms) };
         let scene: finals_core::scene::Scene = serde_json::from_str(r#"{"width":1920,"height":1080,"background":[13,13,13],"layers":[{"kind":"video","crop":{"x":0,"y":0,"w":1,"h":1},"place":{"x":0,"y":0,"w":1,"h":1}}]}"#)?;
         let out = finals_core::export::unique_path(&root, "best.mp4");
-        finals_core::render::render(&[(part, &scene)], &[], &[], &[], &[], None, &out, &mut |_| (), &|| false)?;
+        finals_core::render::render(&[(part, &scene)], &[], &[], &[], &[], None, 0, &out, &mut |_| (), &|| false)?;
         println!("best moment, from {}: {}", v.name, out.display());
     }
     Ok(())
@@ -1157,7 +1157,7 @@ fn draw(edit: &str, out: &str, clips: &[String], transitions: bool, accents: &[f
     let tick = finals_core::clip::TICKS_PER_MS;
     let captions: Vec<Vec<_>> = e.captions.iter().map(|c| c.iter().map(|c| finals_core::captions::Caption { from: c.from_ms * tick, to: c.to_ms * tick, index: c.index, place: c.place }).collect()).collect();
     let t = Instant::now();
-    finals_core::render::render(&shots, &joins, accents, &captions, &pictures, music, out.as_ref(), &mut |_| {}, &|| false)?;
+    finals_core::render::render(&shots, &joins, accents, &captions, &pictures, music, 0, out.as_ref(), &mut |_| {}, &|| false)?;
     println!("made in {:.1} s: {:?}", t.elapsed().as_secs_f32(), finals_core::health::check_file(out.as_ref()));
     Ok(())
 }
@@ -1510,7 +1510,7 @@ fn main() -> Result<()> {
             // --at=<ms>,<ms>...: the big moment of each clip, counted in its file, with --slow, --zoom or both.
             let on = |name: &str| args.iter().any(|a| a == name);
             let at = args.iter().find_map(|a| a.strip_prefix("--at=")).unwrap_or_default();
-            let accents = at.split(',').filter(|a| !a.is_empty()).map(|a| Ok(finals_core::accent::Accent { at: a.parse::<i64>()? * finals_core::clip::TICKS_PER_MS, slow: on("--slow"), zoom: on("--zoom") })).collect::<Result<Vec<_>>>()?;
+            let accents = at.split(',').filter(|a| !a.is_empty()).map(|a| Ok(finals_core::accent::Accent::one(a.parse::<i64>()? * finals_core::clip::TICKS_PER_MS, on("--slow"), on("--zoom")))).collect::<Result<Vec<_>>>()?;
             let args: Vec<String> = args.iter().filter(|a| !a.starts_with("--")).cloned().collect();
             let [_, _, edit, out, clips @ ..] = args.as_slice() else { anyhow::bail!("usage: reel <edit.json> <out.mp4> [--cuts] [--music=<file>,<from ms>,<balance>] <video.mp4> <from ms> <to ms> ...") };
             draw(edit, out, clips, !cuts, &accents, music.as_ref())
