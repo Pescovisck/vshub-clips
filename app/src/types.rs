@@ -147,6 +147,44 @@ impl ScoreRow {
     }
 }
 
+/// Objective flow events read from center-screen banners.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CashoutEventKind {
+    Started,
+    Stolen,
+    Completed,
+    Doubled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CashoutEvent {
+    pub t_ms: i64,
+    pub kind: CashoutEventKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+}
+
+/// One attacker's damage line from the death recap card ("<dmg> by <name>").
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DamageSource {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weapon: Option<String>,
+    pub damage: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+}
+
+/// Aggregated damage breakdown for one death screen.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeathRecap {
+    pub t_ms: i64,
+    pub total_damage: i32,
+    pub attackers: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<DamageSource>,
+}
+
 /// What the detector concluded from the screen.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -221,6 +259,20 @@ pub enum Signal {
     /// The post-match scoreboard tab: every player's final row (yours marked
     /// own), read cell by cell.
     FinalBoard { t: i64, rows: Vec<crate::lobby::RosterRow> },
+    /// Map variant ("Suspended Structures", "Moving Platforms") and weather ("Fog", "Sandstorm").
+    MapModifier { t: i64, variant: Option<String>, weather: Option<String> },
+    /// Cashout objective banner ("CASHOUT STARTED", "CASHOUT STOLEN", etc.).
+    Cashout { t: i64, kind: CashoutEventKind, team: Option<String> },
+    /// Active world event banner ("LOW GRAVITY", "METEOR SHOWERS", etc.).
+    WorldEvent { t: i64, name: String },
+    /// Weapon read directly from the player's HUD/loadout (eliminates 0-elim round bias).
+    EquippedWeapon { t: i64, weapon: String },
+    /// Full loadout observed on pre-match, respawn, or reserve loadout screens (EN/PT-BR/ES).
+    Loadout { t: i64, weapon: Option<String>, specialization: Option<String>, gadgets: Vec<String> },
+    /// Parsed damage lines from the death recap card.
+    DeathRecap { t: i64, total_damage: i32, attackers: u8, sources: Vec<DamageSource> },
+    /// Headshot marker detected on a `Kill` row sent earlier.
+    Headshot { t: i64, killer: String, victim: String },
 }
 
 impl Signal {
@@ -251,7 +303,14 @@ impl Signal {
             | Signal::PlayerRs { t, .. }
             | Signal::MenuRs { t, .. }
             | Signal::FinalStats { t, .. }
-            | Signal::FinalBoard { t, .. } => *t,
+            | Signal::FinalBoard { t, .. }
+            | Signal::MapModifier { t, .. }
+            | Signal::Cashout { t, .. }
+            | Signal::WorldEvent { t, .. }
+            | Signal::EquippedWeapon { t, .. }
+            | Signal::Loadout { t, .. }
+            | Signal::DeathRecap { t, .. }
+            | Signal::Headshot { t, .. } => *t,
         }
     }
 }

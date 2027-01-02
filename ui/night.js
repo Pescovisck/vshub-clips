@@ -43,7 +43,10 @@ function nightTick() {
 function nightPick(list, after) {
   const g = playSessions(list.filter((s) => !s.video && s.ended_ms != null && s.started_ms > after))[0];
   if (!g || Date.now() - g[0].ended_ms > NIGHT_FRESH) return null;
-  const best = bestOf(g, NIGHT_GOOD);
+  const fresh = typeof usedIn === "function"
+    ? g.map((s) => ({ ...s, moments: (s.moments || []).filter((m) => !usedIn(`${s.id}@${m.from_ms}`).length) }))
+    : g;
+  const best = bestOf(fresh, NIGHT_GOOD);
   return best.length < NIGHT_LEAST ? null : { from: g[g.length - 1].started_ms, to: g[0].started_ms, items: best.map(momentItem) };
 }
 // The layout the player's reels use if it's a vertical one, else one that is.
@@ -66,8 +69,12 @@ async function makeNight() {
   const pick = nightPick(state.sessions, nightDone()); if (!pick) return;
   // Its own reel: the one the player is putting together stays as it is.
   const mine = getReel(), layout = nightLayout(), size = await footageSize(pick.items);
-  let music = mine.music && { ...mine.music };
-  if (music) { const songs = await invoke("list_music").catch(() => []); if (!songs.some((s) => s.path === music.path)) music = null; }
+  let music = normMusic(mine.music);
+  if (music) {
+    const songs = await invoke("list_music").catch(() => []);
+    const keptSongs = music.songs.filter((entry) => songs.some((s) => s.path === entry.path));
+    music = keptSongs.length ? { ...music, songs: keptSongs } : null;
+  }
   const r = { title: NIGHT_NAME, layout: layout.id, effects: reelEffects(mine), music, items: pick.items };
   // Someone started playing, or saves a video of their own: later.
   if (state.exporting || state.status?.game_running) { night.due = true; return; }

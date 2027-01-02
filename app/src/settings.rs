@@ -158,6 +158,15 @@ pub struct Settings {
     /// Opt-in sharing of anonymized match summaries for community views (#22).
     #[serde(default)]
     pub share_data: bool,
+    /// Show the lightweight non-activating corner popup after each finished public match.
+    #[serde(default = "yes")]
+    pub post_match_popup: bool,
+    /// Place the post-match rating popup on a secondary monitor when available.
+    #[serde(default)]
+    pub popup_secondary_monitor: bool,
+    /// Optional user-resettable random UUID for within-player anonymized analytics.
+    #[serde(default)]
+    pub community_cohort_id: Option<String>,
     /// Interface language preference (`None` = English, or `en`, `es`, `pt-BR`).
     #[serde(default)]
     pub language: Option<String>,
@@ -253,6 +262,9 @@ impl Default for Settings {
             import_level: Default::default(),
             check_updates: true,
             share_data: false,
+            post_match_popup: true,
+            popup_secondary_monitor: false,
+            community_cohort_id: None,
             language: None,
         }
     }

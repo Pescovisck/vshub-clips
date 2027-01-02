@@ -949,7 +949,7 @@ fn empty_match(v: &Video) -> Match {
 }
 
 pub(crate) fn blank(from: i64, to: i64) -> Match {
-    Match { index: 1, label: String::new(), started_ms: from, ended_ms: Some(to), end_kind: None, end_text: None, events: Vec::new(), scoreboards: Vec::new(), stats: Default::default(), kills: Vec::new(), roster_reads: Vec::new(), chat: Vec::new(), own_wipes: Vec::new(), lobby: Default::default(), map: None }
+    Match { index: 1, label: String::new(), started_ms: from, ended_ms: Some(to), end_kind: None, end_text: None, events: Vec::new(), scoreboards: Vec::new(), stats: Default::default(), kills: Vec::new(), roster_reads: Vec::new(), chat: Vec::new(), own_wipes: Vec::new(), lobby: Default::default(), map: None, ..Default::default() }
 }
 
 fn in_report(v: &Video, s: &Session, store: &Store, is_match: bool) -> Found {

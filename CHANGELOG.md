@@ -6,6 +6,31 @@ one for fixes and small changes. Every build has its own number, also the ones
 only made for testing, so some numbers are skipped here: what was new in those
 is under the version that was published after them.
 
+## 0.27.0 (2027-01-01)
+
+- **Auto-montage presets & visual impacts:** Curated **Clean**, **Montage**, and **Hype** editing presets
+  coordinating effect mix, transition pacing, beat-sync reach, and GPU **Beat impact effects** (micro
+  screen-shake, RGB chromatic split, kill-flash/vignette pop, and punch zoom) timed to the actual
+  elimination frame without distorting HUD crops or overlays.
+- **Tempo-locked beat sync & Beat Marker Editor:** Kick-focused BPM estimator and dynamic-programming beat
+  tracker with 4/4 downbeat locking, **Beat Marker Editor** modal (interactive zoomed waveform, playback
+  transport/skip/speed, drag/nudge/preview markers, density selector, and permanent per-song persistence in
+  `<recordings>/music/beats.json`), compact mini-waveform preview in the Music step, **Reorder clips to fit
+  beats** (keeping the finale last), **Match song ending** (4-band spectral + beat-locked outro splice with
+  equal-power crossfade), and **multi-song playlists** with video coverage indicator.
+- **Highlights & Videos workflow:** Per-day/folder **Add all** / **Remove all**, flexible weapon-reel length
+  picker (`1–10 min` or `All clips`), persistent **Used** badges and **Hide used** filter, quiet-time
+  trimming for imported clips, streamlined toolbar with icon-only card actions, and custom VSHUB
+  confirmation dialogs.
+- **Community Analytics v2 & live backend:** Live `clips.vshub.io` backend with historic THE FINALS patch
+  notes, season and patch timeframe filters, team compositions, comp matchups, and loadout synergies;
+  redesigned Community dashboard with a sticky filter sidebar, visual weapon fairness/win-rate chart,
+  dynamic Embark leaderboard Ruby cutoffs, and Wilson 95% confidence intervals.
+- **Post-match feel popup, expanded OCR & reliability:** Non-intrusive post-match rating corner popup
+  (`WS_EX_NOACTIVATE`), expanded OCR telemetry (map variants/weather, cashout flow, world events, killfeed
+  headshots, console/PC flags, equipped weapons, death recap), explicit state-machine hardening for reliable
+  startup and capture, and full English, Spanish, and Portuguese (Brazil) localization.
+
 ## 0.26.0 (2026-12-30)
 
 - One **Effects** switch in the reel instead of separate switches for transitions, slow motion and zoom. With it on,

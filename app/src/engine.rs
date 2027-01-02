@@ -138,6 +138,92 @@ impl CaptureRun {
     }
 }
 
+enum CaptureSlot {
+    Idle { retry_at: Instant },
+    Active(CaptureRun),
+}
+
+enum GameState {
+    Absent,
+    Running { missing_checks: u32, capture: CaptureSlot },
+}
+
+impl GameState {
+    fn is_running(&self) -> bool {
+        matches!(self, Self::Running { .. })
+    }
+
+    fn is_capturing(&self) -> bool {
+        matches!(self, Self::Running { capture: CaptureSlot::Active(_), .. })
+    }
+
+    fn stop_capture(&mut self, retry_at: Instant) {
+        if let Self::Running { capture, .. } = self {
+            let old = std::mem::replace(capture, CaptureSlot::Idle { retry_at });
+            if let CaptureSlot::Active(r) = old {
+                r.stop();
+            }
+        }
+    }
+
+    fn set_retry_at(&mut self, retry_at: Instant) {
+        if let Self::Running { capture: CaptureSlot::Idle { retry_at: r }, .. } = self {
+            *r = retry_at;
+        }
+    }
+
+    fn take_for_exit(&mut self) -> Option<CaptureRun> {
+        match std::mem::replace(self, Self::Absent) {
+            Self::Running { capture: CaptureSlot::Active(r), .. } => Some(r),
+            _ => None,
+        }
+    }
+}
+
+enum PostWorker {
+    Idle,
+    Tidying { stop: Arc<AtomicBool> },
+    Rewatching { stop: Arc<AtomicBool> },
+}
+
+impl PostWorker {
+    fn is_idle(&self) -> bool {
+        matches!(self, Self::Idle)
+    }
+
+    fn is_tidying(&self) -> bool {
+        matches!(self, Self::Tidying { .. })
+    }
+
+    fn update_stop(&self, in_game: bool, game_running: bool) {
+        match self {
+            Self::Idle => {}
+            Self::Tidying { stop, .. } => stop.store(in_game, Ordering::Relaxed),
+            Self::Rewatching { stop, .. } => stop.store(in_game || game_running, Ordering::Relaxed),
+        }
+    }
+}
+
+/// Guarantees the engine's `post_worker` returns to `Idle` even if the worker
+/// thread panics before sending its outcome.
+struct PostFinishGuard(Option<(String, Sender<(String, PostOutcome)>)>);
+
+impl PostFinishGuard {
+    fn finish(mut self, out: PostOutcome) {
+        if let Some((id, tx)) = self.0.take() {
+            let _ = tx.send((id, out));
+        }
+    }
+}
+
+impl Drop for PostFinishGuard {
+    fn drop(&mut self) {
+        if let Some((id, tx)) = self.0.take() {
+            let _ = tx.send((id, PostOutcome::Unchanged));
+        }
+    }
+}
+
 static RECORDS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 /// Whether this run of the app records games. Finals Replay writes to the same
@@ -227,12 +313,8 @@ struct Engine {
     diag: Arc<Mutex<Option<Diagnostics>>>,
     diag_enabled: Arc<AtomicBool>,
     ocr_ok: Arc<AtomicBool>,
-    run: Option<CaptureRun>,
-    game_running: bool,
-    /// Process checks in a row that didn't find the game while it was running.
-    game_missing: u32,
+    game: GameState,
     last_game_check: Instant,
-    capture_retry_at: Instant,
     recent_saved: VecDeque<(String, i64)>,
     errors: VecDeque<String>,
     ocr_ms: f32,
@@ -246,10 +328,8 @@ struct Engine {
     /// Older reports to fill in from their footage, once the others are done
     /// and while THE FINALS is closed.
     rewatch_queue: VecDeque<String>,
-    /// The work going on now is one of those.
-    rewatching: bool,
-    post_busy: Arc<AtomicBool>,
-    post_stop: Arc<AtomicBool>,
+    /// Explicit state of the background post-match / rewatch worker.
+    post_worker: PostWorker,
     post_rx: Receiver<(String, PostOutcome)>,
     post_tx: Sender<(String, PostOutcome)>,
     last_post_check: Instant,
@@ -328,11 +408,8 @@ impl Engine {
             stills,
             diag_enabled,
             ocr_ok,
-            run: None,
-            game_running: false,
-            game_missing: 0,
+            game: GameState::Absent,
             last_game_check: Instant::now() - Duration::from_secs(10),
-            capture_retry_at: Instant::now(),
             recent_saved: VecDeque::new(),
             errors: VecDeque::new(),
             ocr_ms: 0.0,
@@ -345,9 +422,7 @@ impl Engine {
             frames_total: Arc::new(AtomicU64::new(0)),
             post_queue: VecDeque::new(),
             rewatch_queue: VecDeque::new(),
-            rewatching: false,
-            post_busy: Arc::new(AtomicBool::new(false)),
-            post_stop: Arc::new(AtomicBool::new(false)),
+            post_worker: PostWorker::Idle,
             post_rx,
             post_tx,
             last_post_check: Instant::now(),
@@ -441,7 +516,7 @@ impl Engine {
                     }
                     Command::Shutdown => {
                         self.finalize(FinalizeReason::GameClosed);
-                        if let Some(r) = self.run.take() {
+                        if let Some(r) = self.game.take_for_exit() {
                             r.stop();
                         }
                         self.wait_for_chunks(Duration::from_secs(5));
@@ -466,7 +541,7 @@ impl Engine {
             for a in self.manager.tick(now) {
                 self.handle_action(a);
             }
-            let want = self.game_running && self.manager.want_recording(now) && self.skipped_mode().is_none();
+            let want = self.game.is_running() && self.manager.want_recording(now) && self.skipped_mode().is_none();
             self.shared.want_record.store(want, Ordering::Relaxed);
             let hears = want && self.manager.session.is_some();
             self.ears.listen(hears && self.settings.listens());
@@ -502,14 +577,12 @@ impl Engine {
             c.chunk_seconds = s.chunk_seconds;
             if c.engine != s.capture_engine {
                 // A fresh choice gets a fresh chance after an earlier fallback.
-                self.shared.hw_disabled.store(false, Ordering::Relaxed);
-                self.shared.hw_checked.store(false, Ordering::Relaxed);
+                self.shared.hw_probe.reset();
                 crate::capture::forget_hw_bad();
             }
             c.engine = s.capture_engine;
             if c.av1 != s.av1 {
-                self.shared.av1_disabled.store(false, Ordering::Relaxed);
-                self.shared.av1_checked.store(false, Ordering::Relaxed);
+                self.shared.av1_probe.reset();
                 crate::capture::forget_av1_bad();
             }
             c.av1 = s.av1;
@@ -550,49 +623,63 @@ impl Engine {
         let pid = game::find_process(&self.settings.game_process);
         match pid {
             Some(_pid) => {
-                if self.game_missing > 0 {
-                    log::info!("game process found again after {} missed check(s)", self.game_missing);
-                    self.game_missing = 0;
-                }
-                if !self.game_running {
-                    self.game_running = true;
-                    (self.on_event)(EngineEvent::GameDetected);
-                    self.diag_new_folder();
-                }
-                let dead = self.run.as_ref().and_then(|r| r.control.as_ref()).map(|c| c.is_finished()).unwrap_or(false);
-                if dead {
-                    if let Some(r) = self.run.take() {
-                        r.stop();
+                match &mut self.game {
+                    GameState::Absent => {
+                        self.game = GameState::Running { missing_checks: 0, capture: CaptureSlot::Idle { retry_at: Instant::now() } };
+                        (self.on_event)(EngineEvent::GameDetected);
+                        self.diag_new_folder();
                     }
-                    self.capture_retry_at = Instant::now() + Duration::from_secs(3);
+                    GameState::Running { missing_checks, .. } => {
+                        if *missing_checks > 0 {
+                            log::info!("game process found again after {missing_checks} missed check(s)");
+                            *missing_checks = 0;
+                        }
+                    }
                 }
-                if self.run.is_none() && Instant::now() >= self.capture_retry_at {
+                let dead = matches!(
+                    &self.game,
+                    GameState::Running { capture: CaptureSlot::Active(r), .. }
+                        if r.control.as_ref().map(|c| c.is_finished()).unwrap_or(false)
+                );
+                if dead {
+                    self.game.stop_capture(Instant::now() + Duration::from_secs(3));
+                }
+                let ready_to_start = matches!(
+                    &self.game,
+                    GameState::Running { capture: CaptureSlot::Idle { retry_at }, .. } if Instant::now() >= *retry_at
+                );
+                if ready_to_start {
                     if let Some((_, hwnd)) = game::find_game_window(&self.settings.game_process) {
                         match self.start_capture(hwnd) {
-                            Ok(r) => self.run = Some(r),
+                            Ok(r) => {
+                                if let GameState::Running { capture, .. } = &mut self.game {
+                                    *capture = CaptureSlot::Active(r);
+                                }
+                            }
                             Err(e) => {
                                 self.err(format!("Capture failed to start: {e:#}"));
-                                self.capture_retry_at = Instant::now() + Duration::from_secs(5);
+                                self.game.set_retry_at(Instant::now() + Duration::from_secs(5));
                             }
                         }
                     }
                 }
             }
             None => {
-                if self.game_running {
-                    // One empty process list isn't proof the game closed: a
-                    // snapshot can fail or come back short. Ending the game on
-                    // it would split the report and pop the window up over
-                    // the game, so wait for a few misses in a row.
-                    self.game_missing += 1;
-                    if self.game_missing < GAME_GONE_AFTER_CHECKS {
-                        return;
+                let closed = match &mut self.game {
+                    GameState::Absent => false,
+                    GameState::Running { missing_checks, .. } => {
+                        // One empty process list isn't proof the game closed: a
+                        // snapshot can fail or come back short. Ending the game on
+                        // it would split the report and pop the window up over
+                        // the game, so wait for a few misses in a row.
+                        *missing_checks += 1;
+                        *missing_checks >= GAME_GONE_AFTER_CHECKS
                     }
-                    self.game_missing = 0;
+                };
+                if closed {
                     log::info!("game closed");
-                    self.game_running = false;
                     self.shared.want_record.store(false, Ordering::Relaxed);
-                    if let Some(r) = self.run.take() {
+                    if let Some(r) = self.game.take_for_exit() {
                         r.stop();
                     }
                     self.finalize(FinalizeReason::GameClosed);
@@ -628,7 +715,7 @@ impl Engine {
                 }
                 CaptureEvent::Error(m) => self.err(m),
                 CaptureEvent::Closed => {
-                    self.capture_retry_at = Instant::now() + Duration::from_secs(2);
+                    self.game.set_retry_at(Instant::now() + Duration::from_secs(2));
                 }
             }
         }
@@ -828,6 +915,7 @@ impl Engine {
     /// a game starting stops it, and it's picked up again afterwards.
     fn post_match_work(&mut self) {
         while let Ok((id, out)) = self.post_rx.try_recv() {
+            self.post_worker = PostWorker::Idle;
             match out {
                 PostOutcome::Updated => (self.on_event)(EngineEvent::SessionUpdated(id)),
                 PostOutcome::Unchanged => {}
@@ -842,21 +930,33 @@ impl Engine {
             }
         }
         let in_game = self.manager.session.is_some();
-        self.post_stop.store(in_game || (self.rewatching && self.game_running), Ordering::Relaxed);
-        if in_game || self.post_busy.load(Ordering::Relaxed) || self.last_post_check.elapsed() < Duration::from_secs(5) {
+        let game_running = self.game.is_running();
+        self.post_worker.update_stop(in_game, game_running);
+        if in_game || !self.post_worker.is_idle() || self.last_post_check.elapsed() < Duration::from_secs(5) {
             return;
         }
         self.last_post_check = Instant::now();
         // Not before the game's last chunk is attached and written.
         self.attach_recent_chunks();
         let waiting = self.post_queue.pop_front();
-        self.rewatching = waiting.is_none();
-        let Some(id) = waiting.or_else(|| if self.game_running { None } else { self.rewatch_queue.pop_front() }) else { return };
-        let rewatching = self.rewatching;
+        let (id, rewatching) = match waiting {
+            Some(id) => (id, false),
+            None if !game_running => match self.rewatch_queue.pop_front() {
+                Some(id) => (id, true),
+                None => return,
+            },
+            None => return,
+        };
         let root = self.store.root.clone();
-        let (busy, stop, tx) = (self.post_busy.clone(), self.post_stop.clone(), self.post_tx.clone());
-        busy.store(true, Ordering::Relaxed);
-        let _ = std::thread::Builder::new().name("post-match".into()).spawn(move || {
+        let stop = Arc::new(AtomicBool::new(false));
+        self.post_worker = if rewatching {
+            PostWorker::Rewatching { stop: stop.clone() }
+        } else {
+            PostWorker::Tidying { stop: stop.clone() }
+        };
+        let tx = self.post_tx.clone();
+        let spawned = std::thread::Builder::new().name("post-match".into()).spawn(move || {
+            let guard = PostFinishGuard(Some((id.clone(), tx)));
             unsafe {
                 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
                 let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
@@ -872,8 +972,7 @@ impl Engine {
                         PostOutcome::Unchanged
                     }
                 };
-                let _ = tx.send((id, out));
-                busy.store(false, Ordering::Relaxed);
+                guard.finish(out);
                 return;
             }
             let out = match Store::new(&root).map_err(anyhow::Error::from).and_then(|st| {
@@ -892,9 +991,11 @@ impl Engine {
                     PostOutcome::Retry
                 }
             };
-            let _ = tx.send((id, out));
-            busy.store(false, Ordering::Relaxed);
+            guard.finish(out);
         });
+        if spawned.is_err() {
+            self.post_worker = PostWorker::Idle;
+        }
     }
 
     /// Retry index entries and reports whose write failed earlier.
@@ -991,7 +1092,7 @@ impl Engine {
     /// at the end write the report.
     fn overhead_tick(&mut self, now: i64) {
         use crate::overhead::Now;
-        let in_menu = self.game_running && self.run.is_some() && self.manager.idle_in_menu(now);
+        let in_menu = self.game.is_capturing() && self.manager.idle_in_menu(now);
         let Some(t) = self.overhead.as_mut() else { return };
         let state = t.tick(now, in_menu);
         // Stage timeline for fpsmon: "epoch_ms,label", then "end".
@@ -1088,8 +1189,8 @@ impl Engine {
         let frames = self.shared.frames_encoded.load(Ordering::Relaxed);
         self.frames_total.store(frames, Ordering::Relaxed);
         let st = Status {
-            game_running: self.game_running,
-            capturing: self.run.is_some(),
+            game_running: self.game.is_running(),
+            capturing: self.game.is_capturing(),
             recording: self.shared.recording.load(Ordering::Relaxed),
             phase: self.manager.phase,
             live,
@@ -1115,8 +1216,8 @@ impl Engine {
             profile_warning: self.profile_warning.clone(),
             perf: self.shared.perf(),
             engine_setting: self.settings.capture_engine,
-            engine_fallback: self.settings.capture_engine == crate::settings::CaptureEngine::Hardware && self.shared.hw_disabled.load(Ordering::Relaxed),
-            tidying: !self.post_queue.is_empty() || (self.post_busy.load(Ordering::Relaxed) && !self.rewatching),
+            engine_fallback: self.settings.capture_engine == crate::settings::CaptureEngine::Hardware && self.shared.hw_probe.is_disabled(),
+            tidying: !self.post_queue.is_empty() || self.post_worker.is_tidying(),
         };
         *self.status_out.lock() = Some(st.clone());
         (self.on_event)(EngineEvent::Status(st));
@@ -1220,5 +1321,37 @@ mod claim_tests {
         let name = windows::core::w!("Local\\VshubClipsClaimTest");
         assert!(claim(name));
         assert!(!claim(name));
+    }
+
+    #[test]
+    fn game_state_and_post_worker_transitions_are_explicit() {
+        let mut g = GameState::Absent;
+        assert!(!g.is_running() && !g.is_capturing());
+        g = GameState::Running { missing_checks: 0, capture: CaptureSlot::Idle { retry_at: Instant::now() } };
+        assert!(g.is_running() && !g.is_capturing());
+        g.take_for_exit();
+        assert!(!g.is_running());
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let pw = PostWorker::Tidying { stop: stop.clone() };
+        assert!(pw.is_tidying() && !pw.is_idle());
+        pw.update_stop(false, true);
+        assert!(!stop.load(Ordering::Relaxed));
+        pw.update_stop(true, true);
+        assert!(stop.load(Ordering::Relaxed));
+
+        let stop2 = Arc::new(AtomicBool::new(false));
+        let rw = PostWorker::Rewatching { stop: stop2.clone() };
+        assert!(!rw.is_tidying() && !rw.is_idle());
+        rw.update_stop(false, true);
+        assert!(stop2.load(Ordering::Relaxed));
+
+        let (tx, rx) = unbounded();
+        {
+            let _guard = PostFinishGuard(Some(("panic-id".into(), tx)));
+        }
+        let (id, out) = rx.try_recv().unwrap();
+        assert_eq!(id, "panic-id");
+        assert!(matches!(out, PostOutcome::Unchanged));
     }
 }

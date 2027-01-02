@@ -93,9 +93,11 @@ const fullMatches = (videos) => videos.filter((v) => v.bucket === "match").flatM
 const imAsks = ({ f }) => (f.twin ? 0 : !f.summary.video.said.end && !f.summary.result ? 2 : !f.mode || !f.map ? 1 : 0);
 
 async function renderImport() {
+  const gen = nav.gen;
   imState.fix = null; imState.all = {};
   setPage(`<div class="page wide" id="import"><div class="clips-h"><div><h1>${esc(tr("Import your videos"))}</h1><p>${esc(tr("Add a folder of THE FINALS videos from any recorder. The app tells full matches from clips and puts each where it belongs."))}</p></div></div><div id="old-status"></div><div id="im"></div></div>`);
   await loadOld();
+  if (!nav.isCurrent(gen)) return;
   paintImport();
 }
 

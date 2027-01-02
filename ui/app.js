@@ -442,6 +442,49 @@ function savingPaint() {
   if (cb) { cb.innerHTML = CLIP_BTN(); cb.disabled = !!state.exporting; }
   reelSaving(); copyPaint();
 }
+function confirmModal({ title, message, confirmLabel = tr("Confirm"), cancelLabel = tr("Cancel"), danger = false }) {
+  let dlg = $("#app-confirm");
+  if (!dlg) {
+    dlg = document.createElement("dialog");
+    dlg.id = "app-confirm";
+    dlg.className = "clip-now app-confirm";
+    dlg.setAttribute("aria-modal", "true");
+    dlg.setAttribute("aria-labelledby", "ac-title");
+    document.body.appendChild(dlg);
+  }
+  const paras = String(message || "")
+    .split(/\n\n+/)
+    .filter(Boolean)
+    .map((p) => `<p>${esc(p)}</p>`)
+    .join("");
+  dlg.innerHTML = `<div class="app-confirm-in">
+    <h2 id="ac-title">${danger ? ico("triangle-alert") : ""}${esc(title || "")}</h2>
+    ${paras}
+    <div class="row app-confirm-acts">
+      <button type="button" class="btn" id="ac-cancel">${esc(cancelLabel)}</button>
+      <button type="button" class="btn ${danger ? "danger" : "primary"}" id="ac-ok">${esc(confirmLabel)}</button>
+    </div>
+  </div>`;
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ans) => {
+      if (settled) return;
+      settled = true;
+      dlg.removeEventListener("cancel", onCancel);
+      dlg.onclick = null;
+      if (dlg.open) dlg.close();
+      dlg.innerHTML = "";
+      resolve(ans);
+    };
+    const onCancel = (e) => { e.preventDefault(); finish(false); };
+    dlg.addEventListener("cancel", onCancel);
+    dlg.onclick = (e) => { if (e.target === dlg) finish(false); };
+    $("#ac-cancel", dlg).onclick = () => finish(false);
+    $("#ac-ok", dlg).onclick = () => finish(true);
+    dlg.showModal();
+    $("#ac-cancel", dlg).focus();
+  });
+}
 function toast(html, ms = 6000) {
   const t = $("#toast");
   t.innerHTML = html; t.hidden = false; t.classList.remove("out");
@@ -474,9 +517,25 @@ function renderPill() {
   $(".label", p).textContent = label;
 }
 
+// ------------------------------------------------------------- navigation state machine
+const nav = {
+  gen: 0,
+  cleanups: [],
+  begin() {
+    this.gen += 1;
+    for (const fn of this.cleanups.splice(0)) {
+      try { fn(); } catch {}
+    }
+    return this.gen;
+  },
+  isCurrent(g) { return g === this.gen; },
+  onLeave(fn) { this.cleanups.push(fn); },
+};
+
 // ------------------------------------------------------------- routing
 const ROUTES = [["#/settings", "settings"], ["#/ranked", "stats"], ["#/stats", "stats"], ["#/highlights", "highlights"], ["#/reel", "highlights"], ["#/layouts", "highlights"], ["#/videos", "videos"], ["#/community", "community"], ["#/matches", "matches"], ["#/import", "import"], ["#/game", "matches"]];
 function route() {
+  nav.begin();
   const h = location.hash || "#/";
   const at = ROUTES.find(([p]) => h.startsWith(p))?.[1] || "tonight";
   $$(".topbar [data-route]").forEach((a) => { const on = a.dataset.route === at; a.classList.toggle("active", on); if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
@@ -569,6 +628,7 @@ async function refreshLists() {
 }
 
 async function renderTonight() {
+  const gen = nav.gen;
   setPage(`<div class="page wide">
     <div id="dash-banner"></div>
     <div id="dash-live"></div>
@@ -583,6 +643,7 @@ async function renderTonight() {
   updateDashboardLive();
   if (state.sessions) paintTonight();
   await Promise.all([loadSessions(), loadRanked()]);
+  if (!nav.isCurrent(gen)) return;
   paintTonight();
 }
 
@@ -649,9 +710,11 @@ function rankCard(g, t, recap) {
 
 // ------------------------------------------------------------- matches
 async function renderMatches() {
+  const gen = nav.gen;
   setPage(`<div class="page wide"><div class="ma-top"><div><h1>${esc(tr("Every match you've played"))}</h1><p class="sub lead">${esc(tr("Grouped by session, newest first"))}</p></div><span id="ma-src"></span>${importLink()}</div><div id="matches"></div></div>`);
   if (state.sessions) paintMatches();
   await loadSessions();
+  if (!nav.isCurrent(gen)) return;
   paintMatches();
 }
 function paintMatches() {
@@ -695,7 +758,7 @@ function paintMatches() {
         try { state.old = await invoke("place_old_video", { id: video.id, to: "clip" }); toast(`Out of your matches and stats. Its highlights stay. <a class="btn small" href="#/import">Undo it in Import</a>`); } catch (err) { toast(esc(err)); }
         refreshLists(); return;
       }
-      if (!confirm("Delete this match's report and footage? This can't be undone.")) return;
+      if (!(await confirmModal({ title: tr("Delete match?"), message: tr("Delete this match's report and footage? This can't be undone."), confirmLabel: tr("Delete"), danger: true }))) return;
       try { await invoke("delete_session", { id: row.dataset.open }); } catch (err) { toast(esc(err)); }
       refreshLists();
     };
@@ -704,6 +767,7 @@ function paintMatches() {
 
 // ------------------------------------------------------------- highlights, community
 async function renderHighlights() {
+  const gen = nav.gen;
   const back = state.hlBack; state.hlBack = null;
   if (!back) state.reelStep = 0;
   setPage(`<div class="page wide hl" id="clips-page"><div class="hl-main"><div id="moments"></div></div>${reelPanel()}${clipBox}</div>`);
@@ -712,7 +776,8 @@ async function renderHighlights() {
   // Back from the layouts, the page is where it was left.
   $("#rl-edit").onclick = () => { state.hlBack = { top: document.querySelector("main").scrollTop, all: paintMoments.all }; };
   await loadSessions();
-  if (state.hlFrom && (!state.old || !back)) { state.oldNew = false; await loadOld(); }
+  if (!nav.isCurrent(gen)) return;
+  if (state.hlFrom && (!state.old || !back)) { state.oldNew = false; await loadOld(); if (!nav.isCurrent(gen)) return; }
   paintMoments(back?.all);
   if (back && $("#clips-page")) document.querySelector("main").scrollTop = back.top;
 }
@@ -723,18 +788,36 @@ function paintMoments(all = false) {
   if (state.hlFrom === "old") return paintOld(el, all);
   // Only the weapons these moments have, and only when there's a choice.
   const mine = (state.sessions || []).filter((s) => !s.video);
-  const arms = [...new Set(momentsOf(mine).flatMap((m) => m.weapons || []).filter(Boolean))].sort();
-  if (!arms.includes(state.arm)) state.arm = "";
-  const groups = playSessions(withWeapon(mine, state.arm)).filter((g) => momentsOf(g).length);
-  if (!groups.length) { el.innerHTML = `<div class="clips-h"><div><h1>${esc(tr("Highlights"))}</h1><p>${esc(tr("Your best moments show up here after a match: multiple elims, team wipes, paybacks and wins. With your microphone in the recording, also when you laugh or shout."))}</p></div>${importLink()}</div>${sourcePicker()}`; wireSource(el); return; }
+  const time = new Map();
+  for (const m of momentsOf(mine)) for (const w of new Set((m.weapons || []).filter(Boolean))) time.set(w, (time.get(w) || 0) + momentMs(m));
+  const arms = [...time].sort((a, b) => b[1] - a[1]);
+  if (!time.has(state.arm)) state.arm = "";
+  const baseMine = withWeapon(mine, state.arm);
+  const usedCount = momentsOf(baseMine).filter((m) => usedIn(momentItem(m).key).length > 0).length;
+  const filteredMine = filterUnused(baseMine);
+  const groups = playSessions(filteredMine).filter((g) => momentsOf(g).length);
+  const emptyHidden = !groups.length && state.hideUsed && usedCount > 0;
+  if (!groups.length && !emptyHidden) { el.innerHTML = `<div class="clips-h"><div><h1>${esc(tr("Highlights"))}</h1><p>${esc(tr("Your best moments show up here after a match: multiple elims, team wipes, paybacks and wins. With your microphone in the recording, also when you laugh or shout."))}</p></div>${importLink()}</div>${hlControlsRow(usedCount)}`; wireHlControls(el, all); return; }
   const shown = groups.slice(0, all ? groups.length : 2);
-  el.innerHTML = `<div class="clips-h"><div><h1>${esc(tr("Highlights"))}</h1><p>${esc(tr("Click the ones you want in your reel."))}</p></div>${arms.length > 1 ? `<select id="mo-arm" aria-label="${esc(tr("Weapon"))}"><option value="">${esc(tr("Every weapon"))}</option>${arms.map((w) => `<option ${w === state.arm ? "selected" : ""}>${esc(w)}</option>`).join("")}</select>` : ""}${importLink()}</div>${sourcePicker()}` + shown.map((g, i) => `<section class="night" data-g="${i}"><div class="night-h"><h2>${esc(sessionName(g).day)}</h2><span class="sub">${esc(plural(momentsOf(g).length, "moment"))}</span>${bestOf(g).length > 1 ? `<button class="btn small" data-best="${i}">${ico("sparkles")}${esc(tr("Pick the best {n}", { n: bestOf(g).length }))}</button>` : ""}</div><div class="clip-grid"></div></section>`).join("")
+  const armHtml = arms.length > 1 ? `<select id="mo-arm" aria-label="${esc(tr("Weapon"))}"><option value="">${esc(tr("Every weapon"))}</option>${arms.map(([w, ms]) => `<option value="${esc(w)}" ${w === state.arm ? "selected" : ""}>${esc(w)}, ${clock(ms)}</option>`).join("")}</select>` : "";
+  el.innerHTML = `<div class="clips-h"><div><h1>${esc(tr("Highlights"))}</h1><p>${esc(tr("Click the ones you want in your reel."))}</p></div>${importLink()}</div>${hlControlsRow(usedCount, armHtml)}`
+    + (state.arm && momentsOf(filteredMine).length ? weaponVideoBar(filteredMine, state.arm) : "")
+    + (emptyHidden ? `<div class="empty"><p>${esc(tr("All highlights here are already used in videos."))}</p><button type="button" class="btn small" id="mo-show-used">${esc(tr("Show used highlights"))}</button></div>` : "")
+    + shown.map((g, i) => {
+      const ms = momentsOf(g), keys = [...new Set(ms.map((m) => momentItem(m).key))], bestN = bestOf(g).length;
+      return `<section class="night" data-g="${i}"><div class="night-h"><h2>${esc(sessionName(g).day)}</h2><span class="sub">${esc(plural(ms.length, "moment"))}</span><div class="night-acts">${bestN > 1 && bestN < keys.length ? `<button class="btn small ghost" data-best="${i}">${ico("sparkles")}${esc(tr("Pick the best {n}", { n: bestN }))}</button>` : ""}${keys.length ? `<button type="button" class="btn small ghost" data-all="${i}" data-keys="${esc(keys.join("\n"))}">${ico("list-plus")}${esc(tr("Add all {n}", { n: keys.length }))}</button>` : ""}</div></div><div class="clip-grid"></div></section>`;
+    }).join("")
     + (groups.length > shown.length ? `<div class="row more"><button class="btn" id="mo-more">${ico("chevron-down")}${esc(tr("Show older moments"))}</button></div>` : "");
+  if (state.arm && momentsOf(filteredMine).length) wireWeaponVideoBar(el, filteredMine, state.arm, () => paintMoments(all));
   shown.forEach((g, i) => {
-    momentGrid($(`[data-g="${i}"] .clip-grid`, el), momentsOf(g).sort((a, b) => b.score - a.score));
+    const ms = momentsOf(g);
+    momentGrid($(`[data-g="${i}"] .clip-grid`, el), ms.sort((a, b) => b.score - a.score));
     const best = $(`[data-best="${i}"]`, el); if (best) best.onclick = () => openReelOf(g, tr("Best of {name}", { name: sessionName(g).day }));
+    const addAll = $(`[data-all="${i}"]`, el); if (addAll) addAll.onclick = () => addGroupToReel(ms, sessionName(g).day);
   });
-  wireSource(el);
+  markPicks();
+  wireHlControls(el, all);
+  if ($("#mo-show-used")) $("#mo-show-used").onclick = () => { state.hideUsed = false; paintMoments(all); };
   if ($("#mo-arm")) $("#mo-arm").onchange = (e) => { state.arm = e.target.value; paintMoments(all); $("#mo-arm")?.focus(); };
   if ($("#mo-more")) $("#mo-more").onclick = () => paintMoments(true);
 }
@@ -1135,7 +1218,14 @@ function makeClipTool(r, { origin, pct, items }) {
   async function save() {
     if (state.exporting) return;
     const c = r.clip, b = $("#ct-save");
-    state.exporting = { id: s.id, clip: true, p: 0, from: { id: s.id, to: Math.round(c.out) } }; b.disabled = true; b.innerHTML = CLIP_BTN();
+    const hit = (s.moments || []).filter((m) => m.to_ms > c.in + 1000 && m.from_ms < c.out - 1000);
+    const about = {
+      made: "clip",
+      maps: s.map ? [s.map] : [],
+      weapons: [...new Set(hit.flatMap((m) => m.weapons || []).filter(Boolean))],
+      used: hit.map((m) => `${s.id}@${m.from_ms}`),
+    };
+    state.exporting = { id: s.id, clip: true, p: 0, from: { id: s.id, to: Math.round(c.out) }, about }; b.disabled = true; b.innerHTML = CLIP_BTN();
     try { await invoke("export_clip", { id: s.id, fromMs: Math.round(c.in), toMs: Math.round(c.out), title: c.title }); }
     catch (e) { state.exporting = null; b.disabled = false; b.innerHTML = CLIP_BTN(); toast(esc(e)); }
   }
@@ -1165,14 +1255,16 @@ function makeClipTool(r, { origin, pct, items }) {
 }
 
 async function renderReport(id) {
-  const app = $("#app");
+  const gen = nav.gen;
   // "Loading" only if it's slow; otherwise the last page holds until the report is ready.
-  const slow = setTimeout(() => setPage(`<div class="page"><div class="empty">${esc(tr("Loading report…"))}</div></div>`), 400);
+  const slow = setTimeout(() => { if (nav.isCurrent(gen)) setPage(`<div class="page"><div class="empty">${esc(tr("Loading report…"))}</div></div>`); }, 400);
+  nav.onLeave(() => { clearTimeout(slow); document.onkeydown = null; });
   let view;
-  if (!state.mapArt) { try { state.mapArt = (await invoke("map_art")) || {}; } catch { state.mapArt = {}; } }
+  if (!state.mapArt) { try { state.mapArt = (await invoke("map_art")) || {}; } catch { state.mapArt = {}; } if (!nav.isCurrent(gen)) { clearTimeout(slow); return; } }
   try { view = blueVsRed(await invoke("get_session", { id })); }
-  catch (e) { clearTimeout(slow); setPage(`<div class="page"><div class="empty">Couldn't load this game: ${esc(e)}</div></div>`); return; }
+  catch (e) { clearTimeout(slow); if (nav.isCurrent(gen)) setPage(`<div class="page"><div class="empty">Couldn't load this game: ${esc(e)}</div></div>`); return; }
   clearTimeout(slow);
+  if (!nav.isCurrent(gen)) return;
   const prev = state.report && state.report.view.session.id === id ? state.report : null;
   state.report = { view, matchIdx: prev ? prev.matchIdx : (view.session.matches.length === 1 ? 0 : -1), filter: prev && prev.filter === "team" ? "team" : "key", tab: prev ? prev.tab : "replay", side: prev ? prev.side : "feed" };
   // From a highlight: the match opens with it picked. From the recap: it plays from there.
@@ -1486,7 +1578,9 @@ function drawReport(hint) {
     if (el.innerHTML !== html) el.innerHTML = html;
   });
   const feelLabels = [[1, "Rough"], [2, "Tough"], [3, "Okay"], [4, "Good"], [5, "Great"]];
-  const feelBar = !view.live ? `<div class="feel-bar" id="feel-bar" role="group" aria-label="${esc(tr("How did this match feel?"))}"><span>${esc(tr("How did this match feel?"))}</span><div class="feel-btns">${feelLabels.map(([n, l]) => `<button type="button" class="btn small" data-feel="${n}" aria-pressed="${s.feeling === n}">${n} · ${esc(tr(l))}</button>`).join("")}</div></div>` : "";
+  const feelTagsList = [["great_fights", "Great fights"], ["unbalanced_lobby", "Unbalanced lobby"], ["frustrating_weapon", "Frustrating weapon"], ["leaver", "Leaver"]];
+  const curTags = new Set(s.feeling_tags || []);
+  const feelBar = !view.live ? `<div class="feel-bar" id="feel-bar" role="group" aria-label="${esc(tr("How did this match feel?"))}"><span>${esc(tr("How did this match feel?"))}</span><div class="feel-btns">${feelLabels.map(([n, l]) => `<button type="button" class="btn small" data-feel="${n}" aria-pressed="${s.feeling === n}">${n} · ${esc(tr(l))}</button>`).join("")}</div><div class="feel-tags" id="feel-tags" ${s.feeling == null ? "hidden" : ""}>${feelTagsList.map(([k, l]) => `<button type="button" class="btn small ghost" data-feel-tag="${k}" aria-pressed="${curTags.has(k)}">${esc(tr(l))}</button>`).join("")}</div></div>` : "";
   $("#app").innerHTML = `<div class="page" style="max-width:1500px">
     <div class="report-head ${look?.rgb ? "styled" : ""} ${look?.img ? "has-art" : ""}" style="${mapVars(look)}">
       <a class="btn ghost" href="#/matches">${ico("arrow-left")}${esc(tr("Matches"))}</a>
@@ -1526,15 +1620,31 @@ function drawReport(hint) {
   };
   fitHead(); document.fonts.ready.then(fitHead);
   $$(".tab").forEach((b) => (b.onclick = () => { if (state.report.tab === b.dataset.tab) return; state.report.tab = b.dataset.tab; drawReport("tab"); }));
-  $$("#feel-bar button").forEach((b) => (b.onclick = async () => {
+  $$("#feel-bar button[data-feel]").forEach((b) => (b.onclick = async () => {
     const val = Number(b.dataset.feel), next = s.feeling === val ? null : val;
+    const tags = next == null ? [] : [...curTags];
     try {
-      const saved = await invoke("set_session_feeling", { id: s.id, feeling: next });
+      const saved = await invoke("set_session_feeling", { id: s.id, feeling: next, tags, source: "report" });
       s.feeling = saved;
+      s.feeling_tags = tags;
+      if (saved == null) curTags.clear();
       const sum = (state.sessions || []).find((x) => x.id === s.id);
       if (sum) sum.feeling = saved;
-      $$("#feel-bar button").forEach((x) => x.setAttribute("aria-pressed", String(Number(x.dataset.feel) === saved)));
+      $$("#feel-bar button[data-feel]").forEach((x) => x.setAttribute("aria-pressed", String(Number(x.dataset.feel) === saved)));
+      $$("#feel-tags button").forEach((x) => x.setAttribute("aria-pressed", String(curTags.has(x.dataset.feelTag))));
+      if ($("#feel-tags")) $("#feel-tags").hidden = saved == null;
       toast(esc(tr(saved == null ? "Match feel cleared" : "Match feel saved")));
+    } catch (e) { toast(esc(e?.message || e)); }
+  }));
+  $$("#feel-tags button[data-feel-tag]").forEach((b) => (b.onclick = async () => {
+    if (s.feeling == null) return;
+    const k = b.dataset.feelTag;
+    if (curTags.has(k)) curTags.delete(k); else curTags.add(k);
+    const tags = [...curTags];
+    try {
+      await invoke("set_session_feeling", { id: s.id, feeling: s.feeling, tags, source: "report" });
+      s.feeling_tags = tags;
+      b.setAttribute("aria-pressed", String(curTags.has(k)));
     } catch (e) { toast(esc(e?.message || e)); }
   }));
   if ($("#card-btn")) $("#card-btn").onclick = () => showCard(view.session);
@@ -2120,7 +2230,10 @@ function drawReplay(keep = null, hint = null) {
   $$(".chip[data-f]").forEach((c) => (c.onclick = () => { r.filter = c.dataset.f; $$(".chip[data-f]").forEach((x) => x.classList.toggle("active", x === c)); redraw(); }));
   $("#view-menu-btn").onclick = (ev) => { ev.stopPropagation(); $("#view-menu").hidden = !$("#view-menu").hidden; };
   $("#view-menu").onclick = (ev) => ev.stopPropagation();
-  document.addEventListener("click", () => { for (const id of ["#view-menu", "#speed-menu", "#add-menu"]) { const m = $(id); if (m) m.hidden = true; } });
+  if (!state.reportMenuWired) {
+    state.reportMenuWired = true;
+    document.addEventListener("click", () => { for (const id of ["#view-menu", "#speed-menu", "#add-menu"]) { const m = $(id); if (m) m.hidden = true; } });
+  }
   $("#pref-showall").onchange = (ev) => { viewPrefs.set("showAll", ev.target.checked); redraw(); };
 
   document.onkeydown = (e) => {
@@ -2235,7 +2348,9 @@ const gbLabel = (q, av1) => { const n = gbPerHour(q, av1); return `~${n < 10 ? +
 const SET_ICONS = { play: ico("play", "solid"), stop: ico("square", "solid"), chev: ico("chevron-right"), check: ico("check") };
 
 async function renderSettings() {
+  const gen = nav.gen;
   await ytRefresh();
+  if (!nav.isCurrent(gen)) return;
   const s = (state.settings = await invoke("get_settings"));
   const sw = (id, on, label) => `<label class="switch"><input type="checkbox" id="${id}" ${on ? "checked" : ""} aria-label="${esc(label)}"/></label>`;
   const row = (k, c, cls = "") => `<div class="srow ${cls}">${k}<div class="c">${c}</div></div>`;
@@ -2285,6 +2400,8 @@ async function renderSettings() {
     </div>`),
     sec("app", "app-window", tr("App"), `<div class="slist">
       ${row(key(tr("Interface language"), tr("Changes the app's interface. Keep THE FINALS in English so the app can read the screen."), "f-lang"), `<select id="f-lang" aria-label="${esc(tr("Interface language"))}"><option value="en" ${!s.language || s.language === "en" ? "selected" : ""}>English</option><option value="es" ${s.language === "es" ? "selected" : ""}>Español</option><option value="pt-BR" ${s.language === "pt-BR" ? "selected" : ""}>Português (Brasil)</option></select>`)}
+      ${row(key(tr("Post-match rating popup"), tr("Shows a small non-activating corner card when a public match ends so you can rate it right away.")), `<button class="btn small ghost" id="test-feel-popup">${ico("eye")}${esc(tr("Preview popup"))}</button>${sw("f-feel-popup", s.post_match_popup !== false, tr("Post-match rating popup"))}`)}
+      ${row(key(tr("Popup on secondary monitor"), tr("Show the post-match rating popup on your second screen when available.")), sw("f-feel-mon", !!s.popup_secondary_monitor, tr("Popup on secondary monitor")))}
       ${row(key(tr("Highlight color"), tr("Headers, buttons and what you pick. Saved clips keep their own colors.")), colourRow())}
       ${row(key(tr("Start with Windows"), tr("In the tray")), sw("f-startup", s.start_with_windows, tr("Start with Windows")))}
       ${row(key(tr("Close to tray"), tr("Keeps recording; reopens on your last game")), sw("f-tray", s.close_to_tray, tr("Close to tray")))}
@@ -2315,24 +2432,38 @@ async function renderSettings() {
   const flash = (html, err) => { savedTag.innerHTML = html; savedTag.classList.toggle("err", !!err); savedTag.classList.add("show"); clearTimeout(flash.t); if (!err) flash.t = setTimeout(() => savedTag.classList.remove("show"), 1600); };
   const collect = () => {
     const dev = $("#f-mic-dev"), lang = $("#f-lang")?.value || "en";
-    return { ...state.settings, player_name: $("#f-name").value.trim(), quality, import_level: $("#f-level").value, storage_cap_gb: Number($("#f-cap").value) || 40, clear_after_days: clearAfter, recordings_dir: $("#f-dir").value.trim(), record_audio: $("#f-audio").checked, av1: $("#f-av1").checked, record_mic: $("#f-mic").checked, mic_device: dev.value, mic_device_name: dev.value ? dev.selectedOptions[0]?.textContent || "" : "", mic_volume: Number($("#f-mic-vol").value), voice_highlights: $("#f-voice").checked, reel_of_night: $("#f-night").checked, diagnostics: $("#f-diag").checked, close_to_tray: $("#f-tray").checked, start_with_windows: $("#f-startup").checked, check_updates: $("#f-updates").checked, language: lang || null, top500: $("#f-top500").checked, lead_in_s: Math.max(0, Math.min(30, Number($("#f-lead").value) || 0)), game_process: $("#f-proc").value.trim() || "Discovery*.exe", chunk_seconds: Number($("#f-chunk").value) || 120, capture_engine: engine, record_filter: recordFilter, record_modes: $$("#f-modes input:checked").map((i) => i.value) };
+    return { ...state.settings, player_name: $("#f-name").value.trim(), quality, import_level: $("#f-level").value, storage_cap_gb: Number($("#f-cap").value) || 40, clear_after_days: clearAfter, recordings_dir: $("#f-dir").value.trim(), record_audio: $("#f-audio").checked, av1: $("#f-av1").checked, record_mic: $("#f-mic").checked, mic_device: dev.value, mic_device_name: dev.value ? dev.selectedOptions[0]?.textContent || "" : "", mic_volume: Number($("#f-mic-vol").value), voice_highlights: $("#f-voice").checked, reel_of_night: $("#f-night").checked, diagnostics: $("#f-diag").checked, close_to_tray: $("#f-tray").checked, start_with_windows: $("#f-startup").checked, check_updates: $("#f-updates").checked, post_match_popup: $("#f-feel-popup").checked, popup_secondary_monitor: $("#f-feel-mon").checked, language: lang || null, top500: $("#f-top500").checked, lead_in_s: Math.max(0, Math.min(30, Number($("#f-lead").value) || 0)), game_process: $("#f-proc").value.trim() || "Discovery*.exe", chunk_seconds: Number($("#f-chunk").value) || 120, capture_engine: engine, record_filter: recordFilter, record_modes: $$("#f-modes input:checked").map((i) => i.value) };
   };
-  // Saves run one at a time, the latest form winning.
-  let saving = null, again = false;
+  // Saves run through an explicit state machine: "idle" | "saving" | "dirty" | "disposed".
+  let saveState = "idle";
   const save = async () => {
-    if (saving) { again = true; return; }
-    saving = (async () => {
-      do {
-        again = false;
+    if (saveState === "disposed") return;
+    if (saveState === "saving" || saveState === "dirty") { saveState = "dirty"; return; }
+    saveState = "saving";
+    try {
+      while (saveState === "saving" || saveState === "dirty") {
+        if (!document.body.contains(page)) { saveState = "disposed"; return; }
+        saveState = "saving";
         try {
           state.settings = state.settingsCache = await invoke("save_settings", { settings: collect() });
-          flash(`${SET_ICONS.check}<span>Saved</span>`);
-        } catch (e) { flash(`<span>${esc(e)}</span>`, true); }
-      } while (again);
-    })();
-    await saving; saving = null;
+          if (saveState !== "disposed") flash(`${SET_ICONS.check}<span>Saved</span>`);
+        } catch (e) {
+          if (saveState !== "disposed") flash(`<span>${esc(e)}</span>`, true);
+        }
+        if (saveState === "saving") break;
+      }
+    } finally {
+      if (saveState !== "disposed") saveState = "idle";
+    }
   };
   const page = $(".sc");
+  nav.onLeave(() => {
+    saveState = "disposed";
+    micTest.stop();
+    clearInterval(state.overheadTimer);
+    clearTimeout(flash.t);
+  });
+  if ($("#test-feel-popup")) $("#test-feel-popup").onclick = () => invoke("test_feel_popup").catch((e) => toast(esc(e?.message || e)));
   $("#f-night").addEventListener("change", (e) => { if (e.target.checked) nightOn(); });
   $("#f-lang").addEventListener("change", async (e) => {
     e.stopPropagation();
@@ -2481,7 +2612,7 @@ async function renderSettings() {
       let room = null;
       try { room = await invoke("old_footage", { days }); } catch (err) { toast(esc(err)); }
       pick.disabled = false;
-      if (!room || (room.matches && !confirm(`This deletes the video of ${plural(room.matches, "match", "matches")} older than ${plural(days, "day")} (${gb(room.bytes)}) now, and of others as they get that old. It can't be undone.\n\nMatches you keep and saved clips stay.`))) { pick.value = String(clearAfter); return; }
+      if (!room || (room.matches && !(await confirmModal({ title: tr("Delete old footage?"), message: tr("This deletes the video of {matches} older than {days} ({size}) now, and of others as they get that old. It can't be undone.\n\nMatches you keep and saved clips stay.", { matches: plural(room.matches, "match", "matches"), days: plural(days, "day"), size: gb(room.bytes) }), confirmLabel: tr("Delete footage"), danger: true })))) { pick.value = String(clearAfter); return; }
     }
     clearAfter = days; save();
   };
@@ -2681,7 +2812,10 @@ async function boot() {
     state.exporting = done ? null : { ...state.exporting, id: ev.id, clip: ev.clip, p: ev.progress };
     savingPaint();
     if (ev.path && made?.from) clipSaved(ev.path, made.from);
-    if (ev.path && ev.clip) videoMade(ev.path, made?.about);
+    if (ev.path && ev.clip) {
+      videoMade(ev.path, made?.about);
+      if ($("#clips-page")) paintMoments.again?.();
+    }
     if (done && made?.night && nightEnd(ev, made)) { if (ev.path) loadClips(); }
     else if (ev.path) {
       toast(`${ev.clip && !made?.reel ? "Clip" : "Video"} saved. ${ev.clip ? `<a class="btn small primary" href="#/videos/${esc(encodeURIComponent(clipName(ev.path)))}">${ico("clapperboard")}See it in Videos</a> ` : ""}${ev.clip && state.yt ? `<button class="btn small" id="export-yt">${ico("upload")}Publish to YouTube</button>` : `<button class="btn small ${ev.clip ? "" : "primary"}" id="export-show">${ico("folder-open")}Show in folder</button>`}`, 15000);
@@ -2699,6 +2833,12 @@ async function boot() {
     const id = e.payload;
     toast(`Game report ready. <a class="btn small primary" href="#/game/${encodeURIComponent(id)}">View</a>`, 15000);
     refreshLists();
+  });
+  listen("community-updated", () => {
+    if (location.hash.startsWith("#/community") && typeof renderCommunity === "function") {
+      const cut = location.hash.split("/")[2] || "";
+      renderCommunity(cut);
+    }
   });
   // Old matches lost their video, as chosen in Settings.
   listen("footage-cleared", () => refreshLists());
@@ -2833,10 +2973,28 @@ var MockBackend = (() => {
           if (window.__mockView?.session?.id === args.id) window.__mockView.session.feeling = args.feeling;
           return args.feeling;
         }
+        case "community_patches":
+          return {
+            generated_at: new Date().toISOString(),
+            seasons: [12, 11, 10],
+            patches: [{ version: "12.7.0", season: 12, title: "Update 12.7.0", released_at: "2026-12-10T12:00:00Z", ended_at: "2026-12-17T12:00:00Z", url: "https://www.reachthefinals.com/patchnotes/12-70", is_hotfix: false, is_major: false, change_count: 1 }],
+            changes: [{ patch_version: "12.7.0", season: 12, released_at: "2026-12-10T12:00:00Z", entity_type: "weapon", entity_name: "LH1", build: "L", change_kind: "buff", summary: "Increased damage from 40 to 42", dev_note: null }],
+          };
         case "community_preview": {
-          const pub = summaries.filter((x) => !x.private && x.ended_ms != null);
+          const allPub = summaries.filter((x) => !x.private && x.ended_ms != null);
           const tiers = ["Bronze", "Silver", "Gold", "Platinum", "Diamond"];
           const bName = { L: "Light", M: "Medium", H: "Heavy" };
+          const rankOf = (s) => { const rs = s.ranked?.rs_after ?? s.ranked?.rs_before; return rs != null ? tiers[Math.min(4, Math.max(0, Math.floor(rs / 10000)))] : null; };
+          const available_modes = [...new Set(allPub.map((s) => s.mode).filter(Boolean))].sort();
+          const available_ranks = tiers.filter((t) => allPub.some((s) => rankOf(s) === t));
+          const f = args?.filter || {};
+          const pub = allPub.filter((s) => {
+            if (f.days && s.started_ms < Date.now() - f.days * 86400e3) return false;
+            if (f.mode && s.mode !== f.mode) return false;
+            if (f.build && s.company?.build !== f.build) return false;
+            if (f.rank_tier && rankOf(s) !== f.rank_tier) return false;
+            return true;
+          });
           const mkBucket = () => new Map();
           const addB = (mp, key, s) => {
             if (!key) return;
@@ -2852,6 +3010,7 @@ var MockBackend = (() => {
           const sortB = (mp) => [...mp.values()].sort((a, b) => b.matches - a.matches || a.key.localeCompare(b.key));
           const maps = mkBucket(), modes = mkBucket(), builds = mkBucket(), weapons = mkBucket(), ranks = mkBucket();
           const feeling_counts = [0, 0, 0, 0, 0];
+          const wBuilds = new Map();
           let total_wins = 0, total_decided = 0, total_elims = 0, total_deaths = 0, total_assists = 0, total_revives = 0, fSum = 0, fN = 0;
           pub.forEach((s, idx) => {
             if (s.feeling == null) s.feeling = [4, 5, 3, 2, 4, 5, 4, 3][idx % 8];
@@ -2865,36 +3024,49 @@ var MockBackend = (() => {
             addB(maps, s.map, s);
             addB(modes, s.mode, s);
             addB(builds, bName[s.company?.build], s);
-            Object.keys(s.company?.weapons || {}).forEach((w) => addB(weapons, w, s));
-            const rs = s.ranked?.rs_after ?? s.ranked?.rs_before;
-            if (rs != null) addB(ranks, tiers[Math.min(4, Math.max(0, Math.floor(rs / 10000)))], s);
+            Object.keys(s.company?.weapons || {}).forEach((w) => {
+              addB(weapons, w, s);
+              if (s.company?.build && !wBuilds.has(w)) wBuilds.set(w, s.company.build);
+            });
+            const rk = rankOf(s);
+            if (rk) addB(ranks, rk, s);
+          });
+          const wRows = sortB(weapons);
+          const weapon_meta = wRows.map((w, i) => {
+            const af = w.feeling_n ? w.feeling_sum / w.feeling_n : 3.0;
+            const epm = w.elims / Math.max(1, w.matches);
+            const unfair = Math.max(12, Math.min(92, Math.round(((5 - af) / 4) * 55 + Math.min(1, epm / 12) * 35 + ((i % 3) * 6))));
+            const p = w.decided ? w.wins / w.decided : 0;
+            return {
+              weapon_id: w.key,
+              build: wBuilds.get(w.key) || ["L", "M", "H"][i % 3],
+              matches: w.matches,
+              decided: w.decided,
+              wins: w.wins,
+              wr_lo: Math.max(0, p - 0.12),
+              wr_hi: Math.min(1, p + 0.12),
+              pick_share: w.matches / Math.max(1, pub.length),
+              elims_per_match: epm,
+              deaths_to_weapon: Math.max(1, Math.round(w.deaths * 0.4)),
+              frustrated_reports: i % 3 === 0 ? 2 : 0,
+              avg_enemy_feeling: af,
+              unfairness_score: unfair,
+              unfairness_has_feel: w.feeling_n > 0,
+            };
           });
           const s0 = pub[0];
-          const sample = s0 ? {
-            schema: 1,
-            app_version: "0.26.0-dev",
-            match_hash: "9f86d081884c7d659a2feaa0c55ad015",
-            date: new Date(s0.started_ms).toISOString().slice(0, 10),
-            mode: s0.mode,
-            map: s0.map,
-            tournament: !!s0.tournament,
-            result: s0.result,
-            rounds: s0.matches,
-            duration_s: Math.max(0, Math.round((s0.ended_ms - s0.started_ms) / 1000)),
-            rank_tier: "Platinum",
-            build: bName[s0.company?.build] || null,
-            weapons: Object.keys(s0.company?.weapons || {}),
-            elims: s0.totals.elims,
-            deaths: s0.totals.deaths,
-            assists: s0.totals.assists,
-            revives: s0.totals.revives,
-            combat: s0.totals.combat,
-            support: s0.totals.support,
-            objective: s0.totals.objective,
-            feeling: s0.feeling || null,
-          } : null;
+          const sample = s0 ? { schema_version: 2, app_version: "0.27.0-dev", mode: s0.mode, result: s0.result, feeling: s0.feeling || null } : null;
           return {
-            endpoint_ready: false,
+            endpoint_ready: true,
+            live: false,
+            live_ready: false,
+            live_baseline: { ready: false, min_contributors: 25, min_matches: 500, contributors: 1, matches: pub.length },
+            active_scope: f.scope === "self" ? "self" : "lobbies",
+            cohort_set: false,
+            available_modes,
+            available_ranks,
+            available_seasons: [12, 11, 10],
+            available_patches: [{ version: "12.9.0", season: 12, title: "Update 12.9.0", released_at: "2026-12-24T12:00:00Z", ended_at: null, url: "https://www.reachthefinals.com/patchnotes/12-90", is_hotfix: false, is_major: false, change_count: 5 }],
             count: pub.length,
             sample,
             rollup: {
@@ -2911,8 +3083,43 @@ var MockBackend = (() => {
               maps: sortB(maps),
               modes: sortB(modes),
               builds: sortB(builds),
-              weapons: sortB(weapons),
+              weapons: wRows,
               ranks: sortB(ranks),
+              weapon_meta,
+              team_comps: [
+                { comp: "HLM", team_size: 3, rounds: 18, decided: 18, wins: 7, avg_cash: 22000, avg_wipes: 0.9 },
+                { comp: "HMM", team_size: 3, rounds: 12, decided: 12, wins: 5, avg_cash: 20500, avg_wipes: 0.8 },
+              ],
+              comp_matchups: [
+                { team_size: 3, comp: "HLM", vs_comp: "HLL", matches: 9, wins: 6, wr: 0.67 },
+              ],
+              loadout_synergies: [
+                { anchor: "AKM", build: "M", partner_kind: "gadget", partner: "Defibrillator", matches: 14, decided: 14, wins: 8, wr_lift: 0.08 },
+                { anchor: "AKM", build: "M", partner_kind: "specialization", partner: "Healing Beam", matches: 11, decided: 11, wins: 6, wr_lift: 0.05 },
+                { anchor: "AKM", build: "M", partner_kind: "teammate_weapon", partner: "Flamethrower", matches: 6, decided: 6, wins: 4, wr_lift: 0.11 },
+              ],
+              patch_impacts: [],
+              specialist_vs_flex: wRows.slice(0, 6).map((w, i) => ({
+                weapon_id: w.key,
+                specialist_matches: Math.max(2, w.matches),
+                specialist_wins: Math.min(Math.max(2, w.matches), w.wins + (i % 2)),
+                flex_matches: Math.max(2, Math.round(w.matches * 0.6)),
+                flex_wins: Math.max(0, Math.round(w.wins * 0.5)),
+              })),
+              opportunity_cost: wRows.slice(0, 6).map((w, i) => ({
+                weapon_id: w.key,
+                teammate_rounds: Math.max(2, w.matches * 2),
+                avg_mate_deaths: 3.4 + (i % 4) * 0.9,
+                avg_team_wipes: 0.8 + (i % 3) * 0.4,
+                avg_lost_fights: 1.5,
+              })),
+              matchups: [
+                { weapon_id: "AKM", killer_build: "M", victim_build: "L", kills: 18, headshot_kills: 6, quick_revived: 2 },
+                { weapon_id: "LH1", killer_build: "L", victim_build: "M", kills: 14, headshot_kills: 7, quick_revived: 1 },
+                { weapon_id: "SA1216", killer_build: "H", victim_build: "M", kills: 12, headshot_kills: 1, quick_revived: 3 },
+                { weapon_id: "FCAR", killer_build: "M", victim_build: "H", kills: 10, headshot_kills: 4, quick_revived: 1 },
+                { weapon_id: "Flamethrower", killer_build: "H", victim_build: "L", kills: 9, headshot_kills: 0, quick_revived: 0 },
+              ],
             },
           };
         }

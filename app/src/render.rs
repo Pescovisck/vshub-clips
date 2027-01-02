@@ -70,16 +70,22 @@ pub type Shot<'a> = (Part, &'a Scene);
 /// `progress` gets 0..1; `cancel` stops early. A file that isn't finished is removed.
 #[allow(clippy::too_many_arguments)]
 pub fn render(shots: &[Shot], joins: &[usize], accents: &[Accent], captions: &[Vec<Caption>], pictures: &[Image], music: Option<&Track>, fade_out_ms: i64, out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
-    render_as(shots, joins, accents, captions, pictures, music, None, fade_out_ms, out, progress, cancel)
+    render_as(shots, joins, accents, captions, pictures, music, None, fade_out_ms, crate::accent::Style::Montage, out, progress, cancel)
+}
+
+/// Same as `render`, using the selected editing `style` for transition choices and pacing.
+#[allow(clippy::too_many_arguments)]
+pub fn render_with_style(shots: &[Shot], joins: &[usize], accents: &[Accent], captions: &[Vec<Caption>], pictures: &[Image], music: Option<&Track>, fade_out_ms: i64, style: crate::accent::Style, out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
+    render_as(shots, joins, accents, captions, pictures, music, None, fade_out_ms, style, out, progress, cancel)
 }
 
 /// The `shots`, one after the other, in a file that is kept small.
 pub fn render_small(shots: &[Shot], squeeze: &Squeeze, out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
-    render_as(shots, &[], &[], &[], &[], None, Some(squeeze), 0, out, progress, cancel)
+    render_as(shots, &[], &[], &[], &[], None, Some(squeeze), 0, crate::accent::Style::Montage, out, progress, cancel)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_as(shots: &[Shot], joins: &[usize], accents: &[Accent], captions: &[Vec<Caption>], pictures: &[Image], music: Option<&Track>, squeeze: Option<&Squeeze>, fade_out_ms: i64, out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
+fn render_as(shots: &[Shot], joins: &[usize], accents: &[Accent], captions: &[Vec<Caption>], pictures: &[Image], music: Option<&Track>, squeeze: Option<&Squeeze>, fade_out_ms: i64, style: crate::accent::Style, out: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
     crate::health::mf_start()?;
     let Some((_, first)) = shots.first() else { bail!("no footage to export") };
     for (_, scene) in shots {
@@ -95,7 +101,7 @@ fn render_as(shots: &[Shot], joins: &[usize], accents: &[Accent], captions: &[Ve
     let mut res = Err(anyhow!("not started"));
     for hardware in [true, false] {
         let started = Instant::now();
-        res = make(hardware, shots, joins, accents, captions, pictures, music, squeeze, fade_out_ms, &tmp, progress, cancel);
+        res = make_with_style(hardware, shots, joins, accents, captions, pictures, music, squeeze, fade_out_ms, style, &tmp, progress, cancel);
         // Some graphics cards write footage that plays as solid green.
         if hardware && res.is_ok() {
             res = crate::health::check_picture(&tmp).map_err(|e| anyhow!("the picture is broken: {e}"));
@@ -146,7 +152,7 @@ pub fn picture(bytes: &[u8]) -> Result<Image> {
 // ------------------------------------------------------------- the card
 
 const SHADER: &str = r#"
-cbuffer C : register(b0) { float4 place; float4 crop; float opacity; float solid; float2 unused; };
+cbuffer C : register(b0) { float4 place; float4 crop; float opacity; float solid; float2 unused; float4 impact; };
 Texture2D tex : register(t0);
 SamplerState smp : register(s0);
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
@@ -159,8 +165,28 @@ V vs(uint id : SV_VertexID) {
     return o;
 }
 float4 ps(V i) : SV_Target {
-    float4 c = tex.Sample(smp, i.uv);
-    c.a = max(c.a, solid);
+    float2 lo = crop.xy;
+    float2 hi = crop.xy + crop.zw;
+    float2 uv = clamp(i.uv + impact.xy, lo, hi);
+    float4 c;
+    if (solid > 0.5 && impact.z > 1e-5) {
+        float2 s = float2(impact.z, 0);
+        float r = tex.Sample(smp, clamp(uv + s, lo, hi)).r;
+        float g = tex.Sample(smp, uv).g;
+        float b = tex.Sample(smp, clamp(uv - s, lo, hi)).b;
+        c = float4(r, g, b, 1);
+    } else {
+        c = tex.Sample(smp, uv);
+        c.a = max(c.a, solid);
+    }
+    if (solid > 0.5 && impact.w > 1e-5) {
+        float2 half_sz = max(crop.zw * 0.5, float2(1e-4, 1e-4));
+        float2 d = (i.uv - (crop.xy + half_sz)) / half_sz;
+        float r2 = dot(d, d);
+        float flash = impact.w * 0.28 * saturate(1.0 - r2 * 0.45);
+        float vig = 1.0 - impact.w * 0.32 * smoothstep(0.55, 1.85, r2);
+        c.rgb = saturate(c.rgb * vig + (1.0 - c.rgb) * flash);
+    }
     return c * opacity;
 }
 
@@ -266,6 +292,8 @@ struct Consts {
     /// 1: the texture's alpha means nothing (video).
     solid: f32,
     unused: [f32; 2],
+    /// [shake_x, shake_y, rgb_split, flash_vignette]
+    impact: [f32; 4],
 }
 type Rect4 = [f32; 4];
 
@@ -317,6 +345,7 @@ struct Card {
     /// middle of the recording is.
     mixed: f32,
     closer: f32,
+    impact: [f32; 4],
     black: Texture,
     pictures: Vec<Texture>,
 }
@@ -414,7 +443,7 @@ impl Card {
                 ctx.UpdateSubresource(&tex, 0, None, px.as_ptr() as _, 4, 0);
                 Texture { tex, view: view.context("no view")?, w: 1, h: 1, format: DXGI_FORMAT_B8G8R8A8_UNORM }
             };
-            let mut card = Self { device, ctx, manager, consts, layer_ps: ps, join_ps, join_consts, sides: Vec::new(), target, target_view, frames: [None, None], mixed: 0.0, closer: 1.0, black, pictures: Vec::new() };
+            let mut card = Self { device, ctx, manager, consts, layer_ps: ps, join_ps, join_consts, sides: Vec::new(), target, target_view, frames: [None, None], mixed: 0.0, closer: 1.0, impact: [0.0; 4], black, pictures: Vec::new() };
             for p in pictures {
                 if p.bgra.len() < p.width as usize * p.height as usize * 4 || p.width == 0 || p.height == 0 {
                     bail!("a picture is damaged");
@@ -527,7 +556,7 @@ impl Card {
             let (w, h) = (area.w * scene.width as f32, area.h * scene.height as f32);
             let c = JoinConsts { kind: join.kind as u32 as f32, p: p.clamp(0.0, 1.0), way: join.way, aspect: w / h, area: rect4(area), edge: [1.0 / w, 1.0 / h], unused: [0.0; 2] };
             self.ctx.UpdateSubresource(&self.join_consts, 0, None, &c as *const JoinConsts as _, 0, 0);
-            let whole = Consts { place: rect4(&Rect::FULL), crop: rect4(&Rect::FULL), opacity: 1.0, solid: 1.0, unused: [0.0; 2] };
+            let whole = Consts { place: rect4(&Rect::FULL), crop: rect4(&Rect::FULL), opacity: 1.0, solid: 1.0, unused: [0.0; 2], impact: [0.0; 4] };
             self.ctx.UpdateSubresource(&self.consts, 0, None, &whole as *const Consts as _, 0, 0);
             self.ctx.OMSetRenderTargets(Some(&[Some(self.target_view.clone())]), None);
             self.ctx.PSSetShader(self.join_ps.as_ref(), None);
@@ -543,7 +572,7 @@ impl Card {
     unsafe fn say(&self, all: &[Caption], t: i64) {
         for c in captions::at(all, t) {
             unsafe {
-                self.piece(&self.pictures[c.index], &Rect::FULL, &c.place, 1.0, 0.0);
+                self.piece(&self.pictures[c.index], &Rect::FULL, &c.place, 1.0, 0.0, [0.0; 4]);
                 self.ctx.PSSetShaderResources(0, Some(&[None]));
             }
         }
@@ -556,7 +585,7 @@ impl Card {
             return;
         }
         unsafe {
-            self.piece(&self.black, &Rect::FULL, &Rect::FULL, a, 0.0);
+            self.piece(&self.black, &Rect::FULL, &Rect::FULL, a, 0.0, [0.0; 4]);
             self.ctx.PSSetShaderResources(0, Some(&[None]));
         }
     }
@@ -570,9 +599,9 @@ impl Card {
         }
     }
 
-    unsafe fn piece(&self, t: &Texture, crop: &Rect, place: &Rect, opacity: f32, solid: f32) {
+    unsafe fn piece(&self, t: &Texture, crop: &Rect, place: &Rect, opacity: f32, solid: f32, impact: [f32; 4]) {
         unsafe {
-            let c = Consts { place: rect4(place), crop: rect4(crop), opacity, solid, unused: [0.0; 2] };
+            let c = Consts { place: rect4(place), crop: rect4(crop), opacity, solid, unused: [0.0; 2], impact };
             self.ctx.UpdateSubresource(&self.consts, 0, None, &c as *const Consts as _, 0, 0);
             self.ctx.PSSetShaderResources(0, Some(&[Some(t.view.clone())]));
             self.ctx.Draw(4, 0);
@@ -585,13 +614,15 @@ impl Card {
                 match l {
                     Layer::Video { crop, place } => {
                         let Some(f) = &self.frames[0] else { continue };
+                        let main_view = crop.x < 0.5 && crop.x + crop.w > 0.5 && crop.y < 0.5 && crop.y + crop.h > 0.5;
+                        let imp = if main_view { self.impact } else { [0.0; 4] };
                         let crop = nearer(crop, self.closer);
-                        self.piece(f, &crop, place, 1.0, 1.0);
+                        self.piece(f, &crop, place, 1.0, 1.0, imp);
                         if let Some(f) = self.frames[1].as_ref().filter(|_| self.mixed > 0.0) {
-                            self.piece(f, &crop, place, self.mixed, 1.0);
+                            self.piece(f, &crop, place, self.mixed, 1.0, imp);
                         }
                     }
-                    Layer::Picture { index, place, opacity } => self.piece(&self.pictures[*index], &Rect::FULL, place, *opacity, 0.0),
+                    Layer::Picture { index, place, opacity } => self.piece(&self.pictures[*index], &Rect::FULL, place, *opacity, 0.0, [0.0; 4]),
                 }
             }
             // The frame texture is written to next.
@@ -870,10 +901,10 @@ pub fn check_music(path: &Path) -> Result<()> {
 }
 
 /// A song from the frame `from`, up to `frames` of it. Without silence at its
-/// ends, unless it's one that is exact already.
-unsafe fn song(path: &Path, from: i64, frames: i64, cancel: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+/// ends, unless it's one that is exact already. Returns `(pcm, trimmed_start_ms)`.
+unsafe fn song_with_trim(path: &Path, from: i64, frames: i64, cancel: &dyn Fn() -> bool) -> Result<(Vec<u8>, i64)> {
     if crate::music::is_ogg(path) {
-        return crate::music::ogg(path, from as usize, frames as usize, cancel);
+        return Ok((crate::music::ogg(path, from as usize, frames as usize, cancel)?, 0));
     }
     unsafe {
         let mut s = Sound::open(path, sound_time(from))?;
@@ -886,9 +917,122 @@ unsafe fn song(path: &Path, from: i64, frames: i64, cancel: &dyn Fn() -> bool) -
             pcm.extend(s.take(n)?);
             left -= n;
         }
-        crate::music::trim(&mut pcm, s.r.is_none());
-        Ok(pcm)
+        let trimmed = crate::music::trim_count(&mut pcm, s.r.is_none());
+        let trimmed_ms = (trimmed as i64 * 1000) / SOUND_RATE;
+        Ok((pcm, trimmed_ms))
     }
+}
+
+/// A song from the frame `from`, up to `frames` of it. Without silence at its
+/// ends, unless it's one that is exact already.
+unsafe fn song(path: &Path, from: i64, frames: i64, cancel: &dyn Fn() -> bool) -> Result<Vec<u8>> {
+    unsafe { song_with_trim(path, from, frames, cancel).map(|(pcm, _)| pcm) }
+}
+
+/// Un-trimmed waveform and auto-detected beat hits aligned 1:1 with browser `<audio>`.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SongAnalysis {
+    pub dur_ms: i64,
+    pub peaks: Vec<u8>,
+    pub auto_hits_ms: Vec<i64>,
+    pub bpm: Option<f32>,
+    pub all_beats_ms: Vec<i64>,
+    pub downbeat_phase: usize,
+}
+
+/// Decodes `path` from frame 0 without trimming silence so the UI waveform
+/// and auto-detected beat timestamps match browser playback exactly.
+pub fn analyze_song(path: &Path, bins: usize) -> Result<SongAnalysis> {
+    crate::health::mf_start()?;
+    let max_frames = SOUND_RATE * 900; // 15 min cap
+    let pcm = if crate::music::is_ogg(path) {
+        crate::music::ogg(path, 0, max_frames as usize, &|| false)?
+    } else {
+        unsafe {
+            let mut s = Sound::open(path, 0)?;
+            let (mut out, mut left) = (Vec::new(), max_frames);
+            while left > 0 && s.r.is_some() {
+                let n = left.min(SOUND_RATE);
+                out.extend(s.take(n)?);
+                left -= n;
+            }
+            out
+        }
+    };
+    let dur_ms = (pcm.len() / SOUND_BLOCK) as i64 * 1000 / SOUND_RATE;
+    let peaks = crate::music::waveform_peaks(&pcm, bins.clamp(64, 1024));
+    let grid = crate::music::detect_beats(&pcm);
+    let auto_hits_ms = if grid.bpm.is_some() && !grid.beats_ms.is_empty() {
+        crate::music::select_beats(&grid, 2_500)
+    } else {
+        crate::music::detect_hits(&pcm, 2_500)
+    };
+    Ok(SongAnalysis {
+        dur_ms,
+        peaks,
+        auto_hits_ms,
+        bpm: grid.bpm.map(|b| (b * 10.0).round() / 10.0),
+        all_beats_ms: grid.beats_ms,
+        downbeat_phase: grid.downbeat_phase,
+    })
+}
+
+/// Returns music hit timestamps (in ms on the reel's timeline) from custom
+/// `hits_ms` on each entry or automatic low/full-band peak detection.
+pub fn track_hits(track: &Track, approx_ms: i64) -> Result<Vec<i64>> {
+    crate::health::mf_start()?;
+    let entries = track.entries();
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let crossfade_ms = (crate::music::CROSSFADE * 1000 / SOUND_RATE as usize) as i64;
+    let target_ms = approx_ms + 15_000;
+    let mut hits = Vec::new();
+    let mut offset_ms = 0i64;
+    let mut pass = 0usize;
+    let max_frames = SOUND_RATE * 900; // 15 min cap per song
+
+    while offset_ms < target_ms {
+        let before = offset_ms;
+        for entry in &entries {
+            if offset_ms >= target_ms {
+                break;
+            }
+            let from_ms = if pass == 0 { entry.from_ms.max(0) } else { 0 };
+            let from_frames = sound_frames(from_ms * TICKS_PER_MS);
+            let (s_pcm, trimmed_start_ms) = unsafe { song_with_trim(&entry.path, from_frames, max_frames, &|| false) }.context("the music can't be played")?;
+            let dur_ms = (s_pcm.len() / SOUND_BLOCK) as i64 * 1000 / SOUND_RATE;
+            if dur_ms <= 0 {
+                continue;
+            }
+            if !entry.hits_ms.is_empty() {
+                for &h in &entry.hits_ms {
+                    let adj = h - from_ms - trimmed_start_ms;
+                    if adj >= 0 && adj < dur_ms {
+                        hits.push(offset_ms + adj);
+                    }
+                }
+            } else {
+                for h in crate::music::detect_hits(&s_pcm, 2_500) {
+                    hits.push(offset_ms + h);
+                }
+            }
+            let advance = if entries.len() > 1 {
+                (dur_ms - crossfade_ms).max(1)
+            } else {
+                let seam_ms = if crate::music::is_ogg(&entry.path) { 1 } else { 10 };
+                (dur_ms - seam_ms).max(1)
+            };
+            offset_ms += advance;
+        }
+        if offset_ms == before {
+            break;
+        }
+        pass += 1;
+    }
+    hits.sort_unstable();
+    hits.dedup();
+    Ok(hits)
 }
 
 /// The music for a video of `total` ticks made of these stretches, as loud as
@@ -896,15 +1040,67 @@ unsafe fn song(path: &Path, from: i64, frames: i64, cancel: &dyn Fn() -> bool) -
 unsafe fn mix(track: &Track, shots: &[Shot], stretches: &[Stretch], total: i64, cancel: &dyn Fn() -> bool) -> Result<Mix> {
     unsafe {
         let frames = sound_frames(total);
-        let from = sound_frames(track.from_ms.max(0) * TICKS_PER_MS);
-        let seam = if crate::music::is_ogg(&track.path) { crate::music::SEAM_LOOP } else { crate::music::SEAM };
-        // A little more than needed: silence at the start is cut off.
-        let mut pcm = song(&track.path, from, frames + SOUND_RATE * 5, cancel).context("the music can't be played")?;
-        if pcm.len() < frames as usize * SOUND_BLOCK {
-            let again = song(&track.path, 0, frames + SOUND_RATE * 5, cancel)?;
-            crate::music::lengthen(&mut pcm, &again, frames as usize, seam);
+        let need_bytes = frames as usize * SOUND_BLOCK;
+        let max_song_frames = SOUND_RATE * 900;
+        let mut pcm = Vec::new();
+        let mut natural_end = false;
+        if track.extra.is_empty() {
+            let from = sound_frames(track.from_ms.max(0) * TICKS_PER_MS);
+            let seam = if crate::music::is_ogg(&track.path) { crate::music::SEAM_LOOP } else { crate::music::SEAM };
+            let want_end = track.match_end && !crate::music::is_ogg(&track.path);
+            let ask = if want_end { max_song_frames.max(frames + SOUND_RATE * 5) } else { frames + SOUND_RATE * 5 };
+            pcm = song(&track.path, from, ask, cancel).context("the music can't be played")?;
+            if want_end && pcm.len() > need_bytes {
+                natural_end = crate::music::fit_ending(&mut pcm, frames as usize);
+            }
+            if !natural_end {
+                if pcm.len() < need_bytes {
+                    let again = song(&track.path, 0, ask, cancel)?;
+                    if want_end && !again.is_empty() {
+                        while pcm.len() < need_bytes {
+                            crate::music::join_songs(&mut pcm, &again, seam);
+                        }
+                        natural_end = crate::music::fit_ending(&mut pcm, frames as usize);
+                    } else {
+                        crate::music::lengthen(&mut pcm, &again, frames as usize, seam);
+                    }
+                }
+                crate::music::lengthen(&mut pcm, &[], frames as usize, seam);
+            }
+        } else {
+            let entries = track.entries();
+            let mut pass = 0usize;
+            while pcm.len() < need_bytes {
+                let before = pcm.len();
+                for entry in &entries {
+                    if pcm.len() >= need_bytes {
+                        break;
+                    }
+                    let from = if pass == 0 { sound_frames(entry.from_ms.max(0) * TICKS_PER_MS) } else { 0 };
+                    let remaining_frames = ((need_bytes - pcm.len()) / SOUND_BLOCK) as i64;
+                    let want_end = track.match_end && !crate::music::is_ogg(&entry.path);
+                    let ask = if want_end { max_song_frames.max(remaining_frames + SOUND_RATE * 5) } else { remaining_frames + SOUND_RATE * 5 };
+                    let mut s_pcm = song(&entry.path, from, ask, cancel).context("the music can't be played")?;
+                    if s_pcm.is_empty() {
+                        continue;
+                    }
+                    let overlap = if pcm.is_empty() { 0 } else { crate::music::CROSSFADE };
+                    let rem_target = (frames as usize).saturating_sub(pcm.len() / SOUND_BLOCK) + overlap;
+                    if want_end && s_pcm.len() > rem_target * SOUND_BLOCK {
+                        if crate::music::fit_ending(&mut s_pcm, rem_target) {
+                            natural_end = true;
+                        }
+                    }
+                    crate::music::level_to(&mut s_pcm, -14.0);
+                    crate::music::join_songs(&mut pcm, &s_pcm, crate::music::CROSSFADE);
+                }
+                if pcm.len() == before {
+                    break;
+                }
+                pass += 1;
+            }
+            pcm.truncate(need_bytes);
         }
-        crate::music::lengthen(&mut pcm, &[], frames as usize, seam);
         if pcm.is_empty() {
             bail!("there's nothing to hear in the music");
         }
@@ -924,8 +1120,8 @@ unsafe fn mix(track: &Track, shots: &[Shot], stretches: &[Stretch], total: i64, 
         }
         let (game, music) = (game.get(), music.get());
         let gains = crate::music::gains(track.balance, game, music);
-        log::info!("music: game {game:?} LUFS, song {music:?} LUFS, played at {gains:?}");
-        Ok(Mix::new(pcm, frames as usize, gains))
+        log::info!("music: game {game:?} LUFS, song {music:?} LUFS, played at {gains:?}, natural_end {natural_end}");
+        Ok(Mix::with_ending(pcm, frames as usize, gains, natural_end))
     }
 }
 
@@ -1314,8 +1510,14 @@ fn moving_area(a: &Scene, b: &Scene, steady: usize) -> Rect {
     if x1 - x0 > 0.05 && y1 - y0 > 0.05 { Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } } else { Rect::FULL }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn make(hardware: bool, shots: &[Shot], joins: &[usize], accents: &[Accent], captions: &[Vec<Caption>], pictures: &[Image], music: Option<&Track>, squeeze: Option<&Squeeze>, fade_out_ms: i64, tmp: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
+    make_with_style(hardware, shots, joins, accents, captions, pictures, music, squeeze, fade_out_ms, crate::accent::Style::Montage, tmp, progress, cancel)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_with_style(hardware: bool, shots: &[Shot], joins: &[usize], accents: &[Accent], captions: &[Vec<Caption>], pictures: &[Image], music: Option<&Track>, squeeze: Option<&Squeeze>, fade_out_ms: i64, style: crate::accent::Style, tmp: &Path, progress: &mut dyn FnMut(f32), cancel: &dyn Fn() -> bool) -> Result<()> {
     let mut ends = Vec::new();
     let mut stretches = Vec::new();
     for (p, _) in shots {
@@ -1324,7 +1526,7 @@ fn make(hardware: bool, shots: &[Shot], joins: &[usize], accents: &[Accent], cap
         stretches.push(Stretch { from: p.from_ms.max(0) * TICKS_PER_MS, to: to * TICKS_PER_MS });
         ends.push(file.unwrap_or(to) * TICKS_PER_MS);
     }
-    let joins = crate::transition::plan(&mut stretches, &ends, joins, TICKS_PER_MS);
+    let joins = crate::transition::plan_with(&mut stretches, &ends, joins, TICKS_PER_MS, style);
     let accent = |i: usize| accents.get(i).cloned().unwrap_or_default();
     let said = |i: usize| captions.get(i).map_or(&[][..], |c| c);
     let total = (stretches.iter().enumerate().map(|(i, s)| accent(i).length(s.from, s.to)).sum::<i64>() - joins.iter().flatten().map(|j| j.len).sum::<i64>()).max(1);
@@ -1398,20 +1600,26 @@ fn make(hardware: bool, shots: &[Shot], joins: &[usize], accents: &[Accent], cap
                     // A transition loads frames of the next clip in between.
                     card.load(0, &s, &now.video.size)?;
                     card.mixed = if after.is_some() { ((t - whole.0) as f32 / whole.1 as f32).clamp(0.0, 1.0) } else { 0.0 };
-                    card.closer = now.accent.closer(now.footage_at(t + dur / 2));
+                    let ft = now.footage_at(t + dur / 2);
+                    let imp = now.accent.impact_at(ft);
+                    card.closer = now.accent.closer(ft) * imp.punch_zoom;
+                    card.impact = [imp.shake_x, imp.shake_y, imp.split, imp.flash];
                     let ahead = (t + SOUND_AHEAD).min(end);
                     if let Some((_, start, _)) = join.filter(|(_, start, _)| coming.is_none() && ahead.max(t + dur) >= *start) {
                         coming = Some(Playing::open(&shots[i + 1], stretches[i + 1], accent(i + 1), start, &card)?);
                     }
                     // Whose caption shows, and when in its footage.
-                    let mut says = (said(i), now.footage_at(t + dur / 2));
+                    let mut says = (said(i), ft);
                     match (&join, &mut coming) {
                         (Some((j, start, steady)), Some(next)) if t >= *start => {
                             card.draw_side(0, now.scene, *steady)?;
                             if let Some(s) = next.frame_at(t + dur / 2)? {
                                 card.load(0, &s, &next.video.size)?;
                                 card.mixed = 0.0;
-                                card.closer = next.accent.closer(next.footage_at(t + dur / 2));
+                                let nft = next.footage_at(t + dur / 2);
+                                let nimp = next.accent.impact_at(nft);
+                                card.closer = next.accent.closer(nft) * nimp.punch_zoom;
+                                card.impact = [nimp.shake_x, nimp.shake_y, nimp.split, nimp.flash];
                                 card.draw_side(1, next.scene, *steady)?;
                                 arrived = true;
                             }
@@ -1849,8 +2057,8 @@ mod tests {
         let out = temp("multi-hit");
         let accent = Accent {
             hits: vec![
-                crate::accent::Hit { at: 1_500 * TICKS_PER_MS, slow: false, zoom: true, stay: false },
-                crate::accent::Hit { at: 3_500 * TICKS_PER_MS, slow: true, zoom: false, stay: false },
+                crate::accent::Hit { at: 1_500 * TICKS_PER_MS, slow: false, zoom: true, stay: false, impact: 0 },
+                crate::accent::Hit { at: 3_500 * TICKS_PER_MS, slow: true, zoom: false, stay: false, impact: 0 },
             ],
         };
         let want_ms = accent.length(0, 5_000 * TICKS_PER_MS) / TICKS_PER_MS;
@@ -1870,7 +2078,7 @@ mod tests {
         let scene = Scene::plain(320, 180);
         let out = temp("finale");
         let accent = Accent {
-            hits: vec![crate::accent::Hit { at: 2_500 * TICKS_PER_MS, slow: true, zoom: true, stay: true }],
+            hits: vec![crate::accent::Hit { at: 2_500 * TICKS_PER_MS, slow: true, zoom: true, stay: true, impact: 0 }],
         };
         let total_ms = accent.length(0, 3_400 * TICKS_PER_MS) / TICKS_PER_MS;
         make(false, &[(part(1, 0, Some(3_400)), &scene)], &[], &[accent], &[], &[], None, None, 1_000, &out, &mut |_| {}, &|| false).unwrap();
@@ -1930,7 +2138,7 @@ mod tests {
         let shots = [(part(1, 0, Some(4_000)), &scene), (part(2, 1_000, Some(5_000)), &scene)];
         let make_it = |name: &str, balance: f32| {
             let out = temp(name);
-            let track = Track { path: file.clone(), from_ms: 500, balance };
+            let track = Track { path: file.clone(), from_ms: 500, balance, extra: Vec::new(), hits_ms: Vec::new(), match_end: false, sync_beats: false, reorder_clips: false };
             make(false, &shots, &[1], &[], &[], &[], Some(&track), None, 0, &out, &mut |_| {}, &|| false).unwrap();
             out
         };
@@ -1952,5 +2160,22 @@ mod tests {
         for f in [file, out, without, bad] {
             let _ = std::fs::remove_file(f);
         }
+    }
+
+    #[test]
+    fn impact_hit_renders_cleanly_in_software() {
+        crate::health::mf_start().unwrap();
+        let scene = Scene::plain(320, 180);
+        let out = temp("impact");
+        let accent = Accent {
+            hits: vec![crate::accent::Hit { at: 2_000 * TICKS_PER_MS, slow: false, zoom: false, stay: false, impact: 100 }],
+        };
+        make_with_style(false, &[(part(1, 0, Some(3_000)), &scene)], &[], &[accent], &[], &[], None, None, 0, crate::accent::Style::Hype, &out, &mut |_| {}, &|| false).unwrap();
+        let h = crate::health::check_file(&out);
+        assert!(h.ok(), "{h:?}");
+        let kill_ms = 2_000 - crate::accent::ELIM_LAG_MS;
+        let off = difference(&frame(&out, kill_ms), (0, 0), &frame(&media(1), kill_ms), (0, 0), (320, 180));
+        assert!(off > 8.0, "expected visible impact frame delta at kill_ms={kill_ms}, got {off:.2}");
+        let _ = std::fs::remove_file(&out);
     }
 }
