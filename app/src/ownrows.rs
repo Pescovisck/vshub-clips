@@ -409,7 +409,7 @@ mod tests {
             t_ms,
             region: "killfeed".into(),
             lines: rows.iter().map(|r| OcrLine::from_words(vec![word("Lanternfish", r.0, r.1, 0.06, BLUE), word(r.2, 0.92, r.1, 0.05, r.3)])).collect(),
-            icons: rows.iter().map(|r| IconRead { y: r.1, best: vec![(r.4.into(), 0.9)], cut: None }).collect(),
+            icons: rows.iter().map(|r| IconRead { y: r.1, best: vec![(r.4.into(), 0.9)], headshot: false, cut: None }).collect(),
         }
     }
 

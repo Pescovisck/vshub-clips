@@ -68,9 +68,49 @@ pub struct IconRead {
     /// Best matches, best first (up to 3 different names): (name, score). An
     /// empty name is an icon that isn't a weapon (a revive, fire, a fall).
     pub best: Vec<(String, f32)>,
+    /// Whether the headshot crosshair marker was detected beside the arrow.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub headshot: bool,
     /// The icon itself, for the ones nobody can name. Never in a log.
     #[serde(skip)]
     pub cut: Option<Cut>,
+}
+
+/// Optional descriptor tables for Phase 3B loadout-tax OCR (specializations &
+/// gadgets). Gracefully empty until descriptor files are bundled.
+pub fn specs_known() -> &'static [&'static str] {
+    &[]
+}
+
+pub fn gadgets_known() -> &'static [&'static str] {
+    &[]
+}
+
+/// Checks the narrow strip between a weapon icon and the `>` arrow for the
+/// bright headshot marker glyph. Requires a tight cluster of bright pixels
+/// vertically centered on the row (not a full-height background flash).
+fn has_headshot_marker(m: &White, ax: i32, ay: i32, icon_left: i32) -> bool {
+    let x_start = (ax - icon_left + W as i32 - 2).max(0);
+    let x_end = (ax - 1).min(m.w as i32);
+    let y_start = (ay - 8).max(0);
+    let y_end = (ay + 9).min(m.h as i32);
+    if x_end - x_start < 4 || y_end <= y_start {
+        return false;
+    }
+    let mut bright = 0usize;
+    let mut edge_bright = 0usize;
+    for y in y_start..y_end {
+        for x in x_start..x_end {
+            if m.at(x, y) >= WHITE_MIN {
+                bright += 1;
+                if y == y_start || y == y_end - 1 {
+                    edge_bright += 1;
+                }
+            }
+        }
+    }
+    let area = ((x_end - x_start) * (y_end - y_start)) as usize;
+    bright >= 10 && bright * 10 <= area * 6 && edge_bright <= 2
 }
 
 /// An icon as it was on screen: how white each pixel is, with one pixel to
@@ -142,7 +182,7 @@ impl Cut {
     pub fn weapon(&self, taught: &[(String, Vec<f32>)]) -> Option<String> {
         let sure = |c: &Cut| {
             let mut v = Votes::default();
-            v.add(&IconRead { y: 0.0, best: Known::get().rank(&c.describe(), taught), cut: None });
+            v.add(&IconRead { y: 0.0, best: Known::get().rank(&c.describe(), taught), headshot: false, cut: None });
             v.weapon().map(String::from)
         };
         sure(self).or_else(|| {
@@ -408,10 +448,11 @@ pub fn read_icons(img: &Image, rect: [f32; 4], icon_left: i32, lines: &[OcrLine]
         let m = White::of(&hud_crop(img, strip, 1.0, hud_anchor("killfeed")));
         let Some((ax, ay)) = find_arrow(&m, a - x0, b - x0 - AW as i32, cy - y0) else { continue };
         let cut = Cut::beside(&m, ax, ay, icon_left);
+        let headshot = has_headshot_marker(&m, ax, ay, icon_left);
         let mut best = Known::get().rank(&cut.describe(), taught.icons());
         best.truncate(3);
         if !best.is_empty() {
-            out.push(IconRead { y, best, cut: Some(cut) });
+            out.push(IconRead { y, best, headshot, cut: Some(cut) });
         }
     }
     out
@@ -513,7 +554,7 @@ mod tests {
         Known { mean, icons }
     }
     fn read(best: &[(&str, f32)]) -> IconRead {
-        IconRead { y: 0.05, best: best.iter().map(|(n, s)| (n.to_string(), *s)).collect(), cut: None }
+        IconRead { y: 0.05, best: best.iter().map(|(n, s)| (n.to_string(), *s)).collect(), headshot: false, cut: None }
     }
     fn votes(reads: &[&[(&str, f32)]]) -> Votes {
         let mut v = Votes::default();
@@ -542,7 +583,7 @@ mod tests {
         let named = |p: [f32; W * H]| {
             let mut v = Votes::default();
             for _ in 0..5 {
-                v.add(&IconRead { y: 0.0, best: k.rank(&[describe(&p).unwrap()], &[]), cut: None });
+                v.add(&IconRead { y: 0.0, best: k.rank(&[describe(&p).unwrap()], &[]), headshot: false, cut: None });
             }
             v.weapon().map(str::to_string)
         };

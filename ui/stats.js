@@ -31,9 +31,10 @@ function wireFilters(redraw) {
 
 async function renderStats(cut) {
   if (cut === "rank") return renderRanked();
+  const gen = nav.gen;
   const here = location.hash;
-  if (!state.sessions) await loadSessions(); else loadSessions().then(() => { if (location.hash === here && $("#stats")) draw(); });
-  if (location.hash !== here) return;
+  if (!state.sessions) await loadSessions(); else loadSessions().then(() => { if (nav.isCurrent(gen) && location.hash === here && $("#stats")) draw(); });
+  if (!nav.isCurrent(gen) || location.hash !== here) return;
   statPick.open = null;
   let key = null;
   const draw = () => {

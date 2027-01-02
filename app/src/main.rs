@@ -36,28 +36,413 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_updater::UpdaterExt;
 
+// ---------------------------------------------------------------- explicit state machines
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MainWindowVis {
+    Visible,
+    Resting,
+}
+
+enum ExportState {
+    Idle,
+    Running { cancel: Arc<AtomicBool> },
+}
+
+struct ExportSlot {
+    state: Mutex<ExportState>,
+}
+
+impl ExportSlot {
+    fn new() -> Self {
+        Self { state: Mutex::new(ExportState::Idle) }
+    }
+
+    fn is_running(&self) -> bool {
+        matches!(*self.state.lock(), ExportState::Running { .. })
+    }
+
+    fn cancel(&self) {
+        if let ExportState::Running { cancel } = &*self.state.lock() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn claim(self: &Arc<Self>, _id: &str) -> Result<ExportGuard, String> {
+        let mut g = self.state.lock();
+        if matches!(*g, ExportState::Running { .. }) {
+            return Err("Another video is being saved.".into());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *g = ExportState::Running { cancel: cancel.clone() };
+        Ok(ExportGuard { slot: self.clone(), cancel })
+    }
+}
+
+struct ExportGuard {
+    slot: Arc<ExportSlot>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl ExportGuard {
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for ExportGuard {
+    fn drop(&mut self) {
+        *self.slot.state.lock() = ExportState::Idle;
+    }
+}
+
+enum YoutubeState {
+    Idle,
+    Connecting(Arc<AtomicBool>),
+    Disconnecting,
+    Publishing(Arc<AtomicBool>),
+}
+
+struct YoutubeSlot {
+    state: Mutex<YoutubeState>,
+}
+
+impl YoutubeSlot {
+    fn new() -> Self {
+        Self { state: Mutex::new(YoutubeState::Idle) }
+    }
+
+    fn begin_connect(self: &Arc<Self>) -> Result<YoutubeGuard, String> {
+        let mut g = self.state.lock();
+        if !matches!(*g, YoutubeState::Idle) {
+            return Err("Something is already on its way to YouTube.".into());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *g = YoutubeState::Connecting(cancel.clone());
+        Ok(YoutubeGuard { slot: self.clone(), cancel: Some(cancel) })
+    }
+
+    fn begin_disconnect(self: &Arc<Self>) -> Result<YoutubeGuard, String> {
+        let mut g = self.state.lock();
+        if !matches!(*g, YoutubeState::Idle) {
+            return Err("Something is already on its way to YouTube.".into());
+        }
+        *g = YoutubeState::Disconnecting;
+        Ok(YoutubeGuard { slot: self.clone(), cancel: None })
+    }
+
+    fn begin_publish(self: &Arc<Self>) -> Result<YoutubeGuard, String> {
+        let mut g = self.state.lock();
+        if !matches!(*g, YoutubeState::Idle) {
+            return Err("Something is already on its way to YouTube.".into());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *g = YoutubeState::Publishing(cancel.clone());
+        Ok(YoutubeGuard { slot: self.clone(), cancel: Some(cancel) })
+    }
+
+    fn cancel(&self) {
+        match &*self.state.lock() {
+            YoutubeState::Connecting(c) | YoutubeState::Publishing(c) => c.store(true, Ordering::Relaxed),
+            YoutubeState::Idle | YoutubeState::Disconnecting => {}
+        }
+    }
+}
+
+struct YoutubeGuard {
+    slot: Arc<YoutubeSlot>,
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+impl YoutubeGuard {
+    fn cancel_flag(&self) -> Arc<AtomicBool> {
+        self.cancel.clone().unwrap_or_else(|| Arc::new(AtomicBool::new(false)))
+    }
+}
+
+impl Drop for YoutubeGuard {
+    fn drop(&mut self) {
+        *self.slot.state.lock() = YoutubeState::Idle;
+    }
+}
+
+enum UpdateState {
+    Idle,
+    Available(UpdateInfo),
+    Installing(Option<UpdateInfo>),
+}
+
+struct UpdateSlot {
+    state: Mutex<UpdateState>,
+}
+
+impl UpdateSlot {
+    fn new() -> Self {
+        Self { state: Mutex::new(UpdateState::Idle) }
+    }
+
+    fn set_available(&self, info: Option<UpdateInfo>) {
+        let mut g = self.state.lock();
+        match &mut *g {
+            UpdateState::Installing(saved) => *saved = info,
+            _ => *g = info.map_or(UpdateState::Idle, UpdateState::Available),
+        }
+    }
+
+    fn current(&self) -> Option<UpdateInfo> {
+        match &*self.state.lock() {
+            UpdateState::Idle => None,
+            UpdateState::Available(i) => Some(i.clone()),
+            UpdateState::Installing(i) => i.clone(),
+        }
+    }
+
+    fn is_installing(&self) -> bool {
+        matches!(*self.state.lock(), UpdateState::Installing(_))
+    }
+
+    fn begin_install(self: &Arc<Self>) -> Result<UpdateGuard, String> {
+        let mut g = self.state.lock();
+        let prev = match std::mem::replace(&mut *g, UpdateState::Idle) {
+            UpdateState::Installing(saved) => {
+                *g = UpdateState::Installing(saved);
+                return Err("Already updating.".into());
+            }
+            UpdateState::Available(i) => Some(i),
+            UpdateState::Idle => None,
+        };
+        *g = UpdateState::Installing(prev);
+        Ok(UpdateGuard { slot: self.clone() })
+    }
+}
+
+struct UpdateGuard {
+    slot: Arc<UpdateSlot>,
+}
+
+impl Drop for UpdateGuard {
+    fn drop(&mut self) {
+        let mut g = self.slot.state.lock();
+        if let UpdateState::Installing(saved) = std::mem::replace(&mut *g, UpdateState::Idle) {
+            *g = saved.map_or(UpdateState::Idle, UpdateState::Available);
+        }
+    }
+}
+
+enum CaptionsModelState {
+    Idle,
+    Downloading(Arc<AtomicBool>),
+    Removing,
+}
+
+struct CaptionsSlot {
+    state: Mutex<CaptionsModelState>,
+}
+
+impl CaptionsSlot {
+    const fn new() -> Self {
+        Self { state: Mutex::new(CaptionsModelState::Idle) }
+    }
+
+    fn begin_download(&'static self) -> Result<CaptionsGuard, String> {
+        let mut g = self.state.lock();
+        if !matches!(*g, CaptionsModelState::Idle) {
+            return Err("It's being downloaded already.".into());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *g = CaptionsModelState::Downloading(cancel.clone());
+        Ok(CaptionsGuard { slot: self, cancel: Some(cancel) })
+    }
+
+    fn stop_download(&self) {
+        if let CaptionsModelState::Downloading(c) = &*self.state.lock() {
+            c.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn begin_remove(&'static self) -> Result<CaptionsGuard, String> {
+        let mut g = self.state.lock();
+        if let CaptionsModelState::Downloading(c) = &*g {
+            c.store(true, Ordering::Relaxed);
+            return Err("Wait for the download to stop, then try again.".into());
+        }
+        if matches!(*g, CaptionsModelState::Removing) {
+            return Err("Already removing captions.".into());
+        }
+        *g = CaptionsModelState::Removing;
+        Ok(CaptionsGuard { slot: self, cancel: None })
+    }
+}
+
+struct CaptionsGuard {
+    slot: &'static CaptionsSlot,
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+impl CaptionsGuard {
+    fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed))
+    }
+}
+
+impl Drop for CaptionsGuard {
+    fn drop(&mut self) {
+        *self.slot.state.lock() = CaptionsModelState::Idle;
+    }
+}
+
+#[derive(Debug, Clone)]
+enum PopupState {
+    Hidden { last_gen: u64 },
+    Shown { generation: u64, payload: FeelPopupPayload },
+}
+
+impl PopupState {
+    fn new() -> Self {
+        Self::Hidden { last_gen: 0 }
+    }
+
+    fn transition_show(&mut self, mut payload: FeelPopupPayload) -> (u64, FeelPopupPayload) {
+        let next = match *self {
+            Self::Hidden { last_gen } => last_gen + 1,
+            Self::Shown { generation, .. } => generation + 1,
+        };
+        payload.generation = next;
+        *self = Self::Shown { generation: next, payload: payload.clone() };
+        (next, payload)
+    }
+
+    fn transition_hide(&mut self, expected_gen: Option<u64>) -> bool {
+        match self {
+            Self::Hidden { .. } => false,
+            Self::Shown { generation, .. } => {
+                if expected_gen.is_some_and(|g| g != *generation) {
+                    return false;
+                }
+                let last_gen = *generation;
+                *self = Self::Hidden { last_gen };
+                true
+            }
+        }
+    }
+
+    fn current(&self) -> Option<FeelPopupPayload> {
+        match self {
+            Self::Shown { payload, .. } => Some(payload.clone()),
+            Self::Hidden { .. } => None,
+        }
+    }
+}
+
+enum PopupCmd {
+    Show { generation: u64, payload: FeelPopupPayload },
+    Hide { expected_gen: Option<u64> },
+    Resize { height: f64 },
+}
+
+struct PopupController {
+    state: Arc<Mutex<PopupState>>,
+    tx: crossbeam_channel::Sender<PopupCmd>,
+}
+
+impl PopupController {
+    fn new(app: AppHandle) -> Self {
+        let state = Arc::new(Mutex::new(PopupState::new()));
+        let (tx, rx) = crossbeam_channel::unbounded::<PopupCmd>();
+        let st = state.clone();
+        let _ = std::thread::Builder::new().name("feel-popup".into()).spawn(move || {
+            while let Ok(cmd) = rx.recv() {
+                match cmd {
+                    PopupCmd::Show { generation, payload } => {
+                        let still_current = matches!(&*st.lock(), PopupState::Shown { generation: g, .. } if *g == generation);
+                        if !still_current {
+                            continue;
+                        }
+                        show_feel_popup_worker(&app, payload);
+                    }
+                    PopupCmd::Hide { expected_gen } => {
+                        let still_hidden = match &*st.lock() {
+                            PopupState::Hidden { .. } => true,
+                            PopupState::Shown { generation, .. } => expected_gen.is_some_and(|g| g == *generation),
+                        };
+                        if !still_hidden {
+                            continue;
+                        }
+                        hide_feel_popup_worker(&app);
+                    }
+                    PopupCmd::Resize { height } => {
+                        let is_shown = matches!(&*st.lock(), PopupState::Shown { .. });
+                        if !is_shown {
+                            continue;
+                        }
+                        resize_feel_popup_worker(&app, height);
+                    }
+                }
+            }
+        });
+        Self { state, tx }
+    }
+
+    fn show(&self, payload: FeelPopupPayload) -> u64 {
+        let (generation, p) = self.state.lock().transition_show(payload);
+        let _ = self.tx.send(PopupCmd::Show { generation, payload: p });
+        generation
+    }
+
+    fn hide(&self, expected_gen: Option<u64>) {
+        if self.state.lock().transition_hide(expected_gen) {
+            let _ = self.tx.send(PopupCmd::Hide { expected_gen });
+        }
+    }
+
+    fn resize(&self, height: f64) {
+        if height.is_finite() {
+            let _ = self.tx.send(PopupCmd::Resize { height: height.clamp(120.0, 280.0) });
+        }
+    }
+
+    fn current(&self) -> Option<FeelPopupPayload> {
+        self.state.lock().current()
+    }
+}
+
 struct AppState {
     settings: Mutex<Settings>,
     engine: EngineHandle,
     /// A game to open once the window (created on demand) has loaded.
     open_game: Mutex<Option<String>>,
-    /// The game being exported to a single video, if any.
-    exporting: Arc<Mutex<Option<String>>>,
-    /// Set to stop the video being saved.
-    stop_export: Arc<AtomicBool>,
-    /// A newer release, once a check has found one.
-    update: Mutex<Option<UpdateInfo>>,
-    updating: std::sync::atomic::AtomicBool,
+    /// Explicit single-slot state machine for video exports/renders/copies.
+    export: Arc<ExportSlot>,
+    /// Explicit state machine for app update availability & installation.
+    update: Arc<UpdateSlot>,
     /// The microphone check in Settings, while it runs.
     mic_test: Mutex<Option<finals_core::mic_test::MicTest>>,
     /// The recording check, until it's closed.
     check: Mutex<Option<finals_core::check::Check>>,
-    /// Signing in to YouTube or uploading to it, while that goes on: set to stop it.
-    youtube: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    /// Explicit single-slot state machine for YouTube OAuth/disconnect/upload.
+    youtube: Arc<YoutubeSlot>,
     /// Videos made before this app, and what was found in them.
     old: Arc<Library>,
     /// The one being read, and how far it is.
     reading: Arc<Mutex<Vec<(String, f32)>>>,
+    /// Serialized, generation-guarded post-match rating popup controller.
+    popup: PopupController,
+    /// Explicit visibility state for the main window (replaces static RESTING).
+    main_vis: Mutex<MainWindowVis>,
+    /// Serializes lazy background creation of the main window.
+    main_build: Arc<Mutex<()>>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct FeelPopupPayload {
+    generation: u64,
+    id: String,
+    map: Option<String>,
+    mode: Option<String>,
+    result: Option<finals_core::types::EndKind>,
+    elims: i64,
+    deaths: i64,
+    preview: bool,
 }
 
 impl AppState {
@@ -241,7 +626,7 @@ fn restart_app(app: AppHandle, state: State<AppState>) {
 }
 
 /// While Finals Replay does the recording: is it still running?
-#[tauri::command]
+#[tauri::command(async)]
 fn recorder_running() -> bool {
     finals_core::game::find_process("finals-replay.exe").is_some()
 }
@@ -264,15 +649,15 @@ async fn list_mics() -> Vec<finals_core::mic::MicDevice> {
 }
 
 /// Starts (or restarts on another device) the microphone check.
-#[tauri::command]
-fn mic_test_start(state: State<AppState>, device: String, volume: u32) {
+#[tauri::command(async)]
+fn mic_test_start(state: State<'_, AppState>, device: String, volume: u32) {
     let mut t = state.mic_test.lock();
     *t = None;
     *t = Some(finals_core::mic_test::MicTest::start(device, volume));
 }
 
-#[tauri::command]
-fn mic_test_stop(state: State<AppState>) {
+#[tauri::command(async)]
+fn mic_test_stop(state: State<'_, AppState>) {
     state.mic_test.lock().take();
 }
 
@@ -329,8 +714,8 @@ fn open_windows_settings(page: String) -> Result<(), String> {
     finals_core::browser::open_settings(&page)
 }
 
-#[tauri::command]
-fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> Result<Settings, String> {
+#[tauri::command(async)]
+fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Result<Settings, String> {
     let s = settings.sanitized();
     std::fs::create_dir_all(&s.recordings_dir).map_err(|e| format!("Recordings folder: {e}"))?;
     s.save().map_err(|e| e.to_string())?;
@@ -338,6 +723,7 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
         log::warn!("start with Windows: {e}");
     }
     let _ = app.asset_protocol_scope().allow_directory(&s.recordings_dir, true);
+    let prev_share = state.settings.lock().share_data;
     let moved = std::mem::replace(&mut *state.settings.lock(), s.clone()).recordings_dir != s.recordings_dir;
     if moved {
         taught::open(&s.recordings_dir);
@@ -345,6 +731,27 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
     }
     crew_now(&state);
     let _ = state.engine.tx.send(Command::SettingsChanged(s.clone()));
+    if !prev_share && s.share_data {
+        if let Some(base) = finals_core::community::endpoint() {
+            if let Ok(rows) = shared_rows_v2(&state) {
+                let ledger = config_dir().join("community_sync.json");
+                let cache = config_dir().join("community_cache.json");
+                let app2 = app.clone();
+                std::thread::spawn(move || {
+                    match finals_core::community::sync_pending(base, &rows, &ledger) {
+                        Ok(n) => {
+                            log::info!("community sync on opt-in: sent {n}");
+                            if n > 0 {
+                                let _ = std::fs::remove_file(&cache);
+                                let _ = app2.emit("community-updated", n);
+                            }
+                        }
+                        Err(e) => log::warn!("community sync on opt-in: {e:#}"),
+                    }
+                });
+            }
+        }
+    }
     Ok(s)
 }
 
@@ -368,7 +775,7 @@ enum How {
     /// files) are shared. The parts in `joins` come in with a transition, and
     /// `accents` has what happens at the big moments of each, `captions` the lines
     /// that show in it, and `fade_out_ms` fades out the end.
-    Draw { scenes: Vec<Scene>, which: Vec<usize>, joins: Vec<usize>, accents: Vec<Accent>, captions: Vec<Vec<Caption>>, files: Vec<Vec<u8>>, music: Option<Track>, fade_out_ms: i64 },
+    Draw { scenes: Vec<Scene>, which: Vec<usize>, joins: Vec<usize>, accents: Vec<Accent>, captions: Vec<Vec<Caption>>, files: Vec<Vec<u8>>, music: Option<Track>, fade_out_ms: i64, style: finals_core::accent::Style },
 }
 
 /// The interface's pictures: image files in base64.
@@ -401,7 +808,7 @@ fn start_export(
 /// Writes `parts` to `out` in the background, one video at a time. Progress,
 /// then the saved path or an error, arrive as "export" events.
 fn run_export(app: AppHandle, state: &AppState, id: String, clip: bool, how: How, parts: Vec<Part>, out: std::path::PathBuf) -> Result<(), String> {
-    let (busy, stop) = claim_export(state, &id)?;
+    let guard = state.export.claim(&id)?;
     std::thread::spawn(move || {
         let ev = |progress: f32, path: Option<String>, error: Option<String>| ExportEvent { id: id.clone(), clip, progress, path, error };
         let mut last = -1.0f32;
@@ -411,20 +818,20 @@ fn run_export(app: AppHandle, state: &AppState, id: String, clip: bool, how: How
                 let _ = app.emit("export", ev(p, None, None));
             }
         };
-        let cancel = &|| stop.load(Ordering::Relaxed);
+        let cancel = &|| guard.cancelled();
         let res = match &how {
             How::Copy => finals_core::export::save(&parts, &out, progress, cancel),
-            How::Draw { scenes, which, joins, accents, captions, files, music, fade_out_ms } => files
+            How::Draw { scenes, which, joins, accents, captions, files, music, fade_out_ms, style } => files
                 .iter()
                 .map(|f| finals_core::render::picture(f))
                 .collect::<anyhow::Result<Vec<_>>>()
                 .and_then(|pictures| {
                     // One scene is for every part.
                     let shots: Vec<_> = parts.iter().enumerate().map(|(i, p)| (p.clone(), &scenes[which.get(i).copied().unwrap_or(0)])).collect();
-                    finals_core::render::render(&shots, joins, accents, captions, &pictures, music.as_ref(), *fade_out_ms, &out, progress, cancel)
+                    finals_core::render::render_with_style(&shots, joins, accents, captions, &pictures, music.as_ref(), *fade_out_ms, *style, &out, progress, cancel)
                 }),
         };
-        *busy.lock() = None;
+        drop(guard);
         let done = match res {
             Ok(()) => ev(1.0, Some(out.to_string_lossy().into_owned()), None),
             Err(e) => {
@@ -437,20 +844,6 @@ fn run_export(app: AppHandle, state: &AppState, id: String, clip: bool, how: How
     Ok(())
 }
 
-type Claim = (Arc<Mutex<Option<String>>>, Arc<AtomicBool>);
-
-/// Takes the one place for a video being made. Whoever has it empties the
-/// first when done, and stops when the second says so.
-fn claim_export(state: &AppState, id: &str) -> Result<Claim, String> {
-    let mut busy = state.exporting.lock();
-    if busy.is_some() {
-        return Err("Another video is being saved.".into());
-    }
-    *busy = Some(id.to_string());
-    state.stop_export.store(false, Ordering::Relaxed);
-    Ok((state.exporting.clone(), state.stop_export.clone()))
-}
-
 /// A file to write in one of the recordings folder's subfolders.
 fn new_file(store: &Store, folder: &str, name: &str) -> Result<std::path::PathBuf, String> {
     let dir = store.root.join(folder);
@@ -459,8 +852,8 @@ fn new_file(store: &Store, folder: &str, name: &str) -> Result<std::path::PathBu
 }
 
 /// Merges a game's footage into one MP4 in `<recordings>\exports`.
-#[tauri::command]
-fn export_game(app: AppHandle, state: State<AppState>, id: String) -> Result<(), String> {
+#[tauri::command(async)]
+fn export_game(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
     start_export(app, &state, id, false, How::Copy, |store, s| {
         let parts: Vec<_> = store.footage(s).into_iter().map(|(path, _)| Part { path, from_ms: 0, to_ms: None }).collect();
         if parts.is_empty() {
@@ -471,8 +864,8 @@ fn export_game(app: AppHandle, state: State<AppState>, id: String) -> Result<(),
 }
 
 /// Saves the footage between two moments of a game to `<recordings>\clips`.
-#[tauri::command]
-fn export_clip(app: AppHandle, state: State<AppState>, id: String, from_ms: i64, to_ms: i64, title: String) -> Result<(), String> {
+#[tauri::command(async)]
+fn export_clip(app: AppHandle, state: State<'_, AppState>, id: String, from_ms: i64, to_ms: i64, title: String) -> Result<(), String> {
     long_enough(from_ms, to_ms)?;
     start_export(app, &state, id, true, How::Copy, |store, s| clip_of(store, s, from_ms, to_ms, &title))
 }
@@ -494,8 +887,80 @@ fn planned_accent(hits: &[finals_core::accent::PlannedHit], map: impl Fn(i64) ->
     Accent {
         hits: hits
             .iter()
-            .filter_map(|h| Some(finals_core::accent::Hit { at: map(h.at_ms)? * finals_core::clip::TICKS_PER_MS, slow: h.slow, zoom: h.zoom, stay: h.stay }))
+            .filter_map(|h| Some(finals_core::accent::Hit { at: map(h.at_ms)? * finals_core::clip::TICKS_PER_MS, slow: h.slow, zoom: h.zoom, stay: h.stay, impact: h.impact }))
             .collect(),
+    }
+}
+
+fn style_join_ms(style: finals_core::accent::Style) -> i64 {
+    match style {
+        finals_core::accent::Style::Clean => 300,
+        finals_core::accent::Style::Montage => 450,
+        finals_core::accent::Style::Hype => 320,
+    }
+}
+
+/// Aligns spliced segments (and their `plan.last_to_ms` finale trim) so each
+/// segment's actual elimination lands on a music hit in `hits_ms`.
+fn align_segments_to_hits(
+    segs_per_item: &mut [Vec<finals_core::accent::SpliceSegment>],
+    bounds_per_item: &[(i64, i64)],
+    plan: &mut finals_core::accent::Plan,
+    hits_ms: &[i64],
+    join_ms: i64,
+    style: finals_core::accent::Style,
+) {
+    let total_segs: usize = segs_per_item.iter().map(Vec::len).sum();
+    let tp = finals_core::clip::TICKS_PER_MS;
+    let mut sync_clips = Vec::with_capacity(total_segs);
+    let mut seg_idx = 0usize;
+    for (&(src_min, src_max), segs) in bounds_per_item.iter().zip(segs_per_item.iter()) {
+        for seg in segs {
+            let hits = plan.hits.get(seg_idx).map(Vec::as_slice).unwrap_or(&[]);
+            let a = planned_accent(hits, Some);
+            let raw_last = seg.elims_ms.last().copied();
+            let raw_first = seg.elims_ms.first().copied();
+            let elim_ms = raw_last.map(|e| (e - finals_core::accent::ELIM_LAG_MS).max(seg.from_ms + 1));
+            let pre_elim_extra_ms = elim_ms
+                .map(|k| (a.length(seg.from_ms * tp, k * tp) / tp - (k - seg.from_ms)).max(0))
+                .unwrap_or(0);
+            let seg_end = if seg_idx + 1 == total_segs { plan.last_to_ms.unwrap_or(seg.to_ms) } else { seg.to_ms };
+            let total_extra_ms = (a.length(seg.from_ms * tp, seg_end * tp) / tp - (seg_end - seg.from_ms)).max(0);
+            let max_from_ms = raw_first
+                .map_or(seg.to_ms - finals_core::accent::MIN_SEG_SYNC, |e| e - finals_core::accent::MIN_LEAD_SYNC)
+                .min(seg.to_ms - finals_core::accent::MIN_SEG_SYNC);
+            let min_to_ms = raw_last
+                .map_or(seg.from_ms + finals_core::accent::MIN_SEG_SYNC, |e| e + finals_core::accent::MIN_TAIL_SYNC)
+                .max(seg.from_ms + finals_core::accent::MIN_SEG_SYNC);
+            sync_clips.push(finals_core::accent::SyncClip {
+                from_ms: seg.from_ms,
+                to_ms: seg.to_ms,
+                min_from_ms: src_min.min(seg.from_ms),
+                max_from_ms,
+                min_to_ms,
+                max_to_ms: src_max.max(seg.to_ms),
+                elim_ms,
+                pre_elim_extra_ms,
+                total_extra_ms,
+            });
+            seg_idx += 1;
+        }
+    }
+    finals_core::accent::align_to_hits_with(&mut sync_clips, hits_ms, join_ms, style);
+    let mut si = 0usize;
+    for segs in segs_per_item.iter_mut() {
+        for seg in segs.iter_mut() {
+            let sc = &sync_clips[si];
+            seg.from_ms = sc.from_ms;
+            seg.to_ms = sc.to_ms;
+            seg.elims_ms.retain(|&t| t > sc.from_ms && t < sc.to_ms);
+            si += 1;
+        }
+    }
+    if let Some(last_to) = plan.last_to_ms.as_mut() {
+        if let Some(last_seg) = segs_per_item.iter().rev().flat_map(|s| s.iter().rev()).next() {
+            *last_to = (*last_to).clamp(last_seg.from_ms + 1_000, last_seg.to_ms);
+        }
     }
 }
 
@@ -546,13 +1011,18 @@ fn render_clip(
     elims_ms: Option<Vec<i64>>,
     plain: Option<bool>,
     captions: Option<Vec<CaptionAsk>>,
+    style: Option<finals_core::accent::Style>,
+    impacts: Option<bool>,
 ) -> Result<(), String> {
     long_enough(from_ms, to_ms)?;
     let said = captions.unwrap_or_default();
     let music = music_file(&app, &state, music)?;
+    let style = style.unwrap_or_default();
+    let use_impacts = impacts.unwrap_or(style != finals_core::accent::Style::Clean);
+    let join_ms = style_join_ms(style);
     let fx = effects.unwrap_or(false) && !plain.unwrap_or(false);
     let files = picture_files(&pictures)?;
-    let how = |joins, accents, captions, fade_out_ms| How::Draw { scenes: vec![scene], which: Vec::new(), joins, accents, captions, files, music, fade_out_ms };
+    let how = |joins, accents, captions, fade_out_ms| How::Draw { scenes: vec![scene], which: Vec::new(), joins, accents, captions, files, music: music.clone(), fade_out_ms, style };
     let splice = |elims: Vec<i64>| {
         if fx {
             finals_core::accent::splice_clip(&finals_core::accent::ClipInput { from_ms, to_ms, elims_ms: elims })
@@ -563,7 +1033,7 @@ fn render_clip(
     let plan_segs = |segs: &[finals_core::accent::SpliceSegment]| {
         if fx {
             let inputs: Vec<_> = segs.iter().map(|s| finals_core::accent::ClipInput { from_ms: s.from_ms, to_ms: s.to_ms, elims_ms: s.elims_ms.clone() }).collect();
-            finals_core::accent::plan(&inputs)
+            finals_core::accent::plan_with(&inputs, style, use_impacts)
         } else {
             finals_core::accent::Plan::default()
         }
@@ -571,7 +1041,7 @@ fn render_clip(
     match (id, path) {
         (Some(id), _) => {
             let store = state.store()?;
-            let s = state.store_of(&id)?.load_session(&id).map_err(|e| e.to_string())?;
+            let s = load_any_session(&state, &id)?;
             if is_live(&s, live_id(&state).as_deref()) {
                 return Err("This game is still recording.".into());
             }
@@ -581,8 +1051,27 @@ fn render_clip(
             } else {
                 Vec::new()
             };
-            let segs = splice(elims);
-            let plan = plan_segs(&segs);
+            let mut segs = splice(elims);
+            let mut plan = plan_segs(&segs);
+            if fx {
+                if let Some(m) = music.as_ref().filter(|m| m.sync_beats) {
+                    let approx_ms: i64 = segs.iter().map(|s| (s.to_ms - s.from_ms).max(0)).sum::<i64>() + (segs.len() as i64) * 500;
+                    match finals_core::render::track_hits(m, approx_ms) {
+                        Ok(hits_ms) if !hits_ms.is_empty() => {
+                            let bounds = [(
+                                footage.iter().map(|(_, (a, _))| *a).min().unwrap_or(0),
+                                footage.iter().map(|(_, (_, b))| *b).max().unwrap_or(i64::MAX),
+                            )];
+                            let mut wrapped = vec![segs];
+                            align_segments_to_hits(&mut wrapped, &bounds, &mut plan, &hits_ms, join_ms, style);
+                            segs = wrapped.pop().unwrap();
+                            log::info!("music beat sync: aligned {} segment(s) against {} hit(s)", segs.len(), hits_ms.len());
+                        }
+                        Ok(_) => log::info!("music beat sync: no hits detected"),
+                        Err(e) => log::warn!("music beat sync skipped: {e}"),
+                    }
+                }
+            }
             let (mut parts, mut joins, mut accents, mut captions) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             for (si, seg) in segs.iter().enumerate() {
                 let seg_to = if si + 1 == segs.len() { plan.last_to_ms.unwrap_or(seg.to_ms) } else { seg.to_ms };
@@ -607,8 +1096,24 @@ fn render_clip(
             let store = state.store()?;
             let file = finals_core::clips::checked(&store.root, path.as_ref()).map_err(|e| e.to_string())?;
             let elims = if fx { elims_ms.unwrap_or_default() } else { Vec::new() };
-            let segs = splice(elims);
-            let plan = plan_segs(&segs);
+            let mut segs = splice(elims);
+            let mut plan = plan_segs(&segs);
+            if fx {
+                if let Some(m) = music.as_ref().filter(|m| m.sync_beats) {
+                    let approx_ms: i64 = segs.iter().map(|s| (s.to_ms - s.from_ms).max(0)).sum::<i64>() + (segs.len() as i64) * 500;
+                    match finals_core::render::track_hits(m, approx_ms) {
+                        Ok(hits_ms) if !hits_ms.is_empty() => {
+                            let bounds = [(0, finals_core::store::mp4_duration_ms(&file).unwrap_or(i64::MAX))];
+                            let mut wrapped = vec![segs];
+                            align_segments_to_hits(&mut wrapped, &bounds, &mut plan, &hits_ms, join_ms, style);
+                            segs = wrapped.pop().unwrap();
+                            log::info!("music beat sync: aligned {} segment(s) against {} hit(s)", segs.len(), hits_ms.len());
+                        }
+                        Ok(_) => log::info!("music beat sync: no hits detected"),
+                        Err(e) => log::warn!("music beat sync skipped: {e}"),
+                    }
+                }
+            }
             let (mut parts, mut joins, mut accents, mut captions) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             for (si, seg) in segs.iter().enumerate() {
                 let seg_to = if si + 1 == segs.len() { plan.last_to_ms.unwrap_or(seg.to_ms) } else { seg.to_ms };
@@ -653,14 +1158,18 @@ struct ReelItem {
 fn render_reel(
     app: AppHandle,
     state: State<'_, AppState>,
-    items: Vec<ReelItem>,
+    mut items: Vec<ReelItem>,
     title: String,
     scenes: Vec<Scene>,
     pictures: Vec<String>,
     effects: bool,
     music: Option<Track>,
+    style: Option<finals_core::accent::Style>,
+    impacts: Option<bool>,
 ) -> Result<(), String> {
     let music = music_file(&app, &state, music)?;
+    let style = style.unwrap_or_default();
+    let use_impacts = impacts.unwrap_or(style != finals_core::accent::Style::Clean);
     let files = picture_files(&pictures)?;
     let store = state.store()?;
     let live = live_id(&state);
@@ -680,7 +1189,7 @@ fn render_reel(
         }
         let (src, elims_ms) = match (&i.id, &i.path) {
             (Some(id), _) => {
-                let s = state.store_of(id)?.load_session(id).map_err(|_| "One of the matches in the reel is gone. Take it out and try again.")?;
+                let s = load_any_session(&state, id).map_err(|_| "One of the matches in the reel is gone. Take it out and try again.")?;
                 if is_live(&s, live.as_deref()) {
                     return Err("One of the matches in the reel is still recording.".into());
                 }
@@ -710,7 +1219,71 @@ fn render_reel(
     }
 
     let total_segs = seg_inputs.len();
-    let plan = if effects { finals_core::accent::plan(&seg_inputs) } else { finals_core::accent::Plan::default() };
+    let mut plan = if effects { finals_core::accent::plan_with(&seg_inputs, style, use_impacts) } else { finals_core::accent::Plan::default() };
+    if let Some(m) = music.as_ref().filter(|m| m.sync_beats) {
+        let approx_ms: i64 = seg_inputs.iter().map(|s| (s.to_ms - s.from_ms).max(0)).sum::<i64>() + (total_segs as i64) * 500;
+        let join_ms = if effects { style_join_ms(style) } else { 0 };
+        match finals_core::render::track_hits(m, approx_ms) {
+            Ok(hits_ms) if !hits_ms.is_empty() => {
+                if m.reorder_clips && items.len() > 2 {
+                    let reorder_clips: Vec<finals_core::accent::ReorderClip> = resolved
+                        .iter()
+                        .zip(&item_segs)
+                        .map(|(src, segs)| {
+                            let src_min = match src {
+                                Resolved::Session(footage) => footage.iter().map(|(_, (a, _))| *a).min().unwrap_or(0),
+                                Resolved::Clip(_) => 0,
+                            };
+                            let dur_ms: i64 = segs.iter().map(|s| (s.to_ms - s.from_ms).max(0)).sum::<i64>();
+                            let first = &segs[0];
+                            let elim_ms = first.elims_ms.last().copied();
+                            let elim_offset_ms = elim_ms.map(|e| (e - finals_core::accent::ELIM_LAG_MS).max(first.from_ms + 1) - first.from_ms);
+                            let lead_trim_ms = elim_ms
+                                .map(|e| {
+                                    (e - finals_core::accent::MIN_LEAD_SYNC - first.from_ms)
+                                        .max(0)
+                                        .min((first.to_ms - first.from_ms - finals_core::accent::MIN_SEG_SYNC).max(0))
+                                })
+                                .unwrap_or(0);
+                            let lead_ext_ms = elim_ms
+                                .map(|e| (first.from_ms - (e - finals_core::accent::MAX_LEAD_SYNC).max(src_min)).max(0))
+                                .unwrap_or(0);
+                            finals_core::accent::ReorderClip { dur_ms, elim_offset_ms, lead_trim_ms, lead_ext_ms }
+                        })
+                        .collect();
+                    let order = finals_core::accent::order_for_hits(&reorder_clips, &hits_ms, 0);
+                    if order.iter().enumerate().any(|(i, &idx)| i != idx) {
+                        let mut o_items: Vec<_> = items.into_iter().map(Some).collect();
+                        let mut o_resolved: Vec<_> = resolved.into_iter().map(Some).collect();
+                        let mut o_segs: Vec<_> = item_segs.into_iter().map(Some).collect();
+                        items = order.iter().map(|&idx| o_items[idx].take().unwrap()).collect();
+                        resolved = order.iter().map(|&idx| o_resolved[idx].take().unwrap()).collect();
+                        item_segs = order.iter().map(|&idx| o_segs[idx].take().unwrap()).collect();
+                        seg_inputs.clear();
+                        for segs in &item_segs {
+                            seg_inputs.extend(segs.iter().map(|s| finals_core::accent::ClipInput { from_ms: s.from_ms, to_ms: s.to_ms, elims_ms: s.elims_ms.clone() }));
+                        }
+                        plan = if effects { finals_core::accent::plan_with(&seg_inputs, style, use_impacts) } else { finals_core::accent::Plan::default() };
+                        log::info!("music beat sync: reordered {} clip(s) to fit beat gaps: {order:?}", items.len());
+                    }
+                }
+                let bounds: Vec<(i64, i64)> = resolved
+                    .iter()
+                    .map(|src| match src {
+                        Resolved::Session(footage) => (
+                            footage.iter().map(|(_, (a, _))| *a).min().unwrap_or(0),
+                            footage.iter().map(|(_, (_, b))| *b).max().unwrap_or(i64::MAX),
+                        ),
+                        Resolved::Clip(path) => (0, finals_core::store::mp4_duration_ms(path).unwrap_or(i64::MAX)),
+                    })
+                    .collect();
+                align_segments_to_hits(&mut item_segs, &bounds, &mut plan, &hits_ms, join_ms, style);
+                log::info!("music beat sync: aligned {total_segs} segment(s) against {} hit(s)", hits_ms.len());
+            }
+            Ok(_) => log::info!("music beat sync: no hits detected"),
+            Err(e) => log::warn!("music beat sync skipped: {e}"),
+        }
+    }
     let (mut parts, mut which, mut joins, mut accents, mut captions) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut seg_idx = 0usize;
     for ((i, src), segs) in items.iter().zip(resolved).zip(item_segs) {
@@ -747,7 +1320,7 @@ fn render_reel(
         // A piece can run over several files or spliced segments.
         which.resize(parts.len(), i.scene);
     }
-    let how = How::Draw { scenes, which, joins, accents, captions, files, music, fade_out_ms: plan.fade_out_ms };
+    let how = How::Draw { scenes, which, joins, accents, captions, files, music, fade_out_ms: plan.fade_out_ms, style };
     let now = chrono::Local::now().format(finals_core::clips::TIME_FORMAT).to_string();
     let out = new_file(&store, finals_core::clips::FOLDER, &finals_core::export::titled(&title, None, Some(&now)))?;
     run_export(app, &state, "reel".into(), true, how, parts, out)
@@ -759,12 +1332,11 @@ fn captions_dir() -> PathBuf {
     config_dir().join(speech::FOLDER)
 }
 
-/// Stops hearing words, and the download of what does it.
+/// Stops hearing words, and manages the captions model download/removal.
 static STOP_WORDS: AtomicBool = AtomicBool::new(false);
-static STOP_MODEL: AtomicBool = AtomicBool::new(false);
+static CAPTIONS_MODEL: CaptionsSlot = CaptionsSlot::new();
 /// One clip is heard at a time.
 static HEARING: Mutex<()> = Mutex::new(());
-static FETCHING: Mutex<()> = Mutex::new(());
 
 #[derive(Serialize)]
 struct CaptionsStatus {
@@ -793,8 +1365,7 @@ fn captions_status() -> CaptionsStatus {
 /// apart. How far it is arrives as "captions-model" events, 0 to 1.
 #[tauri::command(async)]
 fn get_captions_model(app: AppHandle, friends: Option<bool>) -> Result<(), String> {
-    let Some(_one) = FETCHING.try_lock() else { return Err("It's being downloaded already.".into()) };
-    STOP_MODEL.store(false, Ordering::Relaxed);
+    let guard = CAPTIONS_MODEL.begin_download()?;
     let mut last = -1.0f32;
     let progress = &mut |p: f32| {
         if p - last >= 0.01 {
@@ -802,7 +1373,7 @@ fn get_captions_model(app: AppHandle, friends: Option<bool>) -> Result<(), Strin
             let _ = app.emit("captions-model", p);
         }
     };
-    let (dir, stop) = (captions_dir(), || STOP_MODEL.load(Ordering::Relaxed));
+    let (dir, stop) = (captions_dir(), || guard.cancelled());
     let res = if friends == Some(true) {
         who::fetch(&dir, progress, &stop).and_then(|()| netread::fetch(&runtime_dir()))
     } else {
@@ -816,17 +1387,18 @@ fn get_captions_model(app: AppHandle, friends: Option<bool>) -> Result<(), Strin
 
 #[tauri::command]
 fn stop_captions_model() {
-    STOP_MODEL.store(true, Ordering::Relaxed);
+    CAPTIONS_MODEL.stop_download();
 }
 
 /// Frees the space again.
 #[tauri::command(async)]
-fn remove_captions_model() {
-    STOP_MODEL.store(true, Ordering::Relaxed);
+fn remove_captions_model() -> Result<(), String> {
+    let _guard = CAPTIONS_MODEL.begin_remove()?;
     STOP_WORDS.store(true, Ordering::Relaxed);
-    let (_a, _b) = (FETCHING.lock(), HEARING.lock());
+    let _h = HEARING.lock();
     speech::remove(&captions_dir());
     who::remove(&captions_dir());
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -1036,7 +1608,7 @@ fn copy_clip(app: AppHandle, state: State<'_, AppState>, key: String, id: Option
         return Err("The footage of this clip is gone.".into());
     }
     let name = finals_core::export::titled(&title, map.as_deref(), None);
-    let (busy, stop) = claim_export(&state, &key)?;
+    let guard = state.export.claim(&key)?;
     std::thread::spawn(move || {
         let ev = |progress: f32, done: Option<Copied>, error: Option<String>| CopyEvent { key: key.clone(), progress, done, error };
         let mut last = -1.0f32;
@@ -1047,8 +1619,8 @@ fn copy_clip(app: AppHandle, state: State<'_, AppState>, key: String, id: Option
                 let _ = app.emit("copy", ev(p, None, None));
             }
         };
-        let res = finals_core::share::make(&parts, whole.as_deref(), &name, progress, &|| stop.load(Ordering::Relaxed));
-        *busy.lock() = None;
+        let res = finals_core::share::make(&parts, whole.as_deref(), &name, progress, &|| guard.cancelled());
+        drop(guard);
         let done = match res {
             Ok(s) => {
                 let window = app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize);
@@ -1095,15 +1667,24 @@ fn app_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
     app.path().resource_dir().ok().map(|d| std::path::PathBuf::from(d.to_string_lossy().trim_start_matches(r"\\?\")))
 }
 
-/// The music for a video, if its song is still there.
+/// A song for a video, checking the app's own folder then the user's music folder.
+fn checked_song(app: &AppHandle, state: &AppState, path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    match app_dir(app).and_then(|d| finals_core::music::checked(&d, path).ok()) {
+        Some(p) => Ok(p),
+        None => finals_core::music::checked(&state.store()?.root, path).map_err(|e| e.to_string()),
+    }
+}
+
+/// The music for a video, if its song (and any playlist entries) are still there.
 fn music_file(app: &AppHandle, state: &AppState, music: Option<Track>) -> Result<Option<Track>, String> {
     let Some(t) = music else { return Ok(None) };
-    let ours = app_dir(app).and_then(|d| finals_core::music::checked(&d, &t.path).ok());
-    let path = match ours {
-        Some(p) => p,
-        None => finals_core::music::checked(&state.store()?.root, &t.path).map_err(|e| e.to_string())?,
-    };
-    Ok(Some(Track { path, ..t }))
+    let path = checked_song(app, state, &t.path)?;
+    let mut extra = Vec::with_capacity(t.extra.len());
+    for e in t.extra {
+        let ep = checked_song(app, state, &e.path)?;
+        extra.push(finals_core::music::SongEntry { path: ep, from_ms: e.from_ms, hits_ms: e.hits_ms });
+    }
+    Ok(Some(Track { path, extra, ..t }))
 }
 
 /// The songs that come with the app, then those in the music folder.
@@ -1128,10 +1709,29 @@ fn add_music(state: State<'_, AppState>, request: tauri::ipc::Request<'_>) -> Re
     finals_core::music::add(&state.store()?.root, &name, bytes, finals_core::render::check_music).map_err(|e| e.to_string())
 }
 
+/// Decodes a song for the Beat Marker Editor: waveform peaks + auto-detected beats.
+#[tauri::command(async)]
+fn analyze_song_beats(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<finals_core::render::SongAnalysis, String> {
+    let checked = checked_song(&app, &state, std::path::Path::new(&path))?;
+    finals_core::render::analyze_song(&checked, 480).map_err(|e| e.to_string())
+}
+
+/// Returns all saved per-song beat markers from `<recordings>/music/beats.json`.
+#[tauri::command]
+fn get_song_beats(state: State<AppState>) -> Result<std::collections::BTreeMap<String, Vec<i64>>, String> {
+    Ok(finals_core::music::load_beats(&state.store()?.root))
+}
+
+/// Persists beat markers for a song filename in `<recordings>/music/beats.json`.
+#[tauri::command]
+fn set_song_beats(state: State<AppState>, name: String, hits_ms: Vec<i64>) -> Result<(), String> {
+    finals_core::music::save_beats(&state.store()?.root, &name, &hits_ms).map_err(|e| e.to_string())
+}
+
 /// Stops the video being saved, if there is one.
 #[tauri::command]
 fn cancel_export(state: State<AppState>) {
-    state.stop_export.store(true, Ordering::Relaxed);
+    state.export.cancel();
 }
 
 /// The game the window should open on, if it was created to show one.
@@ -1153,34 +1753,34 @@ fn stop_engine(state: &AppState) {
 fn close_window(app: AppHandle, window: tauri::WebviewWindow, state: State<AppState>) {
     if engine::records() && state.settings.lock().close_to_tray {
         let _ = window.hide();
-        rest_window(&window);
+        rest_window(&app, &window);
     } else {
         stop_engine(&state);
         app.exit(0);
     }
 }
 
-#[tauri::command]
-fn ranked_history(state: State<AppState>) -> Result<Vec<finals_core::ranked::HistoryEntry>, String> {
+#[tauri::command(async)]
+fn ranked_history(state: State<'_, AppState>) -> Result<Vec<finals_core::ranked::HistoryEntry>, String> {
     Ok(state.store()?.ranked_history())
 }
 
 /// Your scores on the public leaderboard, as saved so far.
-#[tauri::command]
-fn leaderboard_points(state: State<AppState>) -> Vec<Point> {
+#[tauri::command(async)]
+fn leaderboard_points(state: State<'_, AppState>) -> Vec<Point> {
     let s = state.settings.lock();
     Leaderboard::new(&s.recordings_dir).points(&s.player_name)
 }
 
 /// Saves your score on the leaderboard the page just downloaded.
-#[tauri::command]
-fn save_leaderboard_point(state: State<AppState>, season: u32, place: u32, score: i32) -> Result<Vec<Point>, String> {
+#[tauri::command(async)]
+fn save_leaderboard_point(state: State<'_, AppState>, season: u32, place: u32, score: i32) -> Result<Vec<Point>, String> {
     let s = state.settings.lock();
     Leaderboard::new(&s.recordings_dir).save(&s.player_name, Point { at_ms: now_ms(), season, place, score }).map_err(|e| format!("{e:#}"))
 }
 
-#[tauri::command]
-fn list_sessions(state: State<AppState>) -> Result<Vec<SessionSummary>, String> {
+#[tauri::command(async)]
+fn list_sessions(state: State<'_, AppState>) -> Result<Vec<SessionSummary>, String> {
     let store = state.store()?;
     // Without the videos' matches, yours are still there.
     let videos = state.old.matches(&store.spans()).unwrap_or_else(|e| {
@@ -1190,8 +1790,8 @@ fn list_sessions(state: State<AppState>) -> Result<Vec<SessionSummary>, String> 
     Ok(store.summaries_with(videos))
 }
 
-#[tauri::command]
-fn get_session(state: State<AppState>, id: String) -> Result<SessionView, String> {
+#[tauri::command(async)]
+fn get_session(state: State<'_, AppState>, id: String) -> Result<SessionView, String> {
     if import::is_old(&id) {
         return old_session(&state, &id);
     }
@@ -1239,13 +1839,13 @@ async fn align_session(state: State<'_, AppState>, id: String) -> Result<Option<
 }
 
 /// Pictures and colour of each map, for the games list.
-#[tauri::command]
-fn map_art(state: State<AppState>) -> Result<std::collections::BTreeMap<String, finals_core::store::MapArt>, String> {
+#[tauri::command(async)]
+fn map_art(state: State<'_, AppState>) -> Result<std::collections::BTreeMap<String, finals_core::store::MapArt>, String> {
     Ok(state.store()?.map_art())
 }
 
-#[tauri::command]
-fn delete_session(state: State<AppState>, id: String) -> Result<(), String> {
+#[tauri::command(async)]
+fn delete_session(state: State<'_, AppState>, id: String) -> Result<(), String> {
     if live_id(&state).as_deref() == Some(id.as_str()) {
         return Err("This game is still in progress.".into());
     }
@@ -1297,7 +1897,7 @@ fn clear_old_footage(app: AppHandle) {
                 (s.clear_after_days, s.recordings_dir.clone())
             };
             let fresh = done.as_ref().is_some_and(|(n, d, at)| *n == days && *d == dir && at.elapsed() < Duration::from_secs(3600));
-            if days == 0 || fresh || live_id(&st).is_some() || st.exporting.lock().is_some() || st.updating.load(Ordering::Relaxed) {
+            if days == 0 || fresh || live_id(&st).is_some() || st.export.is_running() || st.update.is_installing() {
                 continue;
             }
             match st.store().and_then(|s| s.clear_old(days, now_ms(), None).map_err(|e| format!("{e:#}"))) {
@@ -1311,6 +1911,16 @@ fn clear_old_footage(app: AppHandle) {
             done = Some((days, dir, Instant::now()));
         }
     });
+}
+
+/// A report to edit. While Finals Replay is still writing it, an edit would be
+/// lost or undo what it wrote.
+fn load_any_session(state: &AppState, id: &str) -> Result<Session, String> {
+    if import::is_old(id) {
+        state.old.session(id).map_err(|e| format!("{e:#}"))
+    } else {
+        state.store()?.load_session(id).map_err(|e| e.to_string())
+    }
 }
 
 /// A report to edit. While Finals Replay is still writing it, an edit would be
@@ -1329,8 +1939,8 @@ fn old_event(state: &AppState, id: &str, event: u32) -> Result<finals_core::sess
 }
 
 /// action: "remove" | "restore" | "confirm"
-#[tauri::command]
-fn update_event(state: State<AppState>, session_id: String, event_id: u32, action: String) -> Result<SessionView, String> {
+#[tauri::command(async)]
+fn update_event(state: State<'_, AppState>, session_id: String, event_id: u32, action: String) -> Result<SessionView, String> {
     if import::is_old(&session_id) {
         let e = old_event(&state, &session_id, event_id)?;
         // One you added is gone when it's taken out.
@@ -1370,8 +1980,8 @@ fn update_event(state: State<AppState>, session_id: String, event_id: u32, actio
 
 /// Name the other player of an elim/death by hand (None hands it back to
 /// the automatic reads).
-#[tauri::command]
-fn set_event_who(app: AppHandle, state: State<AppState>, session_id: String, event_id: u32, who: Option<String>) -> Result<SessionView, String> {
+#[tauri::command(async)]
+fn set_event_who(app: AppHandle, state: State<'_, AppState>, session_id: String, event_id: u32, who: Option<String>) -> Result<SessionView, String> {
     let who = who.map(|w| w.trim().to_string()).filter(|w| !w.is_empty());
     if import::is_old(&session_id) {
         let e = old_event(&state, &session_id, event_id)?;
@@ -1425,27 +2035,27 @@ fn spread(app: &AppHandle, store: Store, except: String, gone: Vec<String>) {
 
 /// Answer something the app wasn't sure of: a player's name, or a weapon (""
 /// for an icon that is none).
-#[tauri::command]
-fn answer_question(app: AppHandle, state: State<AppState>, session_id: String, id: String, answer: String) -> Result<SessionView, String> {
+#[tauri::command(async)]
+fn answer_question(app: AppHandle, state: State<'_, AppState>, session_id: String, id: String, answer: String) -> Result<SessionView, String> {
     teach(&app, &state, &session_id, |s, t| confirm::answer(s, t, &id, Reply::Is(answer)))
 }
 
-#[tauri::command]
-fn skip_question(app: AppHandle, state: State<AppState>, session_id: String, id: String) -> Result<SessionView, String> {
+#[tauri::command(async)]
+fn skip_question(app: AppHandle, state: State<'_, AppState>, session_id: String, id: String) -> Result<SessionView, String> {
     teach(&app, &state, &session_id, |s, t| confirm::answer(s, t, &id, Reply::Skip))
 }
 
 /// Ask what was skipped in this match again.
-#[tauri::command]
-fn ask_skipped(app: AppHandle, state: State<AppState>, session_id: String) -> Result<SessionView, String> {
+#[tauri::command(async)]
+fn ask_skipped(app: AppHandle, state: State<'_, AppState>, session_id: String) -> Result<SessionView, String> {
     teach(&app, &state, &session_id, |s, _| {
         s.skipped.clear();
         Ok(())
     })
 }
 
-#[tauri::command]
-fn undo_answer(app: AppHandle, state: State<AppState>, session_id: String, id: String) -> Result<SessionView, String> {
+#[tauri::command(async)]
+fn undo_answer(app: AppHandle, state: State<'_, AppState>, session_id: String, id: String) -> Result<SessionView, String> {
     teach(&app, &state, &session_id, |s, t| confirm::undo(s, t, &id))
 }
 
@@ -1467,8 +2077,8 @@ fn taught_count() -> (usize, usize) {
 }
 
 /// Forget all of it. What you answered stays in the matches you answered it in.
-#[tauri::command]
-fn forget_taught(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+#[tauri::command(async)]
+fn forget_taught(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let store = state.store()?;
     let root = state.settings.lock().recordings_dir.clone();
     let gone = taught::current().names.iter().map(|n| n.read.clone()).collect();
@@ -1480,8 +2090,8 @@ fn forget_taught(app: AppHandle, state: State<AppState>) -> Result<(), String> {
 
 /// RS going in and after a ranked game, entered by hand (None clears one).
 /// The ranked games around it are worked out again.
-#[tauri::command]
-fn set_ranked_rs(state: State<AppState>, session_id: String, before: Option<i32>, after: Option<i32>) -> Result<SessionView, String> {
+#[tauri::command(async)]
+fn set_ranked_rs(state: State<'_, AppState>, session_id: String, before: Option<i32>, after: Option<i32>) -> Result<SessionView, String> {
     let store = state.store()?;
     let mut s = load_finished(&store, &session_id)?;
     let ok = |v: Option<i32>| v.filter(|x| (0..=200_000).contains(x));
@@ -1496,8 +2106,8 @@ fn set_ranked_rs(state: State<AppState>, session_id: String, before: Option<i32>
 }
 
 /// Add a manual elim/death/bookmark at a time (used from the replay viewer).
-#[tauri::command]
-fn add_event(state: State<AppState>, session_id: String, t_ms: i64, kind: String) -> Result<SessionView, String> {
+#[tauri::command(async)]
+fn add_event(state: State<'_, AppState>, session_id: String, t_ms: i64, kind: String) -> Result<SessionView, String> {
     let kind = match kind.as_str() {
         "elim" => EventKind::Elim,
         "death" => EventKind::Death,
@@ -1556,8 +2166,8 @@ fn stop_overhead_test(state: State<AppState>) {
 }
 
 /// Path to the newest `overhead_test_*.txt` report in the recordings folder.
-#[tauri::command]
-fn last_overhead_report(state: State<AppState>) -> Result<Option<String>, String> {
+#[tauri::command(async)]
+fn last_overhead_report(state: State<'_, AppState>) -> Result<Option<String>, String> {
     let root = state.store()?.root;
     let newest = std::fs::read_dir(root)
         .into_iter()
@@ -1574,60 +2184,376 @@ fn last_overhead_report(state: State<AppState>) -> Result<Option<String>, String
     Ok(newest.map(|p| p.to_string_lossy().into_owned()))
 }
 
-/// Save or clear a match's quick feeling rating (1 = rough .. 5 = great).
-#[tauri::command]
-fn set_session_feeling(state: State<AppState>, id: String, feeling: Option<u8>) -> Result<Option<u8>, String> {
+/// Save or clear a match's quick feeling rating (1 = rough .. 5 = great),
+/// optional context tags, and source ("popup" | "report").
+#[tauri::command(async)]
+fn set_session_feeling(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    feeling: Option<u8>,
+    tags: Option<Vec<String>>,
+    source: Option<String>,
+) -> Result<Option<u8>, String> {
     if feeling.is_some_and(|f| !(1..=5).contains(&f)) {
         return Err("Feeling must be between 1 and 5.".into());
     }
     let store = state.store_of(&id)?;
     let mut s = store.load_session(&id).map_err(|e| e.to_string())?;
     s.feeling = feeling;
+    if let Some(t) = tags {
+        s.feeling_tags = t.into_iter().filter(|x| !x.trim().is_empty()).take(6).collect();
+    } else if feeling.is_none() {
+        s.feeling_tags.clear();
+    }
+    if feeling.is_some() {
+        s.feeling_source = source.or_else(|| Some("report".into()));
+        s.feeling_delay_s = s.ended_ms.map(|end| ((chrono::Utc::now().timestamp_millis() - end) / 1000).max(0));
+    } else {
+        s.feeling_source = None;
+        s.feeling_delay_s = None;
+    }
     store.save_session(&s).map_err(|e| e.to_string())?;
+    let _ = app.emit("session-updated", id.clone());
+
+    let share_on = state.settings.lock().share_data;
+    if share_on && !s.private {
+        if let Some(base) = finals_core::community::endpoint() {
+            let hash = finals_core::community::submission_hash(&s.id, s.started_ms);
+            let tags_send = s.feeling_tags.clone();
+            let src_send = s.feeling_source.clone();
+            let delay_send = s.feeling_delay_s;
+            let ledger = config_dir().join("community_sync.json");
+            std::thread::spawn(move || {
+                let _ = finals_core::community::sync_feeling(base, &hash, feeling, &tags_send, src_send.as_deref(), delay_send, &ledger);
+            });
+        }
+    }
     Ok(s.feeling)
 }
 
 #[derive(Serialize)]
 struct CommunityPreview {
     endpoint_ready: bool,
+    live: bool,
+    live_ready: bool,
+    live_baseline: Option<finals_core::community::BaselineStatus>,
+    active_scope: String,
+    cohort_set: bool,
     count: usize,
-    sample: Option<finals_core::community::SharedMatch>,
-    rollup: finals_core::community::CommunityRollup,
+    sample: Option<finals_core::community::SubmissionV2>,
+    rollup: finals_core::community::CommunityRollupV2,
+    available_modes: Vec<String>,
+    available_ranks: Vec<String>,
+    available_seasons: Vec<u32>,
+    available_patches: Vec<finals_core::patches::PatchInfo>,
 }
 
-fn shared_rows(state: &AppState) -> Result<Vec<finals_core::community::SharedMatch>, String> {
+fn ensure_cohort_id(state: &AppState) -> Option<String> {
+    let mut st = state.settings.lock();
+    if st.share_data && st.community_cohort_id.is_none() {
+        let mut buf = [0u8; 16];
+        if getrandom::fill(&mut buf).is_ok() {
+            let id: String = buf.iter().map(|b| format!("{b:02x}")).collect();
+            st.community_cohort_id = Some(id);
+            let _ = st.save();
+        }
+    }
+    st.community_cohort_id.clone()
+}
+
+fn shared_rows_v2(state: &AppState) -> Result<Vec<finals_core::community::SubmissionV2>, String> {
     let store = state.store()?;
-    let videos = state.old.matches(&store.spans()).unwrap_or_default();
-    let all = store.summaries_with(videos);
-    Ok(all.iter().filter_map(|s| finals_core::community::from_summary(s, env!("CARGO_PKG_VERSION"))).collect())
+    let all = store.list_sessions();
+    let cohort = ensure_cohort_id(state);
+    Ok(finals_core::community::build_all(&all, env!("CARGO_PKG_VERSION"), cohort.as_deref(), None))
 }
 
-#[tauri::command]
-fn community_preview(state: State<AppState>) -> Result<CommunityPreview, String> {
-    let rows = shared_rows(&state)?;
-    let rollup = finals_core::community::summarize(&rows);
+#[tauri::command(async)]
+fn community_preview(
+    state: State<'_, AppState>,
+    filter: Option<finals_core::community::CommunityFilter>,
+) -> Result<CommunityPreview, String> {
+    let rows = shared_rows_v2(&state)?;
+    let mut modes: Vec<String> = rows
+        .iter()
+        .filter_map(|r| r.mode.clone())
+        .filter(|m| !m.trim().is_empty())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    modes.sort();
+    let rank_order = ["Bronze", "Silver", "Gold", "Platinum", "Diamond", "Ruby"];
+    let present_ranks: std::collections::BTreeSet<String> = rows.iter().filter_map(|r| r.rank_tier.clone()).collect();
+    let available_ranks: Vec<String> = rank_order
+        .iter()
+        .filter(|&&rk| present_ranks.contains(rk))
+        .map(|&rk| rk.to_string())
+        .collect();
+
+    let requested_scope = filter
+        .as_ref()
+        .and_then(|f| f.scope.as_deref())
+        .unwrap_or("lobbies")
+        .to_string();
+
+    let ep = finals_core::community::endpoint();
+    let live_fetched = ep.and_then(|base| {
+        let cache = config_dir().join("community_cache.json");
+        finals_core::community::fetch_live_rollup(base, filter.as_ref(), &cache)
+    });
+    let live_baseline = live_fetched.as_ref().and_then(|r| r.baseline.clone());
+    let live_ruby = live_fetched.as_ref().and_then(|r| r.ruby_cutoff_rs);
+    let live_ready = live_baseline.as_ref().is_some_and(|b| b.ready);
+
+    let filtered = match filter.as_ref() {
+        Some(f) => finals_core::community::filter_submissions(&rows, f, now_ms()),
+        None => rows,
+    };
+    let sample = filtered.first().cloned();
+    let cohort_set = state.settings.lock().community_cohort_id.is_some();
+
+    let use_live = live_ready && requested_scope == "community";
+    let (live, active_scope, mut rollup) = if use_live {
+        (true, "community".to_string(), live_fetched.unwrap())
+    } else {
+        let lobby_scope = requested_scope != "self";
+        let scope_label = if lobby_scope { "lobbies" } else { "self" };
+        let r = finals_core::community::summarize_v2_scoped(&filtered, lobby_scope);
+        (false, scope_label.to_string(), r)
+    };
+    if rollup.baseline.is_none() {
+        rollup.baseline = live_baseline.clone();
+    }
+    if rollup.ruby_cutoff_rs.is_none() {
+        rollup.ruby_cutoff_rs = live_ruby;
+    }
+
+    let available_seasons = if !rollup.available_seasons.is_empty() {
+        rollup.available_seasons.clone()
+    } else {
+        finals_core::patches::archive().seasons.clone()
+    };
+    let available_patches = if !rollup.available_patches.is_empty() {
+        rollup.available_patches.clone()
+    } else {
+        finals_core::patches::archive().patches.clone()
+    };
+
     Ok(CommunityPreview {
-        endpoint_ready: finals_core::community::endpoint().is_some(),
-        count: rows.len(),
-        sample: rows.into_iter().next(),
+        endpoint_ready: ep.is_some(),
+        live,
+        live_ready,
+        live_baseline,
+        active_scope,
+        cohort_set,
+        count: filtered.len(),
+        sample,
         rollup,
+        available_modes: modes,
+        available_ranks,
+        available_seasons,
+        available_patches,
     })
 }
 
-/// Writes anonymized match summaries as JSON or CSV in the recordings folder.
-#[tauri::command]
-fn export_open_data(state: State<AppState>, format: String) -> Result<String, String> {
-    let rows = shared_rows(&state)?;
+/// Returns the historic & live patch notes archive (Seasons 1–12+).
+#[tauri::command(async)]
+fn community_patches() -> Result<finals_core::patches::PatchArchive, String> {
+    let ep = finals_core::community::endpoint();
+    let cache = config_dir().join("patches_cache.json");
+    Ok(finals_core::community::fetch_live_patches(ep, &cache))
+}
+
+/// Generates a fresh random anonymous cohort UUID (never derived from Embark ID).
+#[tauri::command(async)]
+fn community_reset_cohort(state: State<'_, AppState>) -> Result<(), String> {
+    let mut buf = [0u8; 16];
+    getrandom::fill(&mut buf).map_err(|e| e.to_string())?;
+    let id: String = buf.iter().map(|b| format!("{b:02x}")).collect();
+    let mut st = state.settings.lock();
+    st.community_cohort_id = Some(id);
+    st.save().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Writes anonymized v2 match telemetry as JSON or CSV in the recordings folder.
+#[tauri::command(async)]
+fn export_open_data(state: State<'_, AppState>, format: String) -> Result<String, String> {
+    let rows = shared_rows_v2(&state)?;
     let root = state.store()?.root;
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     let day = chrono::Local::now().format("%Y-%m-%d").to_string();
     let (ext, body) = match format.to_ascii_lowercase().as_str() {
-        "csv" => ("csv", finals_core::community::to_csv(&rows)),
+        "csv" => ("csv", finals_core::community::to_csv_v2(&rows)),
         _ => ("json", serde_json::to_string_pretty(&rows).map_err(|e| e.to_string())?),
     };
     let out = finals_core::export::unique_path(&root, &format!("vshub-open-data-{day}.{ext}"));
     std::fs::write(&out, body).map_err(|e| e.to_string())?;
     Ok(out.to_string_lossy().into_owned())
+}
+
+// ------------------------------------------------ post-match rating popup (EAC-safe, non-activating)
+
+#[tauri::command]
+fn get_feel_popup_data(state: State<'_, AppState>) -> Option<FeelPopupPayload> {
+    state.popup.current()
+}
+
+const POPUP_WIDTH: f64 = 396.0;
+const POPUP_INIT_HEIGHT: f64 = 132.0;
+
+#[tauri::command(async)]
+fn close_feel_popup(state: State<'_, AppState>, generation: Option<u64>) {
+    state.popup.hide(generation);
+}
+
+#[tauri::command(async)]
+fn resize_feel_popup(state: State<'_, AppState>, height: f64) {
+    state.popup.resize(height);
+}
+
+#[tauri::command(async)]
+fn test_feel_popup(state: State<'_, AppState>) {
+    let payload = FeelPopupPayload {
+        generation: 0,
+        id: "preview".into(),
+        map: Some("Monaco".into()),
+        mode: Some("Ranked Cashout".into()),
+        result: Some(finals_core::types::EndKind::Victory),
+        elims: 9,
+        deaths: 4,
+        preview: true,
+    };
+    state.popup.show(payload);
+}
+
+fn popup_rect(h: &AppHandle, pw: f64, ph: f64) -> Option<(i32, i32, i32, i32)> {
+    let secondary = h.try_state::<AppState>().is_some_and(|st| st.settings.lock().popup_secondary_monitor);
+    let monitors = h.available_monitors().ok()?;
+    let primary = h.primary_monitor().ok().flatten();
+    let target = if secondary && monitors.len() > 1 {
+        monitors
+            .iter()
+            .find(|m| primary.as_ref().map(|p| p.name()) != Some(m.name()))
+            .or_else(|| monitors.first())
+    } else {
+        primary
+            .as_ref()
+            .and_then(|p| monitors.iter().find(|m| m.name() == p.name()))
+            .or_else(|| monitors.first())
+    }?;
+    let scale = target.scale_factor();
+    let pos = target.position();
+    let size = target.size();
+    let w_px = (pw * scale).round() as i32;
+    let h_px = (ph * scale).round() as i32;
+    let x = pos.x + size.width as i32 - w_px - (20.0 * scale).round() as i32;
+    let y = pos.y + size.height as i32 - h_px - (56.0 * scale).round() as i32;
+    Some((x, y, w_px, h_px))
+}
+
+fn hide_feel_popup_worker(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("feel-popup") {
+        // Hide the native Win32 HWND BEFORE hiding WebView2's surface so a
+        // blank white HWND can never remain visible on screen.
+        #[cfg(windows)]
+        if let Ok(hwnd) = w.hwnd() {
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                SW_HIDE, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+                SetWindowPos, ShowWindow,
+            };
+            unsafe {
+                let hw = HWND(hwnd.0 as _);
+                let _ = SetWindowPos(hw, None, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
+                let _ = ShowWindow(hw, SW_HIDE);
+            }
+        }
+        let _ = w.hide();
+        #[cfg(windows)]
+        let _ = w.with_webview(|v| unsafe {
+            let _ = v.controller().SetIsVisible(false);
+        });
+        log::info!("feel-popup hidden");
+    }
+}
+
+fn resize_feel_popup_worker(h: &AppHandle, height: f64) {
+    let Some(win) = h.get_webview_window("feel-popup") else { return };
+    let ph = height.clamp(120.0, 280.0);
+    let placed = popup_rect(h, POPUP_WIDTH, ph);
+    #[cfg(windows)]
+    if let Ok(hwnd) = win.hwnd() {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{HWND_TOPMOST, SWP_NOACTIVATE, SetWindowPos};
+        if let Some((x, y, w_px, h_px)) = placed {
+            unsafe {
+                let _ = SetWindowPos(HWND(hwnd.0 as _), Some(HWND_TOPMOST), x, y, w_px, h_px, SWP_NOACTIVATE);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    if let Some((x, y, w_px, h_px)) = placed {
+        let _ = win.set_size(tauri::PhysicalSize::new(w_px.max(1) as u32, h_px.max(1) as u32));
+        let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+}
+
+fn show_feel_popup_worker(h: &AppHandle, payload: FeelPopupPayload) {
+    let is_preview = payload.preview;
+    let win = match h.get_webview_window("feel-popup") {
+        Some(w) => w,
+        None => match tauri::WebviewWindowBuilder::new(h, "feel-popup", tauri::WebviewUrl::App("popup.html".into()))
+            .title("VSHUB Match Feeling")
+            .inner_size(POPUP_WIDTH, POPUP_INIT_HEIGHT)
+            .decorations(false)
+            .resizable(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .focused(false)
+            .visible(false)
+            .background_color(tauri::window::Color(18, 19, 22, 255))
+            .build()
+        {
+            Ok(w) => w,
+            Err(e) => {
+                log::warn!("feel-popup build: {e}");
+                return;
+            }
+        },
+    };
+    let placed = popup_rect(h, POPUP_WIDTH, POPUP_INIT_HEIGHT);
+    #[cfg(windows)]
+    if let Ok(hwnd) = win.hwnd() {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+            SetWindowLongPtrW, SetWindowPos, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        };
+        unsafe {
+            let hw = HWND(hwnd.0 as _);
+            let ex = GetWindowLongPtrW(hw, GWL_EXSTYLE);
+            SetWindowLongPtrW(hw, GWL_EXSTYLE, ex | (WS_EX_NOACTIVATE.0 as isize) | (WS_EX_TOOLWINDOW.0 as isize));
+            if let Some((x, y, w_px, h_px)) = placed {
+                let _ = SetWindowPos(hw, Some(HWND_TOPMOST), x, y, w_px, h_px, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            } else {
+                let _ = SetWindowPos(hw, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+        }
+        let _ = win.with_webview(|v| unsafe {
+            let _ = v.controller().SetIsVisible(true);
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some((x, y, _, _)) = placed {
+            let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+        }
+        let _ = win.show();
+    }
+    let _ = win.emit("feel-popup-data", payload);
+    log::info!("feel-popup shown (preview={is_preview})");
 }
 
 /// The clips saved so far, newest first.
@@ -1869,7 +2795,7 @@ fn read_old_recordings(app: AppHandle) {
         loop {
             std::thread::sleep(Duration::from_secs(2));
             let st = app.state::<AppState>();
-            let busy = || st.old.paused() || st.exporting.lock().is_some() || st.updating.load(Ordering::Relaxed) || game_open(&app);
+            let busy = || st.old.paused() || st.export.is_running() || st.update.is_installing() || game_open(&app);
             if busy() {
                 net = None;
                 continue;
@@ -1908,7 +2834,7 @@ fn read_old_recordings(app: AppHandle) {
             let stop = || {
                 let mut l = last.lock();
                 if !l.1 && l.0.elapsed() > Duration::from_secs(1) {
-                    *l = (Instant::now(), st.old.paused() || st.updating.load(Ordering::Relaxed) || game_open(&app));
+                    *l = (Instant::now(), st.old.paused() || st.update.is_installing() || game_open(&app));
                 }
                 l.1
             };
@@ -1923,7 +2849,7 @@ fn read_old_recordings(app: AppHandle) {
             };
             crew_now(&st);
             // A video being made gets the PC once those at it are done.
-            let enough = || st.exporting.lock().is_some();
+            let enough = || st.export.is_running();
             log::info!("old recordings: {} to read, {} to go through again, PC use {:?}", st.old.waiting(), st.old.again(), st.settings.lock().import_level);
             let res = st.old.read_waiting(&player, &prof, &enough, net.as_ref().and_then(Option::as_ref), &stop, &told);
             st.reading.lock().clear();
@@ -1949,17 +2875,6 @@ fn youtube_vault(config: &Config) -> WindowsVault {
     WindowsVault::new(if config.test { "VSHUB Clips test/YouTube" } else { "VSHUB Clips/YouTube" })
 }
 
-/// Marks signing in or uploading as going on, one at a time.
-fn youtube_begin(state: &AppState) -> Result<Arc<AtomicBool>, String> {
-    let mut busy = state.youtube.lock();
-    if busy.is_some() {
-        return Err("Something is already on its way to YouTube.".into());
-    }
-    let stop = Arc::new(AtomicBool::new(false));
-    *busy = Some(stop.clone());
-    Ok(stop)
-}
-
 #[derive(Serialize)]
 struct YoutubeStatus {
     connected: bool,
@@ -1979,18 +2894,16 @@ fn youtube_status() -> Option<YoutubeStatus> {
 #[tauri::command]
 async fn youtube_connect(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let config = youtube_config()?;
-    let stop = youtube_begin(&state)?;
+    let guard = state.youtube.begin_connect()?;
+    let stop = guard.cancel_flag();
     let res = tauri::async_runtime::spawn_blocking(move || {
         let vault = youtube_vault(&config);
         youtube::connect(&config, &vault, &open_page, &|| stop.load(Ordering::Relaxed)).map_err(|e| e.to_string())
     })
     .await;
-    *state.youtube.lock() = None;
+    drop(guard);
     // Back from the browser.
-    let h = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        show_main(&h);
-    });
+    show_main(&app);
     res.map_err(|e| e.to_string())?
 }
 
@@ -1998,10 +2911,8 @@ async fn youtube_connect(app: AppHandle, state: State<'_, AppState>) -> Result<(
 #[tauri::command(async)]
 fn youtube_disconnect(state: State<'_, AppState>) -> Result<bool, String> {
     let config = youtube_config()?;
-    youtube_begin(&state)?;
-    let res = youtube::disconnect(&config, &youtube_vault(&config));
-    *state.youtube.lock() = None;
-    res.map_err(|e| e.to_string())
+    let _guard = state.youtube.begin_disconnect()?;
+    youtube::disconnect(&config, &youtube_vault(&config)).map_err(|e| e.to_string())
 }
 
 #[derive(Clone, Serialize)]
@@ -2021,8 +2932,8 @@ struct YoutubeEvent {
 fn youtube_publish(app: AppHandle, state: State<'_, AppState>, path: String, post: youtube::Post) -> Result<(), String> {
     let config = youtube_config()?;
     let file = finals_core::clips::checked(&state.store()?.root, path.as_ref()).map_err(|e| e.to_string())?;
-    let stop = youtube_begin(&state)?;
-    let busy = state.youtube.clone();
+    let guard = state.youtube.begin_publish()?;
+    let stop = guard.cancel_flag();
     std::thread::spawn(move || {
         let ev = |progress: f64, waiting: bool| YoutubeEvent { path: path.clone(), progress, waiting, video: None, error: None };
         let mut last = (-1.0f64, false);
@@ -2037,7 +2948,7 @@ fn youtube_publish(app: AppHandle, state: State<'_, AppState>, path: String, pos
             }
         };
         let res = youtube::publish(&config, &youtube_vault(&config), &post, &file, &mut progress, stop);
-        *busy.lock() = None;
+        drop(guard);
         let done = match res {
             Ok(v) => YoutubeEvent { video: Some(v), ..ev(1.0, false) },
             Err(e) => YoutubeEvent { error: Some(e.to_string()), ..ev(0.0, false) },
@@ -2050,9 +2961,7 @@ fn youtube_publish(app: AppHandle, state: State<'_, AppState>, path: String, pos
 /// Stops signing in or uploading.
 #[tauri::command]
 fn youtube_stop(state: State<AppState>) {
-    if let Some(stop) = state.youtube.lock().as_ref() {
-        stop.store(true, Ordering::Relaxed);
-    }
+    state.youtube.cancel();
 }
 
 /// Opens one of the pages around publishing; no address comes from the UI.
@@ -2086,7 +2995,7 @@ fn updates_on(app: &AppHandle) -> bool {
 fn update_blocked_by(app: &AppHandle) -> Option<&'static str> {
     let st = app.state::<AppState>();
     let game_open = finals_core::game::find_process(&st.settings.lock().game_process).is_some();
-    let saving = st.exporting.lock().is_some();
+    let saving = st.export.is_running();
     finals_core::updates::blocked(game_open, st.engine.status.lock().as_ref(), saving)
 }
 
@@ -2102,7 +3011,7 @@ fn check_failed(e: tauri_plugin_updater::Error) -> String {
 async fn find_update(app: &AppHandle) -> Result<Option<UpdateInfo>, String> {
     let found = app.updater().map_err(|e| e.to_string())?.check().await.map_err(check_failed)?;
     let info = found.map(|u| UpdateInfo { version: u.version.clone(), current: u.current_version.clone(), notes: u.body.clone().unwrap_or_default() });
-    *app.state::<AppState>().update.lock() = info.clone();
+    app.state::<AppState>().update.set_available(info.clone());
     if let Some(i) = &info {
         log::info!("update available: {} -> {}", i.current, i.version);
         let _ = app.emit("update-available", i);
@@ -2133,7 +3042,7 @@ fn app_version() -> &'static str {
 
 #[tauri::command]
 fn get_update(state: State<AppState>) -> Option<UpdateInfo> {
-    state.update.lock().clone()
+    state.update.current()
 }
 
 #[tauri::command]
@@ -2145,7 +3054,7 @@ async fn check_update(app: AppHandle) -> Result<Option<UpdateInfo>, String> {
 }
 
 /// Asked while the update window is open, to say what it's waiting for.
-#[tauri::command]
+#[tauri::command(async)]
 fn update_blocked(app: AppHandle) -> Option<&'static str> {
     update_blocked_by(&app)
 }
@@ -2157,13 +3066,10 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
     if !updates_on(&app) {
         return Err("This version doesn't update itself.".into());
     }
-    let st = app.state::<AppState>();
-    if st.updating.swap(true, Ordering::SeqCst) {
-        return Err("Already updating.".into());
-    }
+    let _guard = app.state::<AppState>().update.begin_install()?;
     let stopped = Arc::new(AtomicBool::new(false));
     let res = download_and_install(&app, stopped.clone()).await;
-    st.updating.store(false, Ordering::SeqCst);
+    drop(_guard);
     if stopped.load(Ordering::SeqCst) {
         // The installer didn't start, but the engine is already stopped: start
         // over, or the next match wouldn't be recorded.
@@ -2267,13 +3173,20 @@ fn window_logo(w: &tauri::WebviewWindow) {
 /// Tells the window's page whether it's seen. In the tray or minimized it's
 /// asked to draw nothing and to use as little memory as it can; it still hears
 /// everything, so it's up to date when it's back.
-fn rest_window(w: &tauri::WebviewWindow) {
+fn rest_window(app: &AppHandle, w: &tauri::WebviewWindow) {
+    if w.label() != "main" {
+        return;
+    }
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     use windows::core::Interface;
-    static RESTING: AtomicBool = AtomicBool::new(false);
     let rest = !w.is_visible().unwrap_or(true) || w.is_minimized().unwrap_or(false);
-    if RESTING.swap(rest, Ordering::Relaxed) == rest {
-        return;
+    let next = if rest { MainWindowVis::Resting } else { MainWindowVis::Visible };
+    if let Some(st) = app.try_state::<AppState>() {
+        let mut vis = st.main_vis.lock();
+        if *vis == next {
+            return;
+        }
+        *vis = next;
     }
     let told = w.with_webview(move |v| unsafe {
         let level = if rest { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
@@ -2289,16 +3202,51 @@ fn rest_window(w: &tauri::WebviewWindow) {
     }
 }
 
-/// Shows the main window, creating it first if the app started in the tray
-/// (the web view isn't loaded until someone opens it). Returns true if it
-/// already existed.
+/// Shows the main window, creating it on a background thread if it doesn't
+/// exist yet (never inside `run_on_main_thread`, avoiding WebView2 STA deadlocks).
+/// Returns true if it already existed.
 fn show_main(app: &AppHandle) -> bool {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
-        rest_window(&w);
+        rest_window(app, &w);
         let _ = w.set_focus();
         return true;
+    }
+    if let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == "main").cloned() {
+        let h = app.clone();
+        let build_lock = app.try_state::<AppState>().map(|st| st.main_build.clone());
+        std::thread::spawn(move || {
+            let _guard = build_lock.as_ref().and_then(|m| m.try_lock());
+            if build_lock.is_some() && _guard.is_none() {
+                return;
+            }
+            if let Some(w) = h.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                rest_window(&h, &w);
+                let _ = w.set_focus();
+                return;
+            }
+            match tauri::WebviewWindowBuilder::from_config(&h, &cfg).and_then(|b| b.build()) {
+                Ok(w) => {
+                    window_logo(&w);
+                    let _ = w.set_focus();
+                }
+                Err(e) => log::error!("couldn't open the window: {e}"),
+            }
+        });
+    }
+    false
+}
+
+/// Creates the main window directly during `setup` (before the event loop starts).
+fn show_main_startup(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return;
     }
     if let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == "main") {
         match tauri::WebviewWindowBuilder::from_config(app, cfg).and_then(|b| b.build()) {
@@ -2309,7 +3257,6 @@ fn show_main(app: &AppHandle) -> bool {
             Err(e) => log::error!("couldn't open the window: {e}"),
         }
     }
-    false
 }
 
 const SHOW_EVENT: windows::core::PCWSTR = windows::core::w!("Local\\VshubClipsShow");
@@ -2323,10 +3270,7 @@ fn listen_for_show(app: AppHandle) {
     std::thread::spawn(move || loop {
         let h = windows::Win32::Foundation::HANDLE(ev as *mut _);
         unsafe { WaitForSingleObject(h, INFINITE) };
-        let a = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            show_main(&a);
-        });
+        show_main(&app);
     });
 }
 
@@ -2341,6 +3285,7 @@ fn signal_running_instance() {
 
 fn main() {
     finals_core::logging::init(Some(&config_dir().join("logs").join("app.log")));
+    let _ = rustls::crypto::ring::default_provider().install_default();
     std::panic::set_hook(Box::new(|info| {
         log::error!("panic: {info}");
     }));
@@ -2406,15 +3351,84 @@ fn main() {
             let _ = app.asset_protocol_scope().allow_directory(&settings.recordings_dir, true);
 
             let h2 = handle.clone();
+            if settings.share_data {
+                if let Some(base) = finals_core::community::endpoint() {
+                    let h_sync = handle.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                        if let Some(st) = h_sync.try_state::<AppState>() {
+                            if let Ok(rows) = shared_rows_v2(&st) {
+                                let ledger = config_dir().join("community_sync.json");
+                                let cache = config_dir().join("community_cache.json");
+                                match finals_core::community::sync_pending(base, &rows, &ledger) {
+                                    Ok(n) if n > 0 => {
+                                        log::info!("community sync on startup: sent {n}");
+                                        let _ = std::fs::remove_file(&cache);
+                                        let _ = h_sync.emit("community-updated", n);
+                                    }
+                                    Ok(_) => {}
+                                    Err(e) => log::warn!("community sync on startup: {e:#}"),
+                                }
+                            }
+                        }
+                    });
+                }
+            }
             // The last game finished while THE FINALS was open: shown when it closes.
             let last_game: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
             let on_event: Arc<dyn Fn(EngineEvent) + Send + Sync> = Arc::new(move |ev| match ev {
                 EngineEvent::Status(s) => {
+                    if s.phase == finals_core::session::Phase::InMatch {
+                        if let Some(st) = h2.try_state::<AppState>() {
+                            st.popup.hide(None);
+                        }
+                    }
                     let _ = h2.emit("status", s);
                 }
                 EngineEvent::SessionSaved(id) => {
                     *last_game.lock() = Some(id.clone());
-                    let _ = h2.emit("session-saved", id);
+                    let _ = h2.emit("session-saved", id.clone());
+                    if let Some(st) = h2.try_state::<AppState>() {
+                        let (popup_on, share_on) = {
+                            let cfg = st.settings.lock();
+                            (cfg.post_match_popup, cfg.share_data)
+                        };
+                        if let Ok(store) = st.store() {
+                            if let Ok(sess) = store.load_session(&id) {
+                                if popup_on && !sess.private && sess.ended_ms.is_some() && sess.feeling.is_none() {
+                                    let payload = FeelPopupPayload {
+                                        generation: 0,
+                                        id: sess.id.clone(),
+                                        map: sess.map.clone(),
+                                        mode: sess.mode.clone(),
+                                        result: sess.result,
+                                        elims: sess.totals.elims,
+                                        deaths: sess.totals.deaths,
+                                        preview: false,
+                                    };
+                                    st.popup.show(payload);
+                                }
+                            }
+                            if share_on {
+                                if let Some(base) = finals_core::community::endpoint() {
+                                    let cid = ensure_cohort_id(&st);
+                                    let all = store.list_sessions();
+                                    let rows = finals_core::community::build_all(&all, env!("CARGO_PKG_VERSION"), cid.as_deref(), None);
+                                    let ledger = config_dir().join("community_sync.json");
+                                    let cache = config_dir().join("community_cache.json");
+                                    let h_emit = h2.clone();
+                                    std::thread::spawn(move || {
+                                        if let Ok(n) = finals_core::community::sync_pending(base, &rows, &ledger) {
+                                            if n > 0 {
+                                                let _ = std::fs::remove_file(&cache);
+                                                let _ = h_emit.emit("community-updated", n);
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                    }
                 }
                 EngineEvent::GameClosed => {
                     // Popping up while the game is open would steal focus from
@@ -2435,15 +3449,14 @@ fn main() {
                         None => true,
                     };
                     if away {
-                        let h3 = h2.clone();
-                        let _ = h2.run_on_main_thread(move || {
-                            if show_main(&h3) {
-                                let _ = h3.emit("open-game", id);
-                            } else {
-                                // A new window asks for it once loaded.
-                                *h3.state::<AppState>().open_game.lock() = Some(id);
+                        if let Some(st) = h2.try_state::<AppState>() {
+                            if h2.get_webview_window("main").is_none() {
+                                *st.open_game.lock() = Some(id.clone());
                             }
-                        });
+                        }
+                        if show_main(&h2) {
+                            let _ = h2.emit("open-game", id);
+                        }
                     }
                 }
                 EngineEvent::SessionUpdated(id) => {
@@ -2458,7 +3471,21 @@ fn main() {
             if std::env::args().any(|a| a == "--overhead-test") {
                 let _ = eng.tx.send(Command::OverheadTest);
             }
-            app.manage(AppState { settings: Mutex::new(settings.clone()), engine: eng, open_game: Mutex::new(None), exporting: Arc::new(Mutex::new(None)), stop_export: Default::default(), update: Mutex::new(None), updating: Default::default(), mic_test: Mutex::new(None), check: Mutex::new(None), youtube: Default::default(), old: Default::default(), reading: Default::default() });
+            app.manage(AppState {
+                settings: Mutex::new(settings.clone()),
+                engine: eng,
+                open_game: Mutex::new(None),
+                export: Arc::new(ExportSlot::new()),
+                update: Arc::new(UpdateSlot::new()),
+                mic_test: Mutex::new(None),
+                check: Mutex::new(None),
+                youtube: Arc::new(YoutubeSlot::new()),
+                old: Default::default(),
+                reading: Default::default(),
+                popup: PopupController::new(handle.clone()),
+                main_vis: Mutex::new(MainWindowVis::Visible),
+                main_build: Arc::new(Mutex::new(())),
+            });
             app.state::<AppState>().old.open(&settings.recordings_dir);
             finals_core::share::clear_old(&finals_core::share::folder());
             if engine::records() || on_trial() {
@@ -2474,7 +3501,7 @@ fn main() {
                 watch_for_updates(handle.clone());
             }
             if !tray_start {
-                show_main(&handle);
+                show_main_startup(&handle);
             }
 
             // Tray
@@ -2520,9 +3547,22 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() != "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    if window.label() == "feel-popup" {
+                        if let Some(st) = window.try_state::<AppState>() {
+                            st.popup.hide(None);
+                            return;
+                        }
+                    }
+                    let _ = window.hide();
+                }
+                return;
+            }
             // Minimizing is a change of size too, and so is coming back.
             if let WindowEvent::Resized(_) = event && let Some(w) = window.get_webview_window(window.label()) {
-                rest_window(&w);
+                rest_window(window.app_handle(), &w);
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let st = window.state::<AppState>();
@@ -2530,7 +3570,7 @@ fn main() {
                     api.prevent_close();
                     let _ = window.hide();
                     if let Some(w) = window.get_webview_window(window.label()) {
-                        rest_window(&w);
+                        rest_window(window.app_handle(), &w);
                     }
                 } else {
                     stop_engine(&st);
@@ -2560,6 +3600,9 @@ fn main() {
             list_music,
             add_music,
             open_music_folder,
+            analyze_song_beats,
+            get_song_beats,
+            set_song_beats,
             youtube_status,
             youtube_connect,
             youtube_disconnect,
@@ -2610,7 +3653,13 @@ fn main() {
             last_overhead_report,
             set_session_feeling,
             community_preview,
+            community_patches,
+            community_reset_cohort,
             export_open_data,
+            get_feel_popup_data,
+            close_feel_popup,
+            resize_feel_popup,
+            test_feel_popup,
             open_path,
             open_config_dir,
             open_hub,
@@ -2681,5 +3730,80 @@ mod media_tests {
         std::fs::write(&outside, b"x").unwrap();
         let req = tauri::http::Request::builder().uri(format!("http://media.localhost/{}", enc(&outside))).body(Vec::new()).unwrap();
         assert_eq!(media_response(std::slice::from_ref(&root), &req).status(), 403);
+    }
+
+    #[test]
+    fn explicit_job_and_popup_state_machines() {
+        // ExportSlot: single-slot, cancelable, resets on Drop
+        let exp = Arc::new(ExportSlot::new());
+        assert!(!exp.is_running());
+        {
+            let g = exp.claim("job1").unwrap();
+            assert!(exp.is_running());
+            assert!(exp.claim("job2").is_err());
+            assert!(!g.cancelled());
+            exp.cancel();
+            assert!(g.cancelled());
+        }
+        assert!(!exp.is_running());
+        assert!(exp.claim("job2").is_ok());
+
+        // YoutubeSlot: single-slot, resets on Drop
+        let yt = Arc::new(YoutubeSlot::new());
+        {
+            let g = yt.begin_connect().unwrap();
+            assert!(yt.begin_publish().is_err());
+            assert!(yt.begin_disconnect().is_err());
+            let flag = g.cancel_flag();
+            assert!(!flag.load(Ordering::Relaxed));
+            yt.cancel();
+            assert!(flag.load(Ordering::Relaxed));
+        }
+        assert!(yt.begin_disconnect().is_ok());
+
+        // UpdateSlot: preserves Available info across failed/dropped install
+        let up = Arc::new(UpdateSlot::new());
+        let info = UpdateInfo { version: "0.28.0".into(), current: "0.27.0".into(), notes: "n".into() };
+        up.set_available(Some(info.clone()));
+        assert!(!up.is_installing());
+        {
+            let _g = up.begin_install().unwrap();
+            assert!(up.is_installing());
+            assert!(up.begin_install().is_err());
+        }
+        assert!(!up.is_installing());
+        assert_eq!(up.current().unwrap().version, "0.28.0");
+
+        // CaptionsSlot: single-slot download/remove
+        let cap = CaptionsSlot::new();
+        {
+            let mut g = cap.state.lock();
+            let c = Arc::new(AtomicBool::new(false));
+            *g = CaptionsModelState::Downloading(c.clone());
+            drop(g);
+            cap.stop_download();
+            assert!(c.load(Ordering::Relaxed));
+            *cap.state.lock() = CaptionsModelState::Idle;
+        }
+
+        // PopupState: monotonic generation prevents stale hide
+        let mut ps = PopupState::new();
+        let make = |id: &str| FeelPopupPayload {
+            generation: 0,
+            id: id.into(),
+            map: None,
+            mode: None,
+            result: None,
+            elims: 0,
+            deaths: 0,
+            preview: true,
+        };
+        let (g1, _) = ps.transition_show(make("a"));
+        let (g2, p2) = ps.transition_show(make("b"));
+        assert!(g2 > g1);
+        assert!(!ps.transition_hide(Some(g1)));
+        assert_eq!(ps.current().unwrap().id, p2.id);
+        assert!(ps.transition_hide(Some(g2)));
+        assert!(ps.current().is_none());
     }
 }

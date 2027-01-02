@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use crate::hud::{HudProfile, any_match};
 use crate::text::{best_name_match, levenshtein, name_similarity, norm_alnum, parse_cell, parse_int, same_team_colour};
-use crate::types::{EndKind, Observation, OcrLine, OcrWord, ScoreRow, Signal, Source};
+use crate::types::{CashoutEventKind, DamageSource, EndKind, Observation, OcrLine, OcrWord, ScoreRow, Signal, Source};
 use crate::weapon::{Cut, IconRead, Votes};
 
 // Killfeed entries can show up a few seconds after the popup, so hold
@@ -159,6 +159,11 @@ pub struct Detector {
     last_final_board: i64,
     last_rs_update: ((Option<i32>, Option<i32>, Option<i32>), i64),
     rs_update_sent: (Option<i32>, Option<i32>, Option<i32>),
+    last_modifier: ((Option<String>, Option<String>), i64),
+    last_cashout: (Option<CashoutEventKind>, i64),
+    last_world_event: (String, i64),
+    last_recap: i64,
+    last_loadout: (String, i64),
 }
 
 impl Detector {
@@ -196,6 +201,11 @@ impl Detector {
             last_final_board: 0,
             last_rs_update: ((None, None, None), 0),
             rs_update_sent: (None, None, None),
+            last_modifier: ((None, None), i64::MIN / 2),
+            last_cashout: (None, i64::MIN / 2),
+            last_world_event: (String::new(), i64::MIN / 2),
+            last_recap: i64::MIN / 2,
+            last_loadout: (String::new(), i64::MIN / 2),
             self_cands: Vec::new(),
             last_full: None,
             contracts_t: i64::MIN / 2,
@@ -400,6 +410,12 @@ impl Detector {
                         self.last_death_bar = t;
                     }
                     self.death_seen(t, killer, read, Source::DeathScreen, 0.8);
+                    if t - self.last_recap > 12_000 {
+                        if let Some((total_damage, attackers, sources)) = parse_death_recap(&obs.lines, rules.death_card_rect) {
+                            self.last_recap = t;
+                            out.push(Signal::DeathRecap { t, total_damage, attackers, sources });
+                        }
+                    }
                 }
             }
         }
@@ -447,6 +463,13 @@ impl Detector {
                 }
                 self.last_map = (name, t);
             }
+            if let Some((variant, weather)) = detect_map_modifier(&lines) {
+                let key = (variant.clone(), weather.clone());
+                if !(self.last_modifier.0 == key && t - self.last_modifier.1 < 60_000) {
+                    out.push(Signal::MapModifier { t, variant, weather });
+                }
+                self.last_modifier = (key, t);
+            }
         }
 
         // Main-menu frames show playlist tiles with mode names: don't read those
@@ -465,6 +488,25 @@ impl Detector {
             let board = count_headers(&self.prof, &lines) >= rules.scoreboard_min_headers;
             if board || t - self.last_menu >= 5_000 {
                 self.detect_heading_mode(t, &lines, board, &mut out);
+            }
+            if !board {
+                if let Some(lo) = crate::loadout::detect_loadout_from_ocr(&obs.lines) {
+                    let sig = format!(
+                        "{}|{}|{}",
+                        lo.weapon.as_deref().unwrap_or(""),
+                        lo.specialization.as_deref().unwrap_or(""),
+                        lo.gadgets.join(",")
+                    );
+                    if self.last_loadout.0 != sig || t - self.last_loadout.1 > 30_000 {
+                        self.last_loadout = (sig, t);
+                        out.push(Signal::Loadout {
+                            t,
+                            weapon: lo.weapon,
+                            specialization: lo.specialization,
+                            gadgets: lo.gadgets,
+                        });
+                    }
+                }
             }
         }
         // While the row-by-row read works, the full-screen read only gives the
@@ -1091,6 +1133,18 @@ impl Detector {
                     out.push(Signal::Mode { t, name: name.clone(), tournament });
                 }
                 self.last_mode = (name, t);
+            }
+            if let Some(kind) = detect_cashout_banner(u) {
+                if !(self.last_cashout.0 == Some(kind) && t - self.last_cashout.1 < 6_000) {
+                    out.push(Signal::Cashout { t, kind, team: None });
+                    self.last_cashout = (Some(kind), t);
+                }
+            }
+            if let Some(ev_name) = detect_world_event(u) {
+                if !(self.last_world_event.0 == ev_name && t - self.last_world_event.1 < 30_000) {
+                    out.push(Signal::WorldEvent { t, name: ev_name.to_string() });
+                    self.last_world_event = (ev_name.to_string(), t);
+                }
             }
         }
     }
@@ -1739,7 +1793,7 @@ pub fn parse_roster(prof: &HudProfile, player: &str, lines: &[OcrLine]) -> Optio
                 "H" => Some('H'),
                 _ => None,
             });
-        rows.push(RosterRow { name, rgb: if own { None } else { w.rgb }, own, stats, build, tag, rs: None, cells: false, id: None });
+        rows.push(RosterRow { name, rgb: if own { None } else { w.rgb }, own, stats, build, tag, rs: None, cells: false, id: None, console: None });
     }
     if rows.len() < 3 {
         return None;
@@ -2122,6 +2176,9 @@ struct RowIcon {
     victim: String,
     votes: Votes,
     sent: Option<String>,
+    /// Headshot marker reads seen for this row.
+    hs_votes: u32,
+    hs_sent: bool,
     /// The row may be another kill's from here on.
     closed: bool,
     /// Its icon as read, while nobody can name it.
@@ -2133,7 +2190,7 @@ struct RowIcon {
 
 impl RowIcon {
     fn new(t: i64, killer: &str, victim: &str) -> Self {
-        Self { t, killer: killer.into(), victim: victim.into(), votes: Votes::default(), sent: None, closed: false, cuts: Vec::new(), seen: Vec::new(), told: false }
+        Self { t, killer: killer.into(), victim: victim.into(), votes: Votes::default(), sent: None, hs_votes: 0, hs_sent: false, closed: false, cuts: Vec::new(), seen: Vec::new(), told: false }
     }
 
     /// Reads of a row worth keeping: it's on screen for about 25.
@@ -2159,19 +2216,27 @@ impl RowIcon {
         Some(Signal::Row { t: self.t, killer: self.killer.clone(), victim: self.victim.clone(), at, x, y, icon })
     }
 
-    /// One more read. A signal when the answer changed.
-    fn read(&mut self, r: &IconRead) -> Option<Signal> {
+    /// One more read. Signals when the weapon or headshot answer changed.
+    fn read(&mut self, r: &IconRead) -> Vec<Signal> {
         if self.closed {
-            return None;
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        if r.headshot {
+            self.hs_votes += 1;
+            if !self.hs_sent && self.hs_votes >= 2 {
+                self.hs_sent = true;
+                out.push(Signal::Headshot { t: self.t, killer: self.killer.clone(), victim: self.victim.clone() });
+            }
         }
         self.votes.add(r);
         self.cuts.extend(r.cut.clone().filter(|_| self.cuts.len() < Self::KEEP));
         let weapon = self.votes.weapon().map(String::from);
-        if weapon == self.sent {
-            return None;
+        if weapon != self.sent {
+            self.sent = weapon.clone();
+            out.push(Signal::Weapon { t: self.t, killer: self.killer.clone(), victim: self.victim.clone(), weapon });
         }
-        self.sent = weapon.clone();
-        Some(Signal::Weapon { t: self.t, killer: self.killer.clone(), victim: self.victim.clone(), weapon })
+        out
     }
 }
 
@@ -2220,6 +2285,99 @@ impl Copies {
 /// opposed to a bare line with a "/" in it.
 fn rest_is_header(rest: &str, line: &str) -> bool {
     rest.len() < line.len()
+}
+
+fn detect_map_modifier(lines: &[OcrLine]) -> Option<(Option<String>, Option<String>)> {
+    const VARIANTS: [&str; 7] = [
+        "STANDARD ISSUE",
+        "SUSPENDED STRUCTURES",
+        "MOVING PLATFORMS",
+        "HIGH RISE",
+        "UNDER CONSTRUCTION",
+        "DUCK AND COVER",
+        "UP DOWN LEFT RIGHT",
+    ];
+    const WEATHERS: [&str; 6] = ["SANDSTORM", "NIGHT", "STORM", "RAIN", "SUNSET", "FOG"];
+    let mut variant = None;
+    let mut weather = None;
+    for l in lines {
+        let u = l.text.to_uppercase();
+        if u.contains('>') || l.words.len() > 6 {
+            continue;
+        }
+        if variant.is_none() {
+            if let Some(v) = VARIANTS.iter().find(|k| u.contains(**k)) {
+                variant = Some(title_case(v));
+            }
+        }
+        if weather.is_none() {
+            if let Some(w) = WEATHERS.iter().find(|k| u.split(|c: char| !c.is_alphabetic()).any(|tok| tok == **k)) {
+                weather = Some(title_case(w));
+            }
+        }
+    }
+    (variant.is_some() || weather.is_some()).then_some((variant, weather))
+}
+
+fn detect_cashout_banner(u: &str) -> Option<CashoutEventKind> {
+    let up = u.to_uppercase();
+    if up.contains("CASHOUT STOLEN") {
+        Some(CashoutEventKind::Stolen)
+    } else if up.contains("CASHOUT STARTED") {
+        Some(CashoutEventKind::Started)
+    } else if up.contains("CASHOUT COMPLETE") {
+        Some(CashoutEventKind::Completed)
+    } else if up.contains("DOUBLED CASHOUT") || up.contains("DOUBLE CASHOUT") {
+        Some(CashoutEventKind::Doubled)
+    } else {
+        None
+    }
+}
+
+fn detect_world_event(u: &str) -> Option<&'static str> {
+    const EVENTS: [(&str, &str); 8] = [
+        ("LOW GRAVITY", "Low Gravity"),
+        ("METEOR SHOWERS", "Meteor Showers"),
+        ("MEGA DAMAGE", "Mega Damage"),
+        ("ALIEN INVASION", "Alien Invasion"),
+        ("RETRO INVASION", "Retro Invasion"),
+        ("DEAD GO BOOM", "Dead Go Boom"),
+        ("ORBITAL LASERS", "Orbital Lasers"),
+        ("DEATH MATCH", "Death Match"),
+    ];
+    let up = u.to_uppercase();
+    EVENTS.iter().find(|(k, _)| up.contains(*k)).map(|(_, label)| *label)
+}
+
+/// Parses "<damage> by <name>" rows inside the death recap card.
+fn parse_death_recap(lines: &[OcrLine], rect: [f32; 4]) -> Option<(i32, u8, Vec<DamageSource>)> {
+    let [x, y, w, h] = rect;
+    let mut sources = Vec::new();
+    let mut total = 0i32;
+    for l in lines {
+        let Some(first) = l.words.first() else { continue };
+        let (cx, cy) = (first.cx(), first.cy());
+        if cx < x || cx > x + w || cy < y || cy > y + h {
+            continue;
+        }
+        let toks: Vec<&str> = l.words.iter().map(|wd| wd.text.as_str()).collect();
+        if let Some(by_pos) = toks.iter().position(|t| t.eq_ignore_ascii_case("by")) {
+            if by_pos >= 1 && by_pos + 1 < toks.len() {
+                let dmg_str: String = toks[by_pos - 1].chars().filter(|c| c.is_ascii_digit()).collect();
+                if let Ok(dmg) = dmg_str.parse::<i32>() {
+                    if (1..=1000).contains(&dmg) {
+                        total += dmg;
+                        sources.push(DamageSource { weapon: None, damage: dmg, team: None });
+                    }
+                }
+            }
+        }
+    }
+    if sources.is_empty() {
+        return None;
+    }
+    let attackers = sources.len().min(u8::MAX as usize) as u8;
+    Some((total, attackers, sources))
 }
 
 fn detect_map(maps: &[String], lines: &[OcrLine]) -> Option<String> {
@@ -2600,7 +2758,7 @@ mod tests {
             // Names are only taken in their team's colour.
             (o.lines[0].words[0].rgb, o.lines[0].words[2].rgb) = (Some([0, 133, 196]), Some([211, 62, 157]));
             let cy = o.lines[0].cy();
-            o.icons = vec![IconRead { y: cy, best: vec![(icon.into(), 0.95)], cut: None }, IconRead { y: cy + 0.03, best: vec![("Sword".into(), 0.99)], cut: None }];
+            o.icons = vec![IconRead { y: cy, best: vec![(icon.into(), 0.95)], headshot: false, cut: None }, IconRead { y: cy + 0.03, best: vec![("Sword".into(), 0.99)], headshot: false, cut: None }];
             o
         };
         // The row moves down as another comes in above it.
@@ -3907,7 +4065,7 @@ pub fn parse_rows(prof: &HudProfile, player: &str, lines: &[OcrLine]) -> Option<
         if !has_name && !own {
             continue;
         }
-        rows.push((ri, RosterRow { name: if has_name { name } else { player.to_string() }, rgb: if bright { None } else { w0.rgb }, own, stats, build, tag, rs, cells: true, id }));
+        rows.push((ri, RosterRow { name: if has_name { name } else { player.to_string() }, rgb: if bright { None } else { w0.rgb }, own, stats, build, tag, rs, cells: true, id, console: None }));
     }
     // A scoreboard has your row and a few more.
     if rows.len() < 3 || !rows.iter().any(|(_, r)| r.own) {
@@ -3990,4 +4148,44 @@ pub fn killfeed_rows(lines: &[OcrLine]) -> Vec<(String, String)> {
             (kc.is_some() || vc.is_some()).then_some((k, v))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod telemetry_v2_tests {
+    use super::*;
+
+    fn mk_line(words: &[(&str, f32, f32)]) -> OcrLine {
+        OcrLine::from_words(words.iter().map(|(t, x, y)| OcrWord { text: (*t).into(), x: *x, y: *y, w: 0.06, h: 0.02, rgb: None }).collect())
+    }
+
+    #[test]
+    fn detects_map_variant_and_weather() {
+        let lines = vec![mk_line(&[("SUSPENDED", 0.4, 0.3), ("STRUCTURES", 0.47, 0.3)]), mk_line(&[("FOG", 0.5, 0.34)])];
+        let got = detect_map_modifier(&lines);
+        assert_eq!(got, Some((Some("Suspended Structures".into()), Some("Fog".into()))));
+        assert_eq!(detect_map_modifier(&[mk_line(&[("A", 0.7, 0.1), (">", 0.76, 0.1), ("FOG", 0.8, 0.1)])]), None);
+    }
+
+    #[test]
+    fn detects_cashout_and_world_event_banners() {
+        assert_eq!(detect_cashout_banner("CASHOUT STOLEN"), Some(CashoutEventKind::Stolen));
+        assert_eq!(detect_cashout_banner("CASHOUT STARTED"), Some(CashoutEventKind::Started));
+        assert_eq!(detect_cashout_banner("DOUBLED CASHOUT"), Some(CashoutEventKind::Doubled));
+        assert_eq!(detect_cashout_banner("CASHOUT COMPLETE"), Some(CashoutEventKind::Completed));
+        assert_eq!(detect_cashout_banner("KILL"), None);
+        assert_eq!(detect_world_event("LOW GRAVITY"), Some("Low Gravity"));
+        assert_eq!(detect_world_event("METEOR SHOWERS"), Some("Meteor Showers"));
+        assert_eq!(detect_world_event("MEGA DAMAGE"), Some("Mega Damage"));
+        assert_eq!(detect_world_event("SOMETHING ELSE"), None);
+    }
+
+    #[test]
+    fn parses_death_recap_multi_attacker_lines() {
+        let lines = vec![
+            mk_line(&[("180", 0.35, 0.55), ("by", 0.40, 0.55), ("EnemyOne", 0.45, 0.55)]),
+            mk_line(&[("120", 0.35, 0.58), ("by", 0.40, 0.58), ("EnemyTwo", 0.45, 0.58)]),
+        ];
+        let (total, attackers, sources) = parse_death_recap(&lines, [0.25, 0.4, 0.5, 0.3]).expect("recap");
+        assert_eq!((total, attackers, sources.len()), (300, 2, 2));
+    }
 }

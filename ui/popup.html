@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>VSHUB Match Feeling</title>
+  <style>
+    @font-face { font-family: "Geist"; font-weight: 100 900; src: url(fonts/Geist.woff2) format("woff2"); }
+    :root { --bg:#121316; --panel:#1c1e24; --line:#323640; --text:#fff; --muted:#b8bcc8; --accent:#3822FF; --pick:#FFE600; --ok:#22FF98; --bad:#FF5722; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font: 13px/1.3 "Geist", "Segoe UI", system-ui, sans-serif; user-select: none; }
+    .stripe { height: 4px; background: linear-gradient(90deg, #3822FF 0 40%, #22FF98 40% 62%, #FFE600 62% 82%, #FF5722 82% 100%); }
+    .card { padding: 10px 12px 12px; min-height: calc(100% - 4px); display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-top: 0; overflow: hidden; }
+    .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .meta { min-width: 0; }
+    .meta b { display: block; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .meta small { color: var(--muted); font-size: 11.5px; }
+    .x { width: 24px; height: 24px; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 16px; border-radius: 2px; line-height: 1; }
+    .x:hover { background: #2b2f39; color: #fff; }
+    .row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; }
+    .fb { border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 2px; padding: 6px 2px; cursor: pointer; font: inherit; font-size: 11px; display: flex; flex-direction: column; align-items: center; gap: 1px; }
+    .fb b { font-size: 14px; line-height: 1; }
+    .fb:hover { border-color: #6b7280; background: #252830; }
+    .fb.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .tags { display: flex; flex-wrap: wrap; gap: 4px; }
+    .tags[hidden] { display: none; }
+    .tg { border: 1px solid var(--line); background: var(--panel); color: var(--muted); border-radius: 2px; padding: 3px 7px; font: inherit; font-size: 11px; cursor: pointer; }
+    .tg.on { background: #fff; color: #0d0d0d; border-color: #fff; font-weight: 600; }
+    .ok { color: var(--ok); font-size: 11.5px; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="stripe"></div>
+  <div class="card" id="card">
+    <div class="top">
+      <div class="meta">
+        <b id="pp-title">How did this match feel?</b>
+        <small id="pp-sub"></small>
+      </div>
+      <button class="x" id="pp-close" aria-label="Close">×</button>
+    </div>
+    <div class="row" id="pp-feel"></div>
+    <div class="tags" id="pp-tags" hidden></div>
+    <div class="ok" id="pp-saved" hidden></div>
+  </div>
+  <script src="locales/es.js"></script>
+  <script src="locales/pt-BR.js"></script>
+  <script src="i18n.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

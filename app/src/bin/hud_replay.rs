@@ -1505,7 +1505,7 @@ fn main() -> Result<()> {
             let music = args.iter().find_map(|a| a.strip_prefix("--music=")).map(|m| {
                 let mut it = m.rsplitn(3, ',');
                 let (Some(balance), Some(from), Some(path)) = (it.next(), it.next(), it.next()) else { anyhow::bail!("--music=<file>,<from ms>,<balance 0..1>") };
-                Ok(finals_core::music::Track { path: path.into(), from_ms: from.parse()?, balance: balance.parse()? })
+                Ok(finals_core::music::Track { path: path.into(), from_ms: from.parse()?, balance: balance.parse()?, extra: Vec::new(), hits_ms: Vec::new(), match_end: false, sync_beats: false, reorder_clips: false })
             }).transpose()?;
             // --at=<ms>,<ms>...: the big moment of each clip, counted in its file, with --slow, --zoom or both.
             let on = |name: &str| args.iter().any(|a| a == name);

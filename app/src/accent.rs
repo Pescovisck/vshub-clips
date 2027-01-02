@@ -16,6 +16,11 @@ pub const FINALE_TAIL_MS: i64 = 900;
 /// Video and audio fade-to-black length at the end of a video ending on an elim.
 pub const FADE_OUT_MS: i64 = 1_000;
 
+/// Typical lag between an elimination occurring on screen and the kill feed
+/// row being read (~3 Hz OCR poll + UI fade-in). During 2.5x slow motion,
+/// 350 ms of footage is 875 ms of playback time.
+pub const ELIM_LAG_MS: i64 = 350;
+
 /// Minimum time between two accented elims inside one clip.
 const HIT_GAP_MS: i64 = 2_600;
 /// Minimum time between two slow-motion hits inside one clip.
@@ -111,6 +116,38 @@ impl Hump {
     }
 }
 
+/// Curated editing style preset that coordinates effect mix, transition pacing,
+/// beat-sync reach, and visual impact intensity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Style {
+    Clean,
+    #[default]
+    Montage,
+    Hype,
+}
+
+/// Visual impact accent offsets for a single frame (peaks right on the actual
+/// elimination frame, accounting for `ELIM_LAG_MS`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Impact {
+    pub shake_x: f32,
+    pub shake_y: f32,
+    pub split: f32,
+    pub flash: f32,
+    pub punch_zoom: f32,
+}
+
+impl Impact {
+    pub const NONE: Self = Self { shake_x: 0.0, shake_y: 0.0, split: 0.0, flash: 0.0, punch_zoom: 1.0 };
+}
+
+impl Default for Impact {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
 /// One moment inside a clip that gets slow motion, a closer look, or both.
 /// Times are in ticks, counted in the clip's file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +158,8 @@ pub struct Hit {
     pub zoom: bool,
     /// Stays slow and close through the end of the clip (last elim of the video).
     pub stay: bool,
+    /// Visual impact intensity on the elimination frame (0 = off, 1..=100).
+    pub impact: u8,
 }
 
 /// What happens at the accented moments of a clip. By itself: nothing.
@@ -134,7 +173,32 @@ const TICKS: f64 = TICKS_PER_MS as f64;
 impl Accent {
     /// A single accent hit that rises and falls back.
     pub fn one(at: i64, slow: bool, zoom: bool) -> Self {
-        Self { hits: vec![Hit { at, slow, zoom, stay: false }] }
+        Self { hits: vec![Hit { at, slow, zoom, stay: false, impact: 0 }] }
+    }
+
+    /// Computes micro screen-shake, RGB split, kill-flash/vignette pop, and
+    /// punch zoom at footage timestamp `t` (in ticks).
+    pub fn impact_at(&self, t: i64) -> Impact {
+        let mut out = Impact::NONE;
+        for h in &self.hits {
+            if h.impact == 0 {
+                continue;
+            }
+            let ms = (t - h.at) as f64 / TICKS + ELIM_LAG_MS as f64;
+            if !(-30.0..=260.0).contains(&ms) {
+                continue;
+            }
+            let attack = if ms < 0.0 { rise((ms + 30.0) / 30.0) } else { 1.0 };
+            let decay = if ms > 0.0 { (-ms / 85.0).exp() * (1.0 - rise((ms - 210.0) / 50.0)) } else { 1.0 };
+            let env = (attack * decay) as f32;
+            let s = (h.impact.min(100) as f32) / 100.0;
+            out.shake_x = (out.shake_x + 0.009 * env * s * (ms * 0.21).sin() as f32).clamp(-0.015, 0.015);
+            out.shake_y = (out.shake_y + 0.006 * env * s * (ms * 0.34 + 1.1).cos() as f32).clamp(-0.012, 0.012);
+            out.split = out.split.max(0.0085 * env * s);
+            out.flash = out.flash.max(env * env * s);
+            out.punch_zoom = out.punch_zoom.max(1.0 + 0.045 * env * s);
+        }
+        out
     }
 
     /// Does any hit run in slow motion?
@@ -209,6 +273,7 @@ pub struct PlannedHit {
     pub slow: bool,
     pub zoom: bool,
     pub stay: bool,
+    pub impact: u8,
 }
 
 /// Planned effects across all clips of a reel or single clip.
@@ -230,6 +295,7 @@ enum Look {
 }
 
 const LOOKS: [Look; 3] = [Look::Zoom, Look::Slow, Look::Both];
+const HYPE_LOOKS: [Look; 4] = [Look::Both, Look::Zoom, Look::Slow, Look::Both];
 
 /// splitmix64, matching `transition.rs`.
 fn random(seed: &mut u64) -> u64 {
@@ -240,16 +306,36 @@ fn random(seed: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// Deterministically plans interchangeable zoom, slow-motion, and combined hits
-/// across any well-spaced eliminations in `clips`. When the last clip contains
-/// an elimination, it ends on that elimination with slow+zoom staying through
-/// a fade to black.
+/// Deterministically plans interchangeable zoom, slow-motion, combined hits,
+/// and optional visual impacts using the default `Montage` style.
 pub fn plan(clips: &[ClipInput]) -> Plan {
+    plan_with(clips, Style::Montage, false)
+}
+
+/// Deterministically plans effects across well-spaced eliminations in `clips`
+/// according to the selected editing `style` and `impacts` flag.
+pub fn plan_with(clips: &[ClipInput], style: Style, impacts: bool) -> Plan {
     if clips.is_empty() {
         return Plan::default();
     }
+    let (hit_gap, slow_gap, bag_src): (i64, i64, &[Look]) = match style {
+        Style::Clean => (2_800, i64::MAX, &[Look::Zoom]),
+        Style::Montage => (HIT_GAP_MS, SLOW_GAP_MS, &LOOKS),
+        Style::Hype => (1_800, 3_600, &HYPE_LOOKS),
+    };
+    let impact_lvl = if !impacts {
+        0
+    } else {
+        match style {
+            Style::Clean => 45,
+            Style::Montage => 60,
+            Style::Hype => 100,
+        }
+    };
+    // Seed only from elimination timestamps so adjusting clip cut points during
+    // beat sync never flips Zoom/Slow/Both assignments.
     let mut seed = clips.iter().fold(0x9E37_79B9_7F4A_7C15u64, |h, c| {
-        let h = (h ^ c.from_ms as u64).wrapping_mul(0x100_0000_01B3).rotate_left(23) ^ c.to_ms as u64;
+        let h = h.wrapping_mul(0x100_0000_01B3).rotate_left(19) ^ (c.elims_ms.len() as u64);
         c.elims_ms.iter().fold(h, |h, &t| (h ^ t as u64).wrapping_mul(0x100_0000_01B3).rotate_left(17))
     });
 
@@ -276,7 +362,7 @@ pub fn plan(clips: &[ClipInput]) -> Plan {
     for (ci, c) in clips.iter().enumerate() {
         let end_ms = if ci == last_idx { last_to_ms.unwrap_or(c.to_ms) } else { c.to_ms };
         let max_ms = if ci == last_idx {
-            finale_at.map_or(end_ms - EDGE_END_MS, |f| f - HIT_GAP_MS)
+            finale_at.map_or(end_ms - EDGE_END_MS, |f| f - hit_gap)
         } else {
             end_ms - EDGE_END_MS
         };
@@ -292,7 +378,7 @@ pub fn plan(clips: &[ClipInput]) -> Plan {
 
         let mut kept: Vec<i64> = Vec::new();
         for t in candidates {
-            if kept.last().is_none_or(|&prev| t - prev >= HIT_GAP_MS) {
+            if kept.last().is_none_or(|&prev| t - prev >= hit_gap) {
                 kept.push(t);
             }
         }
@@ -300,13 +386,13 @@ pub fn plan(clips: &[ClipInput]) -> Plan {
         let mut clip_hits = Vec::new();
         let mut last_slow_ms: Option<i64> = None;
         for at_ms in kept {
-            let near_prev_slow = last_slow_ms.is_some_and(|prev| at_ms - prev < SLOW_GAP_MS);
-            let near_finale = ci == last_idx && finale_at.is_some_and(|f| f - at_ms < SLOW_GAP_MS);
-            let look = if near_prev_slow || near_finale {
+            let near_prev_slow = last_slow_ms.is_some_and(|prev| at_ms - prev < slow_gap);
+            let near_finale = ci == last_idx && finale_at.is_some_and(|f| f - at_ms < slow_gap);
+            let look = if style == Style::Clean || near_prev_slow || near_finale {
                 Look::Zoom
             } else {
                 if left.is_empty() {
-                    left = LOOKS.to_vec();
+                    left = bag_src.to_vec();
                 }
                 let mut n = (random(&mut seed) % left.len() as u64) as usize;
                 if Some(left[n]) == last_look && left.len() > 1 {
@@ -324,12 +410,12 @@ pub fn plan(clips: &[ClipInput]) -> Plan {
             if slow {
                 last_slow_ms = Some(at_ms);
             }
-            clip_hits.push(PlannedHit { at_ms, slow, zoom, stay: false });
+            clip_hits.push(PlannedHit { at_ms, slow, zoom, stay: false, impact: impact_lvl });
         }
 
         if ci == last_idx {
             if let Some(f) = finale_at {
-                clip_hits.push(PlannedHit { at_ms: f, slow: true, zoom: true, stay: true });
+                clip_hits.push(PlannedHit { at_ms: f, slow: style != Style::Clean, zoom: true, stay: true, impact: impact_lvl });
             }
         }
         hits.push(clip_hits);
@@ -443,6 +529,181 @@ impl Slowed {
     }
 }
 
+/// One clip considered when reordering a reel to match music beat gaps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReorderClip {
+    pub dur_ms: i64,
+    pub elim_offset_ms: Option<i64>,
+    pub lead_trim_ms: i64,
+    pub lead_ext_ms: i64,
+}
+
+/// Greedily orders clips so each clip's elimination lands on an upcoming beat
+/// gap with minimal trimming. Keeps the last clip pinned as the finale when it
+/// contains an elimination.
+pub fn order_for_hits(clips: &[ReorderClip], hits_ms: &[i64], join_ms: i64) -> Vec<usize> {
+    let n = clips.len();
+    if n <= 2 || hits_ms.is_empty() {
+        return (0..n).collect();
+    }
+    let finale = clips.last().is_some_and(|c| c.elim_offset_ms.is_some()).then_some(n - 1);
+    let pool_len = finale.unwrap_or(n);
+    let mut used = vec![false; n];
+    let mut order = Vec::with_capacity(n);
+    let mut t = 0i64;
+    let mut last_hit_ms = i64::MIN / 2;
+
+    while order.len() < pool_len {
+        let mut best: Option<((u8, i64, i64, usize), usize, Option<i64>, i64)> = None;
+        for idx in 0..pool_len {
+            if used[idx] {
+                continue;
+            }
+            let c = &clips[idx];
+            let (key, hit, next_t) = if let Some(off) = c.elim_offset_ms {
+                let nat = t + off;
+                let lo = -(c.lead_trim_ms + 1_500);
+                let hi = c.lead_ext_ms + 1_500;
+                if let Some(&h) = hits_ms
+                    .iter()
+                    .filter(|&&h| h >= last_hit_ms + MIN_SEG_SYNC && h - nat >= lo && h - nat <= hi)
+                    .min_by_key(|&&h| (h, (h - nat).abs()))
+                {
+                    let delta = (h - nat).clamp(-c.lead_trim_ms, c.lead_ext_ms);
+                    let eff_dur = (c.dur_ms + delta).max(MIN_SEG_SYNC);
+                    ((0u8, h, (h - nat).abs(), idx), Some(h), t + eff_dur - join_ms)
+                } else {
+                    ((1u8, i64::MAX, i64::MAX, idx), None, t + c.dur_ms - join_ms)
+                }
+            } else {
+                ((1u8, i64::MAX, i64::MAX, idx), None, t + c.dur_ms - join_ms)
+            };
+            if best.is_none_or(|b| key < b.0) {
+                best = Some((key, idx, hit, next_t));
+            }
+        }
+        let (_, chosen, hit, next_t) = best.unwrap();
+        used[chosen] = true;
+        order.push(chosen);
+        if let Some(h) = hit {
+            last_hit_ms = h;
+        }
+        t = next_t;
+    }
+
+    if let Some(f) = finale {
+        order.push(f);
+    }
+    order
+}
+
+/// One segment fed into beat-sync alignment (times in ms on the clip's clock).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncClip {
+    pub from_ms: i64,
+    pub to_ms: i64,
+    pub min_from_ms: i64,
+    /// Latest `from_ms` allowed (protects earlier elims and keeps slow-mo lead inside the segment).
+    pub max_from_ms: i64,
+    /// Earliest `to_ms` allowed (keeps slow-mo tail inside the segment).
+    pub min_to_ms: i64,
+    pub max_to_ms: i64,
+    /// The primary elimination timestamp to align with a music hit, if any.
+    pub elim_ms: Option<i64>,
+    /// Extra playback time added before `elim_ms` (e.g., slow motion).
+    pub pre_elim_extra_ms: i64,
+    /// Total extra playback time added across this segment (e.g., slow motion).
+    pub total_extra_ms: i64,
+}
+
+pub const MIN_LEAD_SYNC: i64 = 1_200;
+pub const MAX_LEAD_SYNC: i64 = 6_000;
+pub const MIN_TAIL_SYNC: i64 = 700;
+pub const MAX_TAIL_SYNC: i64 = 4_000;
+pub const MIN_SEG_SYNC: i64 = 2_000;
+
+/// Shifts clip cut points within available footage bounds so each clip's
+/// primary elimination lands on the closest music hit in `hits_ms` (default `Montage` reach).
+pub fn align_to_hits(clips: &mut [SyncClip], hits_ms: &[i64], join_ms: i64) {
+    align_to_hits_with(clips, hits_ms, join_ms, Style::Montage);
+}
+
+/// Shifts clip cut points using style-tuned lead/tail beat-sync reach.
+pub fn align_to_hits_with(clips: &mut [SyncClip], hits_ms: &[i64], join_ms: i64, style: Style) {
+    if clips.is_empty() || hits_ms.is_empty() {
+        return;
+    }
+    let (max_lead, max_tail) = match style {
+        Style::Clean => (3_500, 2_500),
+        Style::Montage => (MAX_LEAD_SYNC, MAX_TAIL_SYNC),
+        Style::Hype => (8_000, 5_500),
+    };
+    let half = join_ms / 2;
+    let net_join = |prev: &SyncClip, cur: &SyncClip| -> i64 {
+        let ext_r = (prev.max_to_ms - prev.to_ms).max(0).min(half);
+        let ext_l = (cur.from_ms - cur.min_from_ms).max(0).min(half);
+        (join_ms - ext_r - ext_l).max(0)
+    };
+    let mut t_prev_end = 0i64;
+    let mut last_hit_ms = i64::MIN / 2;
+
+    for i in 0..clips.len() {
+        let t_start = if i > 0 { t_prev_end - net_join(&clips[i - 1], &clips[i]) } else { 0 };
+        if let Some(e) = clips[i].elim_ms {
+            let cur_len = (clips[i].to_ms - clips[i].from_ms).max(0);
+            let max_trim_for_len = (cur_len - MIN_SEG_SYNC).max(0);
+            let lead_trim = (clips[i].max_from_ms - clips[i].from_ms).max(0).min(max_trim_for_len);
+            let lead_ext = (clips[i].from_ms - (e - max_lead).max(clips[i].min_from_ms)).max(0);
+
+            let (tail_trim, tail_ext) = if i > 0 {
+                let prev = &clips[i - 1];
+                let prev_floor = prev.min_to_ms.max(prev.from_ms + MIN_SEG_SYNC);
+                let prev_ceil = prev
+                    .elim_ms
+                    .map(|pe| pe + max_tail)
+                    .unwrap_or(prev.to_ms + 2_500)
+                    .min(prev.max_to_ms);
+                ((prev.to_ms - prev_floor).max(0), (prev_ceil - prev.to_ms).max(0))
+            } else {
+                (0, 0)
+            };
+
+            let nat = t_start + (e - clips[i].from_ms) + clips[i].pre_elim_extra_ms;
+            let min_delta = -(lead_trim + tail_trim);
+            let max_delta = lead_ext + tail_ext;
+
+            if let Some(&hit) = hits_ms
+                .iter()
+                .filter(|&&h| h >= last_hit_ms + MIN_SEG_SYNC && h - nat >= min_delta && h - nat <= max_delta)
+                .min_by_key(|&&h| (h - nat).abs())
+            {
+                let delta = hit - nat;
+                if delta > 0 {
+                    let a = delta.min(lead_ext);
+                    clips[i].from_ms -= a;
+                    let rem = (delta - a).min(tail_ext);
+                    if rem > 0 && i > 0 {
+                        clips[i - 1].to_ms += rem;
+                        t_prev_end += rem;
+                    }
+                } else if delta < 0 {
+                    let a = (-delta).min(lead_trim);
+                    clips[i].from_ms += a;
+                    let rem = (-delta - a).min(tail_trim);
+                    if rem > 0 && i > 0 {
+                        clips[i - 1].to_ms -= rem;
+                        t_prev_end -= rem;
+                    }
+                }
+                last_hit_ms = hit;
+            }
+        }
+        let t_actual = if i > 0 { t_prev_end - net_join(&clips[i - 1], &clips[i]) } else { 0 };
+        let seg_len = (clips[i].to_ms - clips[i].from_ms).max(0) + clips[i].total_extra_ms;
+        t_prev_end = t_actual + seg_len;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,9 +749,9 @@ mod tests {
     fn multiple_hits_add_up_and_stay_reversible() {
         let a = Accent {
             hits: vec![
-                Hit { at: ms(3_000), slow: true, zoom: true, stay: false },
-                Hit { at: ms(8_000), slow: false, zoom: true, stay: false },
-                Hit { at: ms(12_000), slow: true, zoom: false, stay: false },
+                Hit { at: ms(3_000), slow: true, zoom: true, stay: false, impact: 0 },
+                Hit { at: ms(8_000), slow: false, zoom: true, stay: false, impact: 0 },
+                Hit { at: ms(12_000), slow: true, zoom: false, stay: false, impact: 0 },
             ],
         };
         assert_eq!(a.length(0, ms(16_000)), ms(16_000 + 2 * MORE_MS));
@@ -507,7 +768,7 @@ mod tests {
 
     #[test]
     fn finale_hit_stays_slow_and_close() {
-        let a = Accent { hits: vec![Hit { at: ms(5_000), slow: true, zoom: true, stay: true }] };
+        let a = Accent { hits: vec![Hit { at: ms(5_000), slow: true, zoom: true, stay: true, impact: 0 }] };
         assert!(a.slows(ms(6_500)) && a.slows(ms(9_000)));
         assert!((a.closer(ms(5_000)) - CLOSER).abs() < 1e-5);
         assert!((a.closer(ms(6_500)) - CLOSER).abs() < 1e-5);
@@ -621,7 +882,7 @@ mod tests {
         let one = plan(&[ClipInput { from_ms: 0, to_ms: 12_000, elims_ms: vec![8_000] }]);
         assert_eq!(one.last_to_ms, Some(8_000 + FINALE_TAIL_MS));
         assert_eq!(one.fade_out_ms, FADE_OUT_MS);
-        assert_eq!(one.hits, vec![vec![PlannedHit { at_ms: 8_000, slow: true, zoom: true, stay: true }]]);
+        assert_eq!(one.hits, vec![vec![PlannedHit { at_ms: 8_000, slow: true, zoom: true, stay: true, impact: 0 }]]);
 
         // Single clip with 3 spaced elims (including two close enough to force zoom on the second).
         let single_multi = plan(&[ClipInput { from_ms: 0, to_ms: 20_000, elims_ms: vec![2_000, 3_000, 5_000, 12_000, 15_000] }]);
@@ -703,5 +964,172 @@ mod tests {
         }
         let all_elims: Vec<i64> = segs.iter().flat_map(|s| s.elims_ms.iter().copied()).collect();
         assert_eq!(all_elims, vec![1_000, 3_000, 15_000, 30_000, 33_000]);
+    }
+
+    #[test]
+    fn align_to_hits_snaps_elims_to_beats_within_footage_bounds() {
+        let mut clips = vec![
+            SyncClip { from_ms: 10_000, to_ms: 16_000, min_from_ms: 5_000, max_from_ms: 12_800, min_to_ms: 14_700, max_to_ms: 25_000, elim_ms: Some(14_000), pre_elim_extra_ms: 0, total_extra_ms: 0 },
+            SyncClip { from_ms: 20_000, to_ms: 26_000, min_from_ms: 15_000, max_from_ms: 22_800, min_to_ms: 24_700, max_to_ms: 35_000, elim_ms: Some(24_000), pre_elim_extra_ms: 0, total_extra_ms: 0 },
+        ];
+        // Natural elims are at 4_000 and 10_000; hits at 5_000 and 11_500.
+        align_to_hits(&mut clips, &[5_000, 11_500], 0);
+        assert_eq!(clips[0].from_ms, 9_000);
+        let elim0 = clips[0].elim_ms.unwrap() - clips[0].from_ms;
+        let t1 = clips[0].to_ms - clips[0].from_ms;
+        let elim1 = t1 + (clips[1].elim_ms.unwrap() - clips[1].from_ms);
+        assert_eq!(elim0, 5_000);
+        assert_eq!(elim1, 11_500);
+        assert!(clips[0].from_ms >= clips[0].min_from_ms && clips[0].to_ms <= clips[0].max_to_ms);
+        assert!(clips[1].from_ms >= clips[1].min_from_ms && clips[1].to_ms <= clips[1].max_to_ms);
+    }
+
+    #[test]
+    fn align_to_hits_accounts_for_slow_motion_and_transitions() {
+        // Case 1: surrounding footage headroom exists -> net_join == 0 (transition::plan extends into headroom).
+        let mut with_headroom = vec![
+            SyncClip { from_ms: 5_000, to_ms: 10_000, min_from_ms: 0, max_from_ms: 6_800, min_to_ms: 8_700, max_to_ms: 15_000, elim_ms: Some(8_000), pre_elim_extra_ms: 500, total_extra_ms: 1_000 },
+            SyncClip { from_ms: 20_000, to_ms: 25_000, min_from_ms: 15_000, max_from_ms: 21_800, min_to_ms: 23_700, max_to_ms: 30_000, elim_ms: Some(23_000), pre_elim_extra_ms: 0, total_extra_ms: 0 },
+        ];
+        // Natural elim0 = 3_000 + 500 = 3_500. Hit at 3_000 shifts clip0.from_ms to 5_500.
+        // Clip0 plays (4_500 + 1_000) = 5_500 (net_join = 0). Natural elim1 = 5_500 + 3_000 = 8_500.
+        align_to_hits(&mut with_headroom, &[3_000, 8_500], 450);
+        let e0 = (with_headroom[0].elim_ms.unwrap() - with_headroom[0].from_ms) + with_headroom[0].pre_elim_extra_ms;
+        let t1 = (with_headroom[0].to_ms - with_headroom[0].from_ms) + with_headroom[0].total_extra_ms;
+        let e1 = t1 + (with_headroom[1].elim_ms.unwrap() - with_headroom[1].from_ms) + with_headroom[1].pre_elim_extra_ms;
+        assert_eq!(e0, 3_000);
+        assert_eq!(e1, 8_500);
+        assert_eq!(with_headroom[1].from_ms, 20_000);
+
+        // Case 2: file boundary (no headroom) -> net_join == 450.
+        let mut at_boundary = vec![
+            SyncClip { from_ms: 5_000, to_ms: 10_000, min_from_ms: 5_000, max_from_ms: 6_800, min_to_ms: 8_700, max_to_ms: 10_000, elim_ms: Some(8_000), pre_elim_extra_ms: 500, total_extra_ms: 1_000 },
+            SyncClip { from_ms: 20_000, to_ms: 25_000, min_from_ms: 20_000, max_from_ms: 21_800, min_to_ms: 23_700, max_to_ms: 25_000, elim_ms: Some(23_000), pre_elim_extra_ms: 0, total_extra_ms: 0 },
+        ];
+        // Natural elim0 = 3_500 -> shift clip0.from_ms to 5_500 (hit 3_000).
+        // Clip0 plays (4_500 + 1_000) - 450 = 5_050. Natural elim1 = 5_050 + 3_000 = 8_050.
+        align_to_hits(&mut at_boundary, &[3_000, 8_050], 450);
+        let be0 = (at_boundary[0].elim_ms.unwrap() - at_boundary[0].from_ms) + at_boundary[0].pre_elim_extra_ms;
+        let bt1 = (at_boundary[0].to_ms - at_boundary[0].from_ms) + at_boundary[0].total_extra_ms - 450;
+        let be1 = bt1 + (at_boundary[1].elim_ms.unwrap() - at_boundary[1].from_ms) + at_boundary[1].pre_elim_extra_ms;
+        assert_eq!(be0, 3_000);
+        assert_eq!(be1, 8_050);
+    }
+
+    #[test]
+    fn plan_looks_are_invariant_to_cut_point_shifts() {
+        let a = plan(&[
+            ClipInput { from_ms: 1_000, to_ms: 12_000, elims_ms: vec![4_000, 9_000] },
+            ClipInput { from_ms: 2_000, to_ms: 14_000, elims_ms: vec![6_000, 11_000] },
+        ]);
+        let b = plan(&[
+            ClipInput { from_ms: 2_200, to_ms: 12_800, elims_ms: vec![4_000, 9_000] },
+            ClipInput { from_ms: 3_100, to_ms: 15_000, elims_ms: vec![6_000, 11_000] },
+        ]);
+        assert_eq!(a.hits, b.hits);
+    }
+
+    #[test]
+    fn align_to_hits_never_trims_earlier_elim_in_multi_elim_segment() {
+        // Earlier elim at 4_000 protects max_from_ms = 2_800 (4_000 - 1_200).
+        // Primary elim is at 9_000; hit at 3_000 would want to trim from_ms to 6_000 if unprotected.
+        let mut clips = vec![SyncClip {
+            from_ms: 1_000,
+            to_ms: 12_000,
+            min_from_ms: 0,
+            max_from_ms: 2_800,
+            min_to_ms: 9_700,
+            max_to_ms: 15_000,
+            elim_ms: Some(9_000),
+            pre_elim_extra_ms: 0,
+            total_extra_ms: 0,
+        }];
+        align_to_hits(&mut clips, &[3_000, 6_200], 0);
+        assert!(clips[0].from_ms <= 2_800, "trimmed past earlier elim: {}", clips[0].from_ms);
+        assert_eq!(clips[0].elim_ms.unwrap() - clips[0].from_ms, 6_200);
+    }
+
+    #[test]
+    fn order_for_hits_slots_short_and_long_clips_into_matching_beat_gaps() {
+        let clips = vec![
+            ReorderClip { dur_ms: 8_000, elim_offset_ms: Some(6_000), lead_trim_ms: 500, lead_ext_ms: 500 },
+            ReorderClip { dur_ms: 4_000, elim_offset_ms: Some(2_500), lead_trim_ms: 500, lead_ext_ms: 500 },
+            ReorderClip { dur_ms: 6_000, elim_offset_ms: Some(4_500), lead_trim_ms: 500, lead_ext_ms: 500 },
+            ReorderClip { dur_ms: 5_000, elim_offset_ms: Some(3_500), lead_trim_ms: 500, lead_ext_ms: 500 },
+        ];
+        let order = order_for_hits(&clips, &[2_500, 8_500, 14_500, 19_000], 0);
+        assert_eq!(order, vec![1, 2, 0, 3]);
+    }
+
+    #[test]
+    fn order_for_hits_preserves_order_when_no_hits_or_short_list() {
+        let clips = vec![
+            ReorderClip { dur_ms: 8_000, elim_offset_ms: Some(6_000), lead_trim_ms: 500, lead_ext_ms: 500 },
+            ReorderClip { dur_ms: 4_000, elim_offset_ms: Some(2_500), lead_trim_ms: 500, lead_ext_ms: 500 },
+        ];
+        assert_eq!(order_for_hits(&clips, &[2_500, 8_500], 0), vec![0, 1]);
+        let three = vec![
+            ReorderClip { dur_ms: 8_000, elim_offset_ms: Some(6_000), lead_trim_ms: 500, lead_ext_ms: 500 },
+            ReorderClip { dur_ms: 4_000, elim_offset_ms: Some(2_500), lead_trim_ms: 500, lead_ext_ms: 500 },
+            ReorderClip { dur_ms: 6_000, elim_offset_ms: Some(4_500), lead_trim_ms: 500, lead_ext_ms: 500 },
+        ];
+        assert_eq!(order_for_hits(&three, &[], 0), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn impact_at_peaks_on_actual_kill_and_decays_to_zero() {
+        let a = Accent { hits: vec![Hit { at: ms(5_000), slow: false, zoom: true, stay: false, impact: 100 }] };
+        let kill = ms(5_000 - ELIM_LAG_MS);
+        assert_eq!(a.impact_at(kill - ms(100)), Impact::NONE);
+        assert_eq!(a.impact_at(kill + ms(350)), Impact::NONE);
+        let peak = a.impact_at(kill);
+        assert!(peak.flash > 0.9 && peak.split > 0.008 && peak.punch_zoom > 1.04, "{peak:?}");
+        let late = a.impact_at(kill + ms(120));
+        assert!(late.flash < peak.flash && late.split < peak.split && late.punch_zoom < peak.punch_zoom, "{late:?} vs {peak:?}");
+    }
+
+    #[test]
+    fn plan_with_styles_differentiate_clean_montage_and_hype() {
+        let clips = vec![
+            ClipInput { from_ms: 0, to_ms: 15_000, elims_ms: vec![2_000, 4_000, 8_000, 12_000] },
+            ClipInput { from_ms: 0, to_ms: 12_000, elims_ms: vec![3_000, 9_000] },
+        ];
+        let clean = plan_with(&clips, Style::Clean, false);
+        assert!(clean.hits.iter().flatten().all(|h| !h.slow && h.impact == 0));
+        let clean_imp = plan_with(&clips, Style::Clean, true);
+        assert!(clean_imp.hits.iter().flatten().all(|h| h.impact == 45));
+
+        let montage = plan_with(&clips, Style::Montage, true);
+        assert!(montage.hits.iter().flatten().all(|h| h.impact == 60));
+        assert!(montage.hits.iter().flatten().any(|h| h.slow));
+
+        let hype = plan_with(&clips, Style::Hype, true);
+        assert!(hype.hits.iter().flatten().all(|h| h.impact == 100));
+        // Hype allows tighter 1.8 s spacing so it keeps both 2_000 and 4_000.
+        assert!(hype.hits[0].len() > clean.hits[0].len());
+    }
+
+    #[test]
+    fn align_to_hits_with_hype_reaches_farther_beats_than_clean() {
+        let base = SyncClip {
+            from_ms: 10_000,
+            to_ms: 16_000,
+            min_from_ms: 0,
+            max_from_ms: 12_800,
+            min_to_ms: 14_700,
+            max_to_ms: 25_000,
+            elim_ms: Some(14_000),
+            pre_elim_extra_ms: 0,
+            total_extra_ms: 0,
+        };
+        // Natural elim is 4_000; hit at 7_500 requires 7_500 ms lead (> Clean's 3_500 cap, <= Hype's 8_000 cap).
+        let mut clean = vec![base.clone()];
+        align_to_hits_with(&mut clean, &[7_500], 0, Style::Clean);
+        assert_eq!(clean[0].from_ms, 10_000);
+
+        let mut hype = vec![base];
+        align_to_hits_with(&mut hype, &[7_500], 0, Style::Hype);
+        assert_eq!(hype[0].from_ms, 6_500);
+        assert_eq!(hype[0].elim_ms.unwrap() - hype[0].from_ms, 7_500);
     }
 }

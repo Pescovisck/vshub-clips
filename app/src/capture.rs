@@ -205,6 +205,82 @@ pub struct OcrFrame {
 /// The game's performance overlay strip, top right (fractions of the frame).
 pub const PERF_STRIP: [f32; 4] = [0.66, 0.0, 1.0, 0.014];
 
+/// Explicit state machine for hardware/AV1 encoder verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CodecProbe {
+    Untested = 0,
+    Checking = 1,
+    Verified = 2,
+    Disabled = 3,
+}
+
+impl CodecProbe {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Checking,
+            2 => Self::Verified,
+            3 => Self::Disabled,
+            _ => Self::Untested,
+        }
+    }
+}
+
+pub struct AtomicProbe(std::sync::atomic::AtomicU8);
+
+impl AtomicProbe {
+    pub const fn new() -> Self {
+        Self(std::sync::atomic::AtomicU8::new(CodecProbe::Untested as u8))
+    }
+
+    pub fn state(&self) -> CodecProbe {
+        CodecProbe::from_u8(self.0.load(Ordering::Relaxed))
+    }
+
+    pub fn is_disabled(&self) -> bool {
+        self.state() == CodecProbe::Disabled
+    }
+
+    /// Transitions Untested -> Checking. Returns true only for the caller that
+    /// won the right to verify the first chunk.
+    pub fn begin_check(&self) -> bool {
+        self.0
+            .compare_exchange(
+                CodecProbe::Untested as u8,
+                CodecProbe::Checking as u8,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            )
+            .is_ok()
+    }
+
+    /// Transitions Checking -> Verified.
+    pub fn mark_verified(&self) {
+        let _ = self.0.compare_exchange(
+            CodecProbe::Checking as u8,
+            CodecProbe::Verified as u8,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Transitions any state -> Disabled. Returns true if it was not already Disabled.
+    pub fn disable(&self) -> bool {
+        self.0.swap(CodecProbe::Disabled as u8, Ordering::AcqRel) != CodecProbe::Disabled as u8
+    }
+
+    /// Resets back to Untested (e.g. when the user changes engine/codec settings).
+    pub fn reset(&self) {
+        self.0.store(CodecProbe::Untested as u8, Ordering::Release);
+    }
+}
+
+impl Default for AtomicProbe {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub enum CaptureEvent {
     ChunkStarted { file: String, start_ms: i64 },
     ChunkFinished(ChunkRef),
@@ -231,16 +307,12 @@ pub struct Shared {
     pub last_perf: Mutex<Option<PerfSummary>>,
     /// Engine of the active chunk ("standard" / "hardware").
     pub active_engine: Mutex<String>,
-    /// Set when the Hardware engine failed; Standard is used until the next
-    /// capture run (or the setting changes).
-    pub hw_disabled: AtomicBool,
     /// The graphics card and driver the Hardware engine runs on.
     pub hw_key: Mutex<Option<String>>,
-    /// A Hardware chunk has been decoded and looked at this run.
-    pub hw_checked: AtomicBool,
-    /// The same two for AV1; Hardware goes on in H.264.
-    pub av1_disabled: AtomicBool,
-    pub av1_checked: AtomicBool,
+    /// Explicit verification state for the Hardware H.264 engine.
+    pub hw_probe: AtomicProbe,
+    /// Explicit verification state for AV1 encoding.
+    pub av1_probe: AtomicProbe,
 }
 
 impl Shared {
@@ -260,11 +332,9 @@ impl Shared {
             stats: CaptureStats::default(),
             last_perf: Mutex::new(None),
             active_engine: Mutex::new(String::new()),
-            hw_disabled: AtomicBool::new(false),
             hw_key: Mutex::new(None),
-            hw_checked: AtomicBool::new(false),
-            av1_disabled: AtomicBool::new(false),
-            av1_checked: AtomicBool::new(false),
+            hw_probe: AtomicProbe::new(),
+            av1_probe: AtomicProbe::new(),
         }
     }
 
@@ -338,24 +408,24 @@ fn chunk_name() -> String {
 }
 
 fn wants_hw(shared: &Shared, cfg: &RecordConfig) -> bool {
-    cfg.engine == CaptureEngine::Hardware && !shared.hw_disabled.load(Ordering::Relaxed)
+    cfg.engine == CaptureEngine::Hardware && !shared.hw_probe.is_disabled()
 }
 
 /// Turn the Hardware engine off for this run, telling the user why.
 pub fn disable_hw(shared: &Shared, why: &str) {
-    if !shared.hw_disabled.swap(true, Ordering::Relaxed) {
+    if shared.hw_probe.disable() {
         log::warn!("hardware capture engine disabled, using standard: {why}");
         let _ = shared.events.send(CaptureEvent::Error(format!("Hardware capture engine unavailable, using Standard: {why}")));
     }
 }
 
 fn wants_av1(shared: &Shared, cfg: &RecordConfig) -> bool {
-    cfg.av1 && wants_hw(shared, cfg) && !shared.av1_disabled.load(Ordering::Relaxed)
+    cfg.av1 && wants_hw(shared, cfg) && !shared.av1_probe.is_disabled()
 }
 
 /// Goes on in H.264 for this run, telling the user why.
 fn disable_av1(shared: &Shared, why: &str) {
-    if !shared.av1_disabled.swap(true, Ordering::Relaxed) {
+    if shared.av1_probe.disable() {
         log::warn!("AV1 disabled, recording H.264: {why}");
         let _ = shared.events.send(CaptureEvent::Error(format!("Recording in AV1 didn't work, using H.264: {why}")));
     }
@@ -380,7 +450,7 @@ fn adapter_key(device: &ID3D11Device) -> String {
     unsafe {
         let Ok(adapter) = device.cast::<IDXGIDevice>().and_then(|d| d.GetAdapter()) else { return "unknown adapter".into() };
         let desc = adapter.GetDesc().unwrap_or_default();
-        let name = String::from_utf16_lossy(&desc.Description).trim_end_matches(' ').trim().to_string();
+        let name = String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').trim().to_string();
         let ver = adapter.CheckInterfaceSupport(&IDXGIDevice::IID).map(|v| driver_version(v as u64)).unwrap_or_default();
         let video = if video_support(device) { "video support" } else { "no video support" };
         format!("{name} [{:04x}:{:04x}] driver {ver}, {video}", desc.VendorId, desc.DeviceId)
@@ -429,13 +499,16 @@ pub fn forget_av1_bad() {
 /// After a Hardware chunk is written: on the run's first in H.264 or AV1,
 /// decode it and look.
 fn check_hw_chunk(shared: &Shared, path: &std::path::Path, av1: bool) {
-    let checked = if av1 { &shared.av1_checked } else { &shared.hw_checked };
-    if checked.swap(true, Ordering::Relaxed) {
+    let probe = if av1 { &shared.av1_probe } else { &shared.hw_probe };
+    if !probe.begin_check() {
         return;
     }
     let info = crate::mp4info::inspect(path);
     match crate::health::check_picture(path) {
-        Ok(()) => log::info!("hardware footage check passed: {}", info.summary()),
+        Ok(()) => {
+            probe.mark_verified();
+            log::info!("hardware footage check passed: {}", info.summary());
+        }
         Err(why) => {
             let key = shared.hw_key.lock().clone().unwrap_or_default();
             log::error!("hardware footage from {key} doesn't play back: {why}; file: {}", info.summary());
@@ -462,13 +535,13 @@ fn make_encoder(shared: &Shared, device: &SendDevice, cfg: &RecordConfig, w: u32
     if wants_hw(shared, cfg) {
         if hw_known_bad_in(&hw_marker_path(false), &key) {
             log::warn!("hardware capture engine skipped: its footage didn't play back on {key}");
-            shared.hw_disabled.store(true, Ordering::Relaxed);
+            shared.hw_probe.disable();
         }
     }
     if wants_av1(shared, cfg) {
         if hw_known_bad_in(&hw_marker_path(true), &key) {
             log::warn!("AV1 skipped: its footage didn't play back on {key}");
-            shared.av1_disabled.store(true, Ordering::Relaxed);
+            shared.av1_probe.disable();
         } else if !crate::av1::can_decode() {
             disable_av1(shared, "Windows' AV1 decoder isn't installed");
         }
@@ -938,5 +1011,26 @@ mod tests {
         assert_eq!(out_size(1920, 1080, 720), (1280, 720));
         assert_eq!(out_size(2560, 1080, 720), (1706, 720));
         assert_eq!(out_size(1280, 720, 1080), (1280, 720));
+    }
+
+    #[test]
+    fn codec_probe_transitions_are_explicit_and_idempotent() {
+        let p = AtomicProbe::new();
+        assert_eq!(p.state(), CodecProbe::Untested);
+        assert!(!p.is_disabled());
+        assert!(p.begin_check());
+        assert_eq!(p.state(), CodecProbe::Checking);
+        assert!(!p.begin_check());
+        p.mark_verified();
+        assert_eq!(p.state(), CodecProbe::Verified);
+        assert!(!p.begin_check());
+        assert!(p.disable());
+        assert!(!p.disable());
+        assert!(p.is_disabled());
+        p.mark_verified();
+        assert_eq!(p.state(), CodecProbe::Disabled);
+        p.reset();
+        assert_eq!(p.state(), CodecProbe::Untested);
+        assert!(!p.is_disabled());
     }
 }

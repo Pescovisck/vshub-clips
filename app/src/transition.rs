@@ -57,7 +57,19 @@ const SHARE: i64 = 3;
 /// files; `ms` is how much of the unit goes in a millisecond.
 ///
 /// The result has one entry for each stretch: the transition into it, if any.
+/// Puts a transition before each of the stretches in `at` (default `Montage` style).
 pub fn plan(stretches: &mut [Stretch], ends: &[i64], at: &[usize], ms: i64) -> Vec<Option<Join>> {
+    plan_with(stretches, ends, at, ms, crate::accent::Style::Montage)
+}
+
+/// Puts a transition before each of the stretches in `at`, picking kinds and
+/// durations tailored to the selected editing `style`.
+pub fn plan_with(stretches: &mut [Stretch], ends: &[i64], at: &[usize], ms: i64, style: crate::accent::Style) -> Vec<Option<Join>> {
+    let pool: &[Kind] = match style {
+        crate::accent::Style::Clean => &[Kind::Whip, Kind::Swipe, Kind::Flash],
+        crate::accent::Style::Montage => &KINDS,
+        crate::accent::Style::Hype => &[Kind::Zoom, Kind::Glitch, Kind::Flash, Kind::Whip, Kind::Spin],
+    };
     let len: Vec<i64> = stretches.iter().map(|s| s.to - s.from).collect();
     // The same reel gets the same transitions each time it's made.
     let mut seed = stretches.iter().fold(0x9E37_79B9_7F4A_7C15u64, |h, s| (h ^ s.from as u64).wrapping_mul(0x100_0000_01B3).rotate_left(23) ^ s.to as u64);
@@ -72,16 +84,21 @@ pub fn plan(stretches: &mut [Stretch], ends: &[i64], at: &[usize], ms: i64) -> V
             continue;
         }
         if left.is_empty() {
-            left = KINDS.to_vec();
+            left = pool.to_vec();
         }
         // Every look once before any comes back, and never twice in a row.
         let mut n = (random(&mut seed) % left.len() as u64) as usize;
-        if Some(left[n]) == last {
+        if Some(left[n]) == last && left.len() > 1 {
             n = (n + 1) % left.len();
         }
         let kind = left.remove(n);
         last = Some(kind);
-        let long = (kind.ms() * ms).min(len[i - 1] / SHARE).min(len[i] / SHARE);
+        let scaled_ms = match style {
+            crate::accent::Style::Clean => kind.ms() * 3 / 4,
+            crate::accent::Style::Montage => kind.ms(),
+            crate::accent::Style::Hype => kind.ms() * 7 / 10,
+        };
+        let long = (scaled_ms * ms).min(len[i - 1] / SHARE).min(len[i] / SHARE);
         let half = long / 2;
         stretches[i - 1].to += half.min(ends[i - 1] - stretches[i - 1].to).max(0);
         stretches[i].from -= half.min(stretches[i].from).max(0);
@@ -184,5 +201,22 @@ mod tests {
         let mut a = pcm(32_000, 1);
         crossfade(&mut a, &pcm(32_000, 1), 50, 100);
         assert_eq!(at(&a, 0), i16::MAX);
+    }
+
+    #[test]
+    fn plan_with_styles_adjusts_kinds_and_pacing() {
+        let at: Vec<usize> = (1..10).collect();
+        let mut clean_v: Vec<_> = (0..10).map(|i| s(i * 1_000, i * 1_000 + 8_000)).collect();
+        let clean = plan_with(&mut clean_v, &[60_000; 10], &at, 1, crate::accent::Style::Clean);
+        for j in clean.iter().flatten() {
+            assert!(matches!(j.kind, Kind::Whip | Kind::Swipe | Kind::Flash), "{j:?}");
+            assert!(j.len <= 300, "clean transitions should be snappy: {j:?}");
+        }
+        let mut hype_v: Vec<_> = (0..10).map(|i| s(i * 1_000, i * 1_000 + 8_000)).collect();
+        let hype = plan_with(&mut hype_v, &[60_000; 10], &at, 1, crate::accent::Style::Hype);
+        for j in hype.iter().flatten() {
+            assert!(!matches!(j.kind, Kind::Swipe), "hype skips swipe: {j:?}");
+            assert!(j.len <= 350, "hype transitions should be tight: {j:?}");
+        }
     }
 }

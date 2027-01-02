@@ -293,7 +293,7 @@ mod tests {
         ScoreSnapshot { t_ms: t, row: ScoreRow { elims: Some(e), deaths: Some(d), assists: Some(0), revives: Some(0), ..Default::default() }, rejected: false, final_screen: false }
     }
     fn mk(events: Vec<Event>, sbs: Vec<ScoreSnapshot>) -> Match {
-        Match { index: 1, label: "R1".into(), started_ms: 0, ended_ms: Some(1_000_000), end_kind: None, end_text: None, events, scoreboards: sbs, stats: Stats::default(), kills: vec![], roster_reads: vec![], chat: vec![], own_wipes: vec![], lobby: Default::default(), map: None }
+        Match { index: 1, label: "R1".into(), started_ms: 0, ended_ms: Some(1_000_000), end_kind: None, end_text: None, events, scoreboards: sbs, stats: Stats::default(), kills: vec![], roster_reads: vec![], chat: vec![], own_wipes: vec![], lobby: Default::default(), map: None, ..Default::default() }
     }
 
     #[test]

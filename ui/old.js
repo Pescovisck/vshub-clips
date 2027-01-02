@@ -3,15 +3,42 @@
 // background (import.js shows that), and their moments go into a reel like any
 // other. The videos themselves are never changed, moved or deleted.
 
-const WEAPON_VIDEO_MS = 10 * 60e3;
+const WEAPON_LENGTHS = [[60e3, "1 min"], [180e3, "3 min"], [300e3, "5 min"], [600e3, "10 min"], [0, "All clips"]];
+const WEAPON_LEN_KEY = "vs.weaponLen";
+function getWeaponLen() {
+  if (state.weaponLen == null) {
+    let v = 600e3;
+    try { const raw = localStorage.getItem(WEAPON_LEN_KEY); if (raw != null && WEAPON_LENGTHS.some(([ms]) => ms === Number(raw))) v = Number(raw); } catch {}
+    state.weaponLen = v;
+  }
+  return state.weaponLen;
+}
+function setWeaponLen(ms) {
+  state.weaponLen = WEAPON_LENGTHS.some(([x]) => x === ms) ? ms : 600e3;
+  try { localStorage.setItem(WEAPON_LEN_KEY, String(state.weaponLen)); } catch {}
+}
 // Elims on their own only matter in a video about their weapon.
 const SOLO_SCORE = 5;
+
+const filterUnused = (matches) => (state.hideUsed ? matches.map((s) => ({ ...s, moments: (s.moments || []).filter((m) => !usedIn(`${s.id}@${m.from_ms}`).length) })) : matches);
+
+function hlControlsRow(usedCount, weaponHtml = "") {
+  const showToggle = usedCount > 0 || state.hideUsed;
+  const right = weaponHtml || showToggle
+    ? `<div class="hl-bar-right">${weaponHtml}${showToggle ? `<button type="button" class="btn hl-unused" id="mo-unused" aria-pressed="${!!state.hideUsed}">${ico("eye-off")}${esc(tr("Hide used ({n})", { n: usedCount }))}</button>` : ""}</div>`
+    : "";
+  return `<div class="hl-bar">${sourcePicker()}${right}</div>`;
+}
+function wireHlControls(el, all) {
+  wireSource(el);
+  if ($("#mo-unused")) $("#mo-unused").onclick = () => { state.hideUsed = !state.hideUsed; paintMoments(all); $("#mo-unused")?.focus(); };
+}
 
 // A match in an old video, as if it were one of the player's list.
 const oldMatches = (view) => (view?.videos || []).flatMap((v) => v.found.filter((f) => f.twin !== "recorded").map((f) => ({ ...f, ended_ms: f.started_ms, old: true, file: v.name, group: v.group })));
 async function loadOld() { try { state.old = await invoke("old_recordings"); importBar(state.old.now); } catch (e) { state.old = null; toast(esc(e)); } }
 
-const sourcePicker = () => `<div class="ed-seg hl-from" role="group" aria-label="${esc(tr("Where the moments are from"))}">${[["", "Your matches"], ["old", "From your videos"]].map(([k, t]) => `<button data-from="${k}" aria-pressed="${(state.hlFrom || "") === k}">${esc(tr(t))}</button>`).join("")}</div>`;
+const sourcePicker = () => `<div class="seg hl-from" role="radiogroup" aria-label="${esc(tr("Where the moments are from"))}">${[["", "Your matches"], ["old", "From your videos"]].map(([k, t]) => { const on = (state.hlFrom || "") === k; return `<button type="button" role="radio" data-from="${k}" aria-checked="${on}" class="${on ? "active" : ""}">${esc(tr(t))}</button>`; }).join("")}</div>`;
 function wireSource(el) {
   $$("[data-from]", el).forEach((b) => (b.onclick = async () => {
     if ((state.hlFrom || "") === b.dataset.from) return;
@@ -93,7 +120,7 @@ function wireOldStatus(tick) {
   };
   $$("[data-off]", box).forEach((b) => (b.onclick = async () => {
     const at = state.old.folders[+b.dataset.off], n = state.old.videos.filter((v) => v.folder === at && v.bucket === "match").length;
-    if (n && !confirm(`${n === 1 ? "One full match" : `${n} full matches`} from this folder will leave your matches and stats, with what you corrected in them. The videos stay where they are.`)) return;
+    if (n && !(await confirmModal({ title: tr("Remove folder?"), message: tr("{matches} from this folder will leave your matches and stats, with what you corrected in them. The videos stay where they are.", { matches: n === 1 ? tr("One full match") : tr("{n} full matches", { n }) }), confirmLabel: tr("Take off the list"), danger: true }))) return;
     try { state.old = await invoke("remove_old_folder", { folder: state.old.folders[+b.dataset.off] }); } catch (e) { toast(esc(e)); return; }
     oldAgain(); toast("Folder taken off the list. Its videos are still where they were.");
   }));
@@ -152,38 +179,72 @@ function oldElims(m, item, now, go) {
   draw();
 }
 
-// The best moments with a weapon, up to about ten minutes, in the order they
-// happened.
-function weaponReel(list, weapon) {
+// The best moments with a weapon, up to the chosen duration (or all of them when 0),
+// in the order they happened.
+function pickWeaponItems(list, maxMs) {
+  const all = momentsOf(list);
+  if (!maxMs) return [...all].sort((a, b) => a.from_ms - b.from_ms).map(momentItem);
   let ms = 0;
-  const items = momentsOf(list).sort((a, b) => b.score - a.score).filter((m) => ms + momentMs(m) <= WEAPON_VIDEO_MS && (ms += momentMs(m))).sort((a, b) => a.from_ms - b.from_ms).map(momentItem);
-  setReel(items, getReel().items.length ? `Your reel now has the best with ${weapon}.` : "", { title: `Best of ${weapon}` });
+  return [...all]
+    .sort((a, b) => b.score - a.score)
+    .filter((m) => { const len = itemMs(momentItem(m)); if (ms === 0 || ms + len <= maxMs) { ms += len; return true; } return false; })
+    .sort((a, b) => a.from_ms - b.from_ms)
+    .map(momentItem);
+}
+function weaponReel(list, weapon, maxMs = getWeaponLen()) {
+  const items = pickWeaponItems(list, maxMs);
+  setReel(items, getReel().items.length ? tr("Your reel now has the best with {weapon}.", { weapon }) : "", { title: tr("Best of {name}", { name: weapon }) });
+  reelStep(0);
+}
+function weaponVideoBar(list, weapon) {
+  const len = getWeaponLen(), picked = pickWeaponItems(list, len), pickedMs = picked.reduce((n, i) => n + itemMs(i), 0);
+  const sum = len === 0
+    ? tr("Adds all {n} ({t}) to your reel.", { n: plural(picked.length, "clip"), t: clock(pickedMs) })
+    : tr("Puts the best {n} ({t}) in your reel.", { n: plural(picked.length, "clip"), t: clock(pickedMs) });
+  return `<div class="panel old-w"><button type="button" class="btn primary" id="old-reel">${ico("sparkles")}${esc(tr("Make a video with {weapon}", { weapon }))}</button><div class="seg small" id="old-len" role="radiogroup" aria-label="${esc(tr("Length"))}">${WEAPON_LENGTHS.map(([ms, lbl]) => `<button type="button" role="radio" data-len="${ms}" aria-checked="${ms === len}" class="${ms === len ? "active" : ""}">${esc(tr(lbl))}</button>`).join("")}</div><span class="sub" id="old-len-sum">${esc(sum)}</span></div>`;
+}
+function wireWeaponVideoBar(el, list, weapon, redraw) {
+  if ($("#old-reel", el)) $("#old-reel", el).onclick = () => weaponReel(list, weapon, getWeaponLen());
+  $$("#old-len button", el).forEach((b) => (b.onclick = () => { const v = +b.dataset.len; setWeaponLen(v); redraw(); $(`#old-len button[data-len="${v}"]`)?.focus(); }));
 }
 
 function paintOld(el, all) {
-  const o = state.old, none = !o || !o.folders.length, head = (more = "") => `<div class="clips-h"><div><h1>${esc(tr("Highlights"))}</h1><p>${esc(tr("Click the ones you want in your reel, pick a layout and create the video."))}</p></div>${more}${none ? "" : importLink()}</div>${sourcePicker()}`;
+  const o = state.old, none = !o || !o.folders.length, head = () => `<div class="clips-h"><div><h1>${esc(tr("Highlights"))}</h1><p>${esc(tr("Click the ones you want in your reel, pick a layout and create the video."))}</p></div>${none ? "" : importLink()}</div>`;
   if (none) {
-    el.innerHTML = `${head()}<section class="old-e"><h2>${esc(tr("Use videos you already have"))}</h2><p>${esc(tr("Import a folder of THE FINALS videos. The app finds your elims, team wipes and wins in them, and which weapon each one was with. Full matches join your matches and stats too."))}</p>${importLink("primary")}</section>`;
-    wireSource(el); return;
+    el.innerHTML = `${head()}${hlControlsRow(0)}<section class="old-e"><h2>${esc(tr("Use videos you already have"))}</h2><p>${esc(tr("Import a folder of THE FINALS videos. The app finds your elims, team wipes and wins in them, and which weapon each one was with. Full matches join your matches and stats too."))}</p>${importLink("primary")}</section>`;
+    wireHlControls(el, all); return;
   }
   const every = oldMatches(o), time = new Map();
   for (const m of momentsOf(every)) for (const w of new Set((m.weapons || []).filter(Boolean))) time.set(w, (time.get(w) || 0) + momentMs(m));
   const arms = [...time].sort((a, b) => b[1] - a[1]);
   if (!time.has(state.oldArm)) state.oldArm = "";
-  const arm = state.oldArm, list = arm ? withWeapon(every, arm) : every.map((s) => ({ ...s, moments: s.moments.filter((m) => m.score > SOLO_SCORE) }));
+  const arm = state.oldArm, baseList = arm ? withWeapon(every, arm) : every.map((s) => ({ ...s, moments: s.moments.filter((m) => m.score > SOLO_SCORE) }));
+  const usedCount = momentsOf(baseList).filter((m) => usedIn(momentItem(m).key).length > 0).length;
+  const list = filterUnused(baseList);
   const groups = [...Map.groupBy(list.filter((s) => s.moments.length), (s) => s.group)].sort((a, b) => a[0].localeCompare(b[0]));
   const shown = groups.slice(0, all ? groups.length : 4);
-  el.innerHTML = head(arms.length ? `<select id="old-arm" aria-label="${esc(tr("Weapon"))}"><option value="">${esc(tr("Every weapon"))}</option>${arms.map(([w, ms]) => `<option value="${esc(w)}" ${w === arm ? "selected" : ""}>${esc(w)}, ${clock(ms)}</option>`).join("")}</select>` : "")
+  const emptyHidden = !groups.length && state.hideUsed && usedCount > 0;
+  const armHtml = arms.length ? `<select id="old-arm" aria-label="${esc(tr("Weapon"))}"><option value="">${esc(tr("Every weapon"))}</option>${arms.map(([w, ms]) => `<option value="${esc(w)}" ${w === arm ? "selected" : ""}>${esc(w)}, ${clock(ms)}</option>`).join("")}</select>` : "";
+  el.innerHTML = head()
+    + hlControlsRow(usedCount, armHtml)
     + `<div id="old-status"></div>`
-    + (arm ? `<div class="old-w"><button class="btn primary" id="old-reel">${ico("sparkles")}${esc(tr("Make a video with {weapon}", { weapon: arm }))}</button><span class="sub">${esc(tr("Puts the best {t} in your reel, up to ten minutes. Pick the wide layout for a normal YouTube video.", { t: clock(Math.min(WEAPON_VIDEO_MS, time.get(arm))) }))}</span></div>` : "")
-    + shown.map(([g, l], i) => `<section class="night" data-g="${i}"><div class="night-h"><h2>${esc(g)}</h2><span class="sub">${esc(plural(momentsOf(l).length, "moment"))}</span>${bestOf(l).length > 1 ? `<button class="btn small" data-best="${i}">${ico("sparkles")}${esc(tr("Pick the best {n}", { n: bestOf(l).length }))}</button>` : ""}</div><div class="clip-grid"></div></section>`).join("")
+    + (arm && momentsOf(list).length ? weaponVideoBar(list, arm) : "")
+    + (emptyHidden ? `<div class="empty"><p>${esc(tr("All highlights here are already used in videos."))}</p><button type="button" class="btn small" id="mo-show-used">${esc(tr("Show used highlights"))}</button></div>` : "")
+    + shown.map(([g, l], i) => {
+      const ms = momentsOf(l), keys = [...new Set(ms.map((m) => momentItem(m).key))], bestN = bestOf(l).length;
+      return `<section class="night" data-g="${i}"><div class="night-h"><h2>${esc(g)}</h2><span class="sub">${esc(plural(ms.length, "moment"))}</span><div class="night-acts">${bestN > 1 && bestN < keys.length ? `<button class="btn small ghost" data-best="${i}">${ico("sparkles")}${esc(tr("Pick the best {n}", { n: bestN }))}</button>` : ""}${keys.length ? `<button type="button" class="btn small ghost" data-all="${i}" data-keys="${esc(keys.join("\n"))}">${ico("list-plus")}${esc(tr("Add all {n}", { n: keys.length }))}</button>` : ""}</div></div><div class="clip-grid"></div></section>`;
+    }).join("")
     + (groups.length > shown.length ? `<div class="row more"><button class="btn" id="mo-more">${ico("chevron-down")}${esc(tr("Show {n}", { n: plural(groups.length - shown.length, "more folder") }))}</button></div>` : "");
-  wireSource(el); wireOldStatus();
+  wireHlControls(el, all); wireOldStatus();
+  if (arm && momentsOf(list).length) wireWeaponVideoBar(el, list, arm, () => paintMoments(all));
   shown.forEach(([g, l], i) => {
-    momentGrid($(`[data-g="${i}"] .clip-grid`, el), momentsOf(l).sort((a, b) => b.score - a.score));
+    const ms = momentsOf(l);
+    momentGrid($(`[data-g="${i}"] .clip-grid`, el), ms.sort((a, b) => b.score - a.score));
     const best = $(`[data-best="${i}"]`, el); if (best) best.onclick = () => openReelOf(l, `Best of ${g}`);
+    const addAll = $(`[data-all="${i}"]`, el); if (addAll) addAll.onclick = () => addGroupToReel(ms, g);
   });
+  markPicks();
+  if ($("#mo-show-used")) $("#mo-show-used").onclick = () => { state.hideUsed = false; paintMoments(all); };
   if ($("#old-arm")) $("#old-arm").onchange = (e) => { state.oldArm = e.target.value; paintMoments(all); $("#old-arm")?.focus(); };
-  if ($("#old-reel")) $("#old-reel").onclick = () => weaponReel(list, arm);
   if ($("#mo-more")) $("#mo-more").onclick = () => paintMoments(true);
 }

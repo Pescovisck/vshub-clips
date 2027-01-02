@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::calibrate;
 use crate::lobby::{self, ChatRec, KillRec, Lobby, RosterRead};
-use crate::types::{EndKind, ScoreRow, Signal, Source};
+use crate::types::{CashoutEvent, DamageSource, DeathRecap, EndKind, ScoreRow, Signal, Source};
 
 pub const SCHEMA: u32 = 1;
 
@@ -138,6 +138,60 @@ pub struct Match {
     pub lobby: Lobby,
     #[serde(default)]
     pub map: Option<String>,
+    /// Map variant from intro card (e.g. "Suspended Structures", "Moving Platforms").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map_variant: Option<String>,
+    /// Lighting / weather modifier from intro card (e.g. "Fog", "Sandstorm").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather: Option<String>,
+    /// World event banners observed in this round (e.g. "Low Gravity").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub world_events: Vec<String>,
+    /// Objective flow banners observed in this round.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cashout_events: Vec<CashoutEvent>,
+    /// Weapons observed on the player's HUD/loadout (eliminates 0-elim bias).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub equipped_weapons: Vec<String>,
+    /// Specializations observed on the player's loadout screens (EN/PT-BR/ES).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub specializations: Vec<String>,
+    /// Gadgets observed on the player's loadout screens (EN/PT-BR/ES).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gadgets: Vec<String>,
+    /// Damage breakdown cards read on death screens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub death_recaps: Vec<DeathRecap>,
+}
+
+impl Default for Match {
+    fn default() -> Self {
+        Self {
+            index: 1,
+            label: String::new(),
+            started_ms: 0,
+            ended_ms: None,
+            end_kind: None,
+            end_text: None,
+            events: Vec::new(),
+            scoreboards: Vec::new(),
+            stats: Stats::default(),
+            kills: Vec::new(),
+            roster_reads: Vec::new(),
+            chat: Vec::new(),
+            own_wipes: Vec::new(),
+            lobby: Lobby::default(),
+            map: None,
+            map_variant: None,
+            weather: None,
+            world_events: Vec::new(),
+            cashout_events: Vec::new(),
+            equipped_weapons: Vec::new(),
+            specializations: Vec::new(),
+            gadgets: Vec::new(),
+            death_recaps: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -214,6 +268,15 @@ pub struct Session {
     /// Optional quick rating of how the match felt (1 = rough .. 5 = great).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feeling: Option<u8>,
+    /// Optional quick context tags chosen with the feeling rating.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeling_tags: Vec<String>,
+    /// Where the rating came from ("popup" or "report").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feeling_source: Option<String>,
+    /// Seconds between match end and rating click.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feeling_delay_s: Option<i64>,
 }
 
 /// Bump whenever recompute logic changes in a way saved games should get.
@@ -245,6 +308,36 @@ fn absorb_round(prev: &mut Match, m: Match) {
     if prev.map.is_none() {
         prev.map = m.map;
     }
+    if prev.map_variant.is_none() {
+        prev.map_variant = m.map_variant;
+    }
+    if prev.weather.is_none() {
+        prev.weather = m.weather;
+    }
+    for e in m.world_events {
+        if !prev.world_events.contains(&e) {
+            prev.world_events.push(e);
+        }
+    }
+    prev.cashout_events.extend(m.cashout_events);
+    prev.cashout_events.sort_by_key(|c| c.t_ms);
+    for w in m.equipped_weapons {
+        if !prev.equipped_weapons.contains(&w) {
+            prev.equipped_weapons.push(w);
+        }
+    }
+    for sp in m.specializations {
+        if !prev.specializations.contains(&sp) {
+            prev.specializations.push(sp);
+        }
+    }
+    for g in m.gadgets {
+        if !prev.gadgets.contains(&g) {
+            prev.gadgets.push(g);
+        }
+    }
+    prev.death_recaps.extend(m.death_recaps);
+    prev.death_recaps.sort_by_key(|d| d.t_ms);
 }
 
 impl Session {
@@ -281,6 +374,9 @@ impl Session {
             skipped: Vec::new(),
             settled: false,
             feeling: None,
+            feeling_tags: Vec::new(),
+            feeling_source: None,
+            feeling_delay_s: None,
         }
     }
 
@@ -866,6 +962,7 @@ impl SessionManager {
             own_wipes: Vec::new(),
             lobby: Lobby::default(),
             map: self.pending_map.take().filter(|(_, mt)| t - mt < 180_000).map(|(n, _)| n),
+            ..Default::default()
         });
         // The intro card read before the round counts as a vote for it: one
         // stray read later can't outvote it.
@@ -1177,6 +1274,94 @@ impl SessionManager {
                 let kills = self.session.iter_mut().flat_map(|s| &mut s.matches).flat_map(|m| &mut m.kills);
                 if let Some(k) = kills.into_iter().find(|k| k.t_ms == *t && !k.second && k.killer_raw == *killer && k.victim_raw == *victim) {
                     k.weapon = weapon.clone();
+                }
+            }
+            Signal::Headshot { t, killer, victim } => {
+                let kills = self.session.iter_mut().flat_map(|s| &mut s.matches).flat_map(|m| &mut m.kills);
+                if let Some(k) = kills.into_iter().find(|k| k.t_ms == *t && !k.second && k.killer_raw == *killer && k.victim_raw == *victim) {
+                    k.headshot = true;
+                }
+            }
+            Signal::MapModifier { t, variant, weather } => {
+                if let Some(s) = self.session.as_mut() {
+                    if let Some(m) = s.matches.iter_mut().rev().find(|m| *t >= m.started_ms - 15_000 && m.ended_ms.map(|e| *t <= e + 60_000).unwrap_or(true)) {
+                        if m.map_variant.is_none() && variant.is_some() {
+                            m.map_variant = variant.clone();
+                        }
+                        if m.weather.is_none() && weather.is_some() {
+                            m.weather = weather.clone();
+                        }
+                    }
+                }
+            }
+            Signal::Cashout { t, kind, team } => {
+                if self.session.is_some() || self.phase == Phase::InMatch {
+                    let i = self.match_for_event(*t, &mut out);
+                    let m = &mut self.session.as_mut().unwrap().matches[i];
+                    if !m.cashout_events.iter().any(|c| c.kind == *kind && (c.t_ms - *t).abs() < 6_000) {
+                        m.cashout_events.push(CashoutEvent { t_ms: *t, kind: *kind, team: team.clone() });
+                    }
+                }
+            }
+            Signal::WorldEvent { t, name } => {
+                if self.session.is_some() || self.phase == Phase::InMatch {
+                    let i = self.match_for_event(*t, &mut out);
+                    let m = &mut self.session.as_mut().unwrap().matches[i];
+                    if !m.world_events.contains(name) {
+                        m.world_events.push(name.clone());
+                    }
+                }
+            }
+            Signal::EquippedWeapon { t, weapon } => {
+                if self.session.is_some() || self.phase == Phase::InMatch {
+                    let i = self.match_for_event(*t, &mut out);
+                    let m = &mut self.session.as_mut().unwrap().matches[i];
+                    if !m.equipped_weapons.contains(weapon) {
+                        m.equipped_weapons.push(weapon.clone());
+                    }
+                }
+            }
+            Signal::Loadout { t, weapon, specialization, gadgets } => {
+                if self.session.is_some() || self.phase == Phase::InMatch {
+                    let i = self.match_for_event(*t, &mut out);
+                    let m = &mut self.session.as_mut().unwrap().matches[i];
+                    if let Some(w) = weapon {
+                        if !m.equipped_weapons.contains(w) {
+                            m.equipped_weapons.push(w.clone());
+                        }
+                    }
+                    if let Some(sp) = specialization {
+                        if !m.specializations.contains(sp) {
+                            m.specializations.push(sp.clone());
+                        }
+                        if let Some(me) = m.lobby.players.iter_mut().find(|p| p.is_player) {
+                            me.specialization = Some(sp.clone());
+                        }
+                    }
+                    for g in gadgets {
+                        if !m.gadgets.contains(g) {
+                            m.gadgets.push(g.clone());
+                        }
+                        if let Some(me) = m.lobby.players.iter_mut().find(|p| p.is_player) {
+                            if !me.gadgets.contains(g) {
+                                me.gadgets.push(g.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            Signal::DeathRecap { t, total_damage, attackers, sources } => {
+                if self.session.is_some() || self.phase == Phase::InMatch {
+                    let i = self.match_for_event(*t, &mut out);
+                    let m = &mut self.session.as_mut().unwrap().matches[i];
+                    if !m.death_recaps.iter().any(|d| (d.t_ms - *t).abs() < 12_000) {
+                        m.death_recaps.push(DeathRecap {
+                            t_ms: *t,
+                            total_damage: *total_damage,
+                            attackers: *attackers,
+                            sources: sources.iter().cloned().map(|ds: DamageSource| ds).collect(),
+                        });
+                    }
                 }
             }
             Signal::Row { t, killer, victim, at, x, y, icon } => {
@@ -2274,7 +2459,7 @@ mod tests {
         let mut s = m.finalize(400_000, FinalizeReason::TournamentOver).unwrap();
         assert_eq!((s.matches[0].stats.elims, s.matches[0].stats.deaths, s.matches[0].stats.revives), (7, 10, 5));
         // The scoreboard tab opened later, after saving: adds assists and combat.
-        let me = RosterRow { name: "RANGER".into(), rgb: None, own: true, stats: ScoreRow { elims: Some(7), assists: Some(4), deaths: Some(10), revives: Some(5), combat: Some(5_272), support: Some(1_790), objective: Some(1_450), team_cash: None }, build: Some('L'), tag: None, rs: None, cells: true, id: None };
+        let me = RosterRow { name: "RANGER".into(), rgb: None, own: true, stats: ScoreRow { elims: Some(7), assists: Some(4), deaths: Some(10), revives: Some(5), combat: Some(5_272), support: Some(1_790), objective: Some(1_450), team_cash: None }, build: Some('L'), tag: None, rs: None, cells: true, id: None, console: None };
         assert!(apply_final(&mut s, &Signal::FinalBoard { t: 860_000, rows: vec![me] }));
         let st = &s.matches[0].stats;
         assert_eq!((st.elims, st.deaths, st.assists, st.revives, st.combat), (7, 10, 4, 5, Some(5_272)));
@@ -2290,7 +2475,7 @@ mod tests {
             let mut m = Match {
                 index: i, label: format!("Knockout Round {i}"), started_ms: from, ended_ms: Some(from + 500_000), end_kind: None, end_text: None,
                 events: vec![], scoreboards: vec![], stats: Stats::default(), kills: vec![], roster_reads: vec![], chat: vec![], own_wipes: vec![],
-                lobby: crate::lobby::Lobby::default(), map: None,
+                lobby: crate::lobby::Lobby::default(), map: None, ..Default::default()
             };
             m.scoreboards.push(ScoreSnapshot { t_ms: from + 400_000, row: ScoreRow { elims: Some(e), deaths: Some(d), assists: Some(0), revives: Some(r), support: Some(sup), objective: Some(obj), ..Default::default() }, rejected: false, final_screen: false });
             m
@@ -2314,7 +2499,7 @@ mod tests {
         let mk = |from: i64, len: i64| Match {
             index: 0, label: String::new(), started_ms: from, ended_ms: Some(from + len), end_kind: None, end_text: None,
             events: vec![], scoreboards: vec![], stats: Stats::default(), kills: vec![], roster_reads: vec![], chat: vec![], own_wipes: vec![],
-            lobby: crate::lobby::Lobby::default(), map: None,
+            lobby: crate::lobby::Lobby::default(), map: None, ..Default::default()
         };
         let mut junk = mk(740_000, 0);
         junk.kills = serde_json::from_value(serde_json::json!([{ "t_ms": 745_000, "killer_raw": "TANDARD", "victim_raw": "OAM", "killer": "TANDARD", "victim": "OAM", "revive": true }])).unwrap();
@@ -2335,7 +2520,7 @@ mod tests {
         s.matches = vec![Match {
             index: 1, label: String::new(), started_ms: 1_440_000, ended_ms: Some(2_090_000), end_kind: Some(EndKind::Generic), end_text: Some("MATCH SUMMARY".into()),
             events: vec![], scoreboards: vec![], stats: Stats::default(), kills: vec![], roster_reads: vec![], chat: vec![], own_wipes: vec![],
-            lobby: crate::lobby::Lobby::default(), map: None,
+            lobby: crate::lobby::Lobby::default(), map: None, ..Default::default()
         }];
         s.recompute();
         assert_eq!(s.ranked.as_ref().unwrap().table[3], None);
@@ -2441,7 +2626,7 @@ mod tests {
                 chat: Vec::new(),
                 own_wipes: Vec::new(),
                 lobby: crate::lobby::Lobby::default(),
-                map: None,
+                map: None, ..Default::default()
             });
             s.push_event(i as usize, t, EventKind::Elim, None, Source::Popup, 0.7);
         }
@@ -2494,7 +2679,7 @@ mod tests {
         // Bernal: the death screen read twice a second apart, and the next
         // death (after a revive) missed entirely.
         use crate::lobby::{RosterRead, RosterRow};
-        let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false, id: None };
+        let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false, id: None, console: None };
         let kill = |t, k: &str, kc, v: &str, vc, revive| KillRec { t_ms: t, killer_raw: k.into(), victim_raw: v.into(), killer_rgb: Some(kc), victim_rgb: Some(vc), revive, ..Default::default() };
         let death = |id, t| Event { id, t_ms: t, kind: EventKind::Death, detail: None, raw_detail: Some("PEERLESSEFFORT".into()), team: None, source: Source::DeathScreen, confidence: 0.8, status: EventStatus::Confirmed, weapon: None, range_start_ms: None, user_locked: false, user_who: None };
         let (blue, orange) = ([0, 133, 187], [213, 114, 28]);
@@ -2510,7 +2695,7 @@ mod tests {
                 row("EL-CASCADERO", None, true), row("TIMYTUMPER", Some(blue), false), row("BIGNINJA", Some(blue), false),
                 row("PEERLESSEFFORT", Some(orange), false), row("MINDGOBLIN", Some(orange), false), row("CHILLMAP", Some(orange), false),
             ], teams: vec![] }],
-            chat: vec![], own_wipes: vec![], lobby: Default::default(), map: None,
+            chat: vec![], own_wipes: vec![], lobby: Default::default(), map: None, ..Default::default()
         };
         let mut next = 3;
         lobby::rebuild(&mut m, "El-Cascadero");
@@ -2549,7 +2734,7 @@ mod tests {
         // first time with a garbled killer), a killfeed and a merged reading
         // of one death a second apart, and one elim read three times.
         use crate::lobby::{RosterRead, RosterRow};
-        let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false, id: None };
+        let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false, id: None, console: None };
         let kill = |t, k: &str, kc, v: &str, vc, revive| KillRec { t_ms: t, killer_raw: k.into(), victim_raw: v.into(), killer_rgb: Some(kc), victim_rgb: Some(vc), revive, ..Default::default() };
         let ev = |id, t, kind, raw: &str, source, confidence| Event { id, t_ms: t, kind, detail: Some(raw.into()), raw_detail: Some(raw.into()), team: None, source, confidence, status: EventStatus::Unverified, weapon: None, range_start_ms: None, user_locked: false, user_who: None };
         let (blue, orange) = ([0, 133, 187], [240, 110, 0]);
@@ -2577,7 +2762,7 @@ mod tests {
                 row("NEMO", Some(orange), false), row("FRENCHMANDARIN", Some(orange), false), row("ABSOLUTENIFT", Some(orange), false),
                 row("CONTESTANT", Some(blue), false),
             ], teams: vec![] }],
-            chat: vec![], own_wipes: vec![], lobby: Default::default(), map: None,
+            chat: vec![], own_wipes: vec![], lobby: Default::default(), map: None, ..Default::default()
         }
     }
 
@@ -2716,7 +2901,7 @@ mod tests {
         let mut echo = Session::new(697_000, "El-Cascadero");
         echo.ended_ms = Some(730_000);
         echo.mode = Some("Quick Cash".into());
-        echo.matches.push(Match { index: 1, label: "Match 1".into(), started_ms: 697_000, ended_ms: Some(730_000), end_kind: Some(EndKind::Generic), end_text: None, events: vec![], scoreboards: vec![], stats: Stats::default(), kills: vec![], roster_reads: vec![], chat: vec![], own_wipes: vec![], lobby: Default::default(), map: None });
+        echo.matches.push(Match { index: 1, label: "Match 1".into(), started_ms: 697_000, ended_ms: Some(730_000), end_kind: Some(EndKind::Generic), end_text: None, events: vec![], scoreboards: vec![], stats: Stats::default(), kills: vec![], roster_reads: vec![], chat: vec![], own_wipes: vec![], lobby: Default::default(), map: None, ..Default::default() });
         assert!(is_results_echo(&real, &echo));
         absorb_echo(&mut real, &echo);
         assert_eq!(real.mode.as_deref(), Some("Quick Cash"));
@@ -2795,7 +2980,7 @@ mod tests {
         s.mode = Some("Quick Cash".into());
         s.ended_ms = Some(455_000);
         s.clock_marks = vec![(14_000, 814), (30_000, 798)];
-        s.matches.push(Match { index: 1, label: "Match 1".into(), started_ms: 0, ended_ms: Some(455_000), end_kind: Some(EndKind::Victory), end_text: None, events: vec![elim(1, 43_000), elim(2, 109_000), elim(3, 164_000)], scoreboards: vec![snap(177_000, 7, 0), snap(400_000, 9, 0)], stats: Stats::default(), kills: vec![], roster_reads: vec![], chat: vec![], own_wipes: vec![], lobby: Default::default(), map: None });
+        s.matches.push(Match { index: 1, label: "Match 1".into(), started_ms: 0, ended_ms: Some(455_000), end_kind: Some(EndKind::Victory), end_text: None, events: vec![elim(1, 43_000), elim(2, 109_000), elim(3, 164_000)], scoreboards: vec![snap(177_000, 7, 0), snap(400_000, 9, 0)], stats: Stats::default(), kills: vec![], roster_reads: vec![], chat: vec![], own_wipes: vec![], lobby: Default::default(), map: None, ..Default::default() });
         assert_eq!(s.joined_late_ms(), Some(255_000));
         s.recompute();
         let before: Vec<&Event> = s.matches[0].events.iter().filter(|e| e.status == EventStatus::Inferred).collect();
@@ -2814,7 +2999,7 @@ mod tests {
             s.mode = Some("Quick Cash".into());
             s.ended_ms = Some(end);
             s.result = Some(kind);
-            s.matches.push(Match { index: 1, label: "Match 1".into(), started_ms: start, ended_ms: Some(end), end_kind: Some(kind), end_text: None, events: vec![], scoreboards: reads, stats: Stats::default(), kills: vec![], roster_reads: vec![], chat: vec![], own_wipes: vec![], lobby: Default::default(), map: Some("Fangwai City".into()) });
+            s.matches.push(Match { index: 1, label: "Match 1".into(), started_ms: start, ended_ms: Some(end), end_kind: Some(kind), end_text: None, events: vec![], scoreboards: reads, stats: Stats::default(), kills: vec![], roster_reads: vec![], chat: vec![], own_wipes: vec![], lobby: Default::default(), map: Some("Fangwai City".into()), ..Default::default() });
             s
         };
         let mut first = mk(0, 424_000, vec![snap(429_000, 7, 5)], EndKind::Victory);
@@ -2865,7 +3050,7 @@ mod tests {
         let mut first = Session::new(0, "El-Cascadero");
         first.ended_ms = Some(424_000);
         first.result = Some(EndKind::Victory);
-        first.matches.push(Match { index: 1, label: "Match 1".into(), started_ms: 0, ended_ms: Some(424_000), end_kind: Some(EndKind::Victory), end_text: None, events: vec![], scoreboards: vec![], stats: Stats::default(), kills: vec![], roster_reads: vec![], chat: vec![], own_wipes: vec![], lobby: Default::default(), map: None });
+        first.matches.push(Match { index: 1, label: "Match 1".into(), started_ms: 0, ended_ms: Some(424_000), end_kind: Some(EndKind::Victory), end_text: None, events: vec![], scoreboards: vec![], stats: Stats::default(), kills: vec![], roster_reads: vec![], chat: vec![], own_wipes: vec![], lobby: Default::default(), map: None, ..Default::default() });
         first.clock_marks = vec![(0, 1072), (420_000, 652)];
         let mut rest = first.clone();
         rest.started_ms = 514_000;
@@ -2888,7 +3073,7 @@ mod tests {
             s.result = Some(EndKind::Out);
             s.clock_marks = marks;
             s.chunks = vec![ChunkRef { file: format!("{start}.mp4"), start_ms: start - 5_000, end_ms: end + 5_000 }];
-            s.matches.push(Match { index: 1, label: "Match 1".into(), started_ms: start, ended_ms: Some(end), end_kind: Some(EndKind::Out), end_text: Some(format!("DEFEATED QUICKCASH / {map}")), events: vec![], scoreboards: reads, stats: Stats::default(), kills: vec![], roster_reads: vec![], chat: vec![], own_wipes: vec![], lobby: Default::default(), map: Some(map.into()) });
+            s.matches.push(Match { index: 1, label: "Match 1".into(), started_ms: start, ended_ms: Some(end), end_kind: Some(EndKind::Out), end_text: Some(format!("DEFEATED QUICKCASH / {map}")), events: vec![], scoreboards: reads, stats: Stats::default(), kills: vec![], roster_reads: vec![], chat: vec![], own_wipes: vec![], lobby: Default::default(), map: Some(map.into()), ..Default::default() });
             s
         };
         let mut a = mk(0, 1_115_000, "Sys Horizon", vec![snap(500_000, 3, 2, 4), snap(1_071_000, 8, 6, 7)], vec![(5_000, 31), (72_000, 1078), (1_067_000, 84)]);
@@ -2985,7 +3170,7 @@ mod tests {
     #[test]
     fn cut_off_names_and_bracketed_tags_resolve_within_the_team() {
         use crate::lobby::{RosterRead, RosterRow};
-        let row = |n: &str, rgb: Option<[u8; 3]>, own, tag: Option<&str>| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: tag.map(String::from), rs: None, cells: false, id: None };
+        let row = |n: &str, rgb: Option<[u8; 3]>, own, tag: Option<&str>| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: tag.map(String::from), rs: None, cells: false, id: None, console: None };
         let kill = |t, k: &str, kc, v: &str, vc| KillRec { t_ms: t, killer_raw: k.into(), victim_raw: v.into(), killer_rgb: Some(kc), victim_rgb: Some(vc), ..Default::default() };
         let (blue, orange) = ([0, 133, 187], [240, 110, 0]);
         let mut m = kyoto_match();
@@ -3016,7 +3201,7 @@ mod tests {
     #[test]
     fn next_rounds_board_read_early_moves_to_it() {
         use crate::lobby::{RosterRead, RosterRow};
-        let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false, id: None };
+        let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false, id: None, console: None };
         let (blue, orange, pink) = ([0, 133, 187], [240, 110, 0], [208, 58, 150]);
         let board = |t, rest: &[(&str, [u8; 3])]| {
             let mut rows = vec![row("EL-CASCADERO", None, true), row("STEAMY", Some(blue), false), row("LEBRON_GLAZER", Some(blue), false), row("GLOCKDOOKIE", Some(orange), false)];
@@ -3049,7 +3234,7 @@ mod tests {
     #[test]
     fn casing_comes_from_the_whole_game() {
         use crate::lobby::{RosterRead, RosterRow};
-        let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false, id: None };
+        let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false, id: None, console: None };
         let kill = |t, k: &str, kc, v: &str, vc| KillRec { t_ms: t, killer_raw: k.into(), victim_raw: v.into(), killer_rgb: Some(kc), victim_rgb: Some(vc), ..Default::default() };
         let (blue, orange) = ([0, 133, 187], [240, 110, 0]);
         let board = |t| RosterRead { t_ms: t, rows: vec![
@@ -3079,7 +3264,7 @@ mod tests {
     #[test]
     fn a_name_cut_short_on_the_board_is_whole_again() {
         use crate::lobby::{RosterRead, RosterRow};
-        let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false, id: None };
+        let row = |n: &str, rgb: Option<[u8; 3]>, own| RosterRow { name: n.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false, id: None, console: None };
         let (blue, orange) = ([0, 133, 187], [240, 110, 0]);
         let board = |t, n: &str| RosterRead { t_ms: t, rows: vec![
             row("EL-CASCADERO", None, true), row(n, Some(blue), false), row("TREEFIDDY", Some(blue), false),
@@ -3130,7 +3315,7 @@ mod tests {
             t_ms: t,
             rows: rows
                 .iter()
-                .map(|(n, rgb, own, e, d)| RosterRow { name: (*n).into(), rgb: *rgb, own: *own, stats: ScoreRow { elims: Some(*e), deaths: Some(*d), revives: Some(0), ..Default::default() }, build: None, tag: None, rs: None, cells: false, id: None })
+                .map(|(n, rgb, own, e, d)| RosterRow { name: (*n).into(), rgb: *rgb, own: *own, stats: ScoreRow { elims: Some(*e), deaths: Some(*d), revives: Some(0), ..Default::default() }, build: None, tag: None, rs: None, cells: false, id: None, console: None })
                 .collect(),
             teams: vec![],
         }
@@ -3240,7 +3425,7 @@ mod tests {
     fn a_moment_of_nothing_is_not_a_game() {
         let mut s = Session::new(0, "El-Cascadero");
         s.ended_ms = Some(16_900);
-        s.matches.push(Match { index: 1, label: "Match 1".into(), started_ms: 0, ended_ms: Some(16_900), end_kind: None, end_text: None, events: vec![], scoreboards: vec![], stats: Stats::default(), kills: vec![], roster_reads: vec![], chat: vec![], own_wipes: vec![], lobby: Default::default(), map: None });
+        s.matches.push(Match { index: 1, label: "Match 1".into(), started_ms: 0, ended_ms: Some(16_900), end_kind: None, end_text: None, events: vec![], scoreboards: vec![], stats: Stats::default(), kills: vec![], roster_reads: vec![], chat: vec![], own_wipes: vec![], lobby: Default::default(), map: None, ..Default::default() });
         assert!(is_empty_game(&s));
         s.matches[0].kills.push(KillRec::default());
         assert!(!is_empty_game(&s));

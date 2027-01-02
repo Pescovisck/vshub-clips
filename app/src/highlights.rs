@@ -142,7 +142,8 @@ pub fn singles(s: &Session, footage: &[(i64, i64)], found: &[Moment]) -> Vec<Mom
     out
 }
 
-/// A clip someone cut already: all of it, named after the best thing in it.
+/// A clip someone cut already: named after the best thing in it, with quiet
+/// lead-in/tail trimmed around its action when any elim or moment was found.
 pub fn whole(s: &Session, (from_ms, to_ms): (i64, i64)) -> Moment {
     let footage = [(from_ms, to_ms)];
     let elims: Vec<Event> = own_elims(s).into_iter().filter(|e| (from_ms..=to_ms).contains(&e.t_ms)).collect();
@@ -158,7 +159,23 @@ pub fn whole(s: &Session, (from_ms, to_ms): (i64, i64)) -> Moment {
     let mut elims_ms: Vec<i64> = elims.iter().map(|e| e.t_ms).collect();
     elims_ms.sort_unstable();
     elims_ms.dedup();
-    Moment { from_ms, to_ms, big_ms: elims_ms.last().copied(), elims_ms, weapons: elims.iter().map(|e| e.weapon.clone()).collect(), ..best }
+    let (trim_from, trim_to) = if best.kind == MomentKind::Clip {
+        (from_ms, to_ms)
+    } else {
+        let first_t = elims.iter().map(|e| e.t_ms).chain(best.at.iter().copied()).min().unwrap_or(from_ms);
+        let last_t = elims.iter().map(|e| e.t_ms).chain(best.at.iter().copied()).max().unwrap_or(to_ms);
+        let tail = if best.kind == MomentKind::Winner || best.also.contains(&MomentKind::Winner) { WIN_TAIL } else { TAIL };
+        let mut a = (first_t - LEAD).max(from_ms);
+        let mut b = (last_t + tail).min(to_ms);
+        if to_ms - from_ms >= MIN_LEN && b - a < MIN_LEN {
+            let need = MIN_LEN - (b - a);
+            a = (a - (need + 1) / 2).max(from_ms);
+            b = (a + MIN_LEN).min(to_ms);
+            a = (b - MIN_LEN).max(from_ms);
+        }
+        (a, b)
+    };
+    Moment { from_ms: trim_from, to_ms: trim_to, big_ms: elims_ms.last().copied(), elims_ms, weapons: elims.iter().map(|e| e.weapon.clone()).collect(), ..best }
 }
 
 /// Whether most of your elims have a weapon: then your name was found in the
@@ -567,6 +584,7 @@ mod tests {
             own_wipes: vec![],
             lobby,
             map: None,
+            ..Default::default()
         });
         s
     }
@@ -752,12 +770,15 @@ mod tests {
     fn a_whole_clip_is_named_after_the_best_in_it() {
         let s = |events| game(events, &[], None);
         let two = whole(&s(vec![elim(10_000, "A", "pink"), elim(14_000, "B", "pink")]), (0, 30_000));
-        assert_eq!((two.kind, two.count, two.from_ms, two.to_ms), (MomentKind::Elims, 2, 0, 30_000));
-        assert_eq!(whole(&s(vec![elim(10_000, "A", "pink")]), (0, 30_000)).kind, MomentKind::Elim);
+        assert_eq!((two.kind, two.count, two.from_ms, two.to_ms), (MomentKind::Elims, 2, 7_000, 16_000));
+        let one = whole(&s(vec![elim(10_000, "A", "pink")]), (0, 30_000));
+        assert_eq!((one.kind, one.from_ms, one.to_ms), (MomentKind::Elim, 7_000, 12_000));
+        let edge = whole(&s(vec![elim(500, "A", "pink")]), (0, 30_000));
+        assert_eq!((edge.from_ms, edge.to_ms), (0, 5_000));
         let apart = whole(&s(vec![elim(2_000, "A", "pink"), elim(4_000, "B", "pink"), elim(25_000, "C", "pink")]), (0, 30_000));
-        assert_eq!((apart.kind, apart.count, apart.span_ms), (MomentKind::Elims, 3, 23_000));
+        assert_eq!((apart.kind, apart.count, apart.span_ms, apart.from_ms, apart.to_ms), (MomentKind::Elims, 3, 23_000, 0, 27_000));
         let none = whole(&s(vec![]), (0, 30_000));
-        assert_eq!((none.kind, none.peak_ms(), none.weapons.len()), (MomentKind::Clip, 15_000, 0));
+        assert_eq!((none.kind, none.peak_ms(), none.weapons.len(), none.from_ms, none.to_ms), (MomentKind::Clip, 15_000, 0, 0, 30_000));
     }
 
     #[test]

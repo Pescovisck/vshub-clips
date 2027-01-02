@@ -332,6 +332,7 @@ mod tests {
             own_wipes: vec![],
             lobby,
             map: None,
+            ..Default::default()
         });
         s
     }

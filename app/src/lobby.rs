@@ -86,6 +86,9 @@ pub struct KillRec {
     /// row at the moment you died, not a revive.
     #[serde(default)]
     pub team_kill: bool,
+    /// Headshot marker detected on this killfeed row.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub headshot: bool,
 }
 
 /// One player row from a scoreboard read.
@@ -115,6 +118,9 @@ pub struct RosterRow {
     /// with it (`idents`), and no tag means they wear none.
     #[serde(default)]
     pub id: Option<String>,
+    /// True if a console/crossplay platform marker was detected beside the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -177,6 +183,15 @@ pub struct LobbyPlayer {
     /// The "1234" of their "#1234".
     #[serde(default)]
     pub id: Option<String>,
+    /// Platform hint from scoreboard marker (`Some(true)` = console/crossplay).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console: Option<bool>,
+    /// Reserved for Phase 3B loadout-tax OCR.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub specialization: Option<String>,
+    /// Reserved for Phase 3B loadout-tax OCR.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gadgets: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -780,6 +795,7 @@ pub(crate) fn rebuild_with(m: &mut Match, player_name: &str, taught: &crate::tau
     let mut reads = m.roster_reads.clone();
     reads.sort_by_key(|r| r.t_ms);
     let mut build_votes: Vec<(usize, char)> = Vec::new();
+    let mut console_votes: Vec<(usize, bool)> = Vec::new();
     let mut id_votes: Vec<(usize, String)> = Vec::new();
     let mut club_votes: Vec<(usize, Option<String>, bool)> = Vec::new();
     // The row reader can take part of a name for a club tag: the first part
@@ -973,6 +989,9 @@ pub(crate) fn rebuild_with(m: &mut Match, player_name: &str, taught: &crate::tau
                 if let Some(c) = row.build {
                     build_votes.push((i, c));
                 }
+                if let Some(cons) = row.console {
+                    console_votes.push((i, cons));
+                }
                 if let Some(id) = &row.id {
                     id_votes.push((i, id.clone()));
                     id_reads.push((i, r.t_ms));
@@ -1006,6 +1025,9 @@ pub(crate) fn rebuild_with(m: &mut Match, player_name: &str, taught: &crate::tau
     for i in 0..b.players.len() {
         let best = ['L', 'M', 'H'].into_iter().map(|c| (build_votes.iter().filter(|v| v.0 == i && v.1 == c).count(), c)).max();
         b.players[i].build = best.filter(|(n, _)| *n > 0).map(|(_, c)| c);
+        let c_true = console_votes.iter().filter(|v| v.0 == i && v.1).count();
+        let c_false = console_votes.iter().filter(|v| v.0 == i && !v.1).count();
+        b.players[i].console = if c_true > 0 && c_true >= c_false { Some(true) } else if c_false > 0 { Some(false) } else { None };
         b.players[i].id = most(id_votes.iter().filter(|v| v.0 == i).map(|v| v.1.clone())).map(|v| v.0);
         if let Some(names) = b.players[i].id.as_ref().and_then(|id| by_id.get(id)) {
             let known = &mut b.players[i].aliases;
@@ -2700,7 +2722,7 @@ mod tests {
         KillRec { t_ms: t, killer_raw: k.into(), victim_raw: v.into(), killer_rgb: Some(kc), victim_rgb: Some(vc), ..Default::default() }
     }
     fn row(name: &str, rgb: Option<[u8; 3]>, own: bool) -> RosterRow {
-        RosterRow { name: name.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false, id: None }
+        RosterRow { name: name.into(), rgb, own, stats: ScoreRow::default(), build: None, tag: None, rs: None, cells: false, id: None, console: None }
     }
     fn base() -> Match {
         Match {
@@ -2719,6 +2741,7 @@ mod tests {
             own_wipes: vec![],
             lobby: Lobby::default(),
             map: None,
+            ..Default::default()
         }
     }
     fn scoreboard_read(t: i64) -> RosterRead {
